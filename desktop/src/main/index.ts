@@ -1,0 +1,147 @@
+// Foxrain for Windows: main process.
+//
+// Owns the encrypted ledger database, the server address and app token, and
+// all calls to the Foxrain server. The window (renderer) only gets the narrow
+// functions exposed in ../preload, never the token or the database.
+import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import Database from 'better-sqlite3-multiple-ciphers';
+import * as ledger from '../../../shared/ledger';
+
+const dataDir = () => app.getPath('userData');
+const file = (name: string) => join(dataDir(), name);
+
+// ---- secrets at rest (Windows DPAPI via safeStorage) ------------------------
+
+function writeSecret(name: string, value: string) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows encryption is not available.');
+  writeFileSync(file(name), safeStorage.encryptString(value));
+}
+
+function readSecret(name: string): string | null {
+  if (!existsSync(file(name))) return null;
+  return safeStorage.decryptString(readFileSync(file(name)));
+}
+
+type Settings = { serverUrl: string };
+
+function readSettings(): Settings | null {
+  try {
+    return JSON.parse(readFileSync(file('settings.json'), 'utf8')) as Settings;
+  } catch {
+    return null;
+  }
+}
+
+// ---- encrypted database ------------------------------------------------------
+
+let db: ledger.LedgerDb | null = null;
+
+function openDb(): ledger.LedgerDb {
+  if (db) return db;
+  let key = readSecret('db.key');
+  if (!key) {
+    key = randomBytes(32).toString('hex');
+    writeSecret('db.key', key);
+  }
+  const sqlite = new Database(file('foxrain.db'));
+  sqlite.pragma(`key='${key}'`); // must come first; key is hex, so no quoting issues
+  sqlite.exec(ledger.SCHEMA);
+
+  db = {
+    exec: async (sql) => {
+      sqlite.exec(sql);
+    },
+    run: async (sql, ...params) => {
+      sqlite.prepare(sql).run(...params);
+    },
+    get: async <T,>(sql: string, ...params: ledger.SqlValue[]) =>
+      (sqlite.prepare(sql).get(...params) as T | undefined) ?? null,
+    all: async <T,>(sql: string, ...params: ledger.SqlValue[]) => sqlite.prepare(sql).all(...params) as T[],
+    transaction: async (fn) => {
+      sqlite.exec('BEGIN');
+      try {
+        await fn();
+        sqlite.exec('COMMIT');
+      } catch (e) {
+        sqlite.exec('ROLLBACK');
+        throw e;
+      }
+    },
+  };
+  return db;
+}
+
+function api(): ledger.Api {
+  const settings = readSettings();
+  if (!settings) throw new Error('Server not set up yet.');
+  return ledger.createApi(settings.serverUrl, async () => readSecret('app-token'), 'desktop');
+}
+
+// ---- IPC ------------------------------------------------------------------------
+
+function handlers() {
+  ipcMain.handle('setup:status', () => ({
+    configured: !!readSettings() && existsSync(file('app-token')),
+    serverUrl: readSettings()?.serverUrl ?? '',
+  }));
+
+  ipcMain.handle('setup:save', (_e, serverUrl: string, token: string) => {
+    const url = new URL(serverUrl.trim());
+    if (url.protocol !== 'https:' && url.hostname !== 'localhost') throw new Error('Server address must start with https://');
+    writeFileSync(file('settings.json'), JSON.stringify({ serverUrl: url.origin }));
+    writeSecret('app-token', token.trim());
+  });
+
+  ipcMain.handle('bank:linkToken', async () => (await api().createLinkToken()).link_token);
+
+  ipcMain.handle('bank:linked', async (_e, publicToken: string, institution: string | null) => {
+    const a = api();
+    const { item_id } = await a.exchange(publicToken, institution);
+    await ledger.saveLinkedItem(openDb(), item_id, institution);
+    return ledger.syncItem(openDb(), a, item_id);
+  });
+
+  ipcMain.handle('bank:syncAll', () => ledger.syncAll(openDb(), api()));
+
+  ipcMain.handle('ledger:recent', () => ledger.recentTransactions(openDb()));
+}
+
+// ---- window ---------------------------------------------------------------------
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1000,
+    height: 720,
+    title: 'Foxrain',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+
+  // Plaid opens bank (OAuth) logins in a pop-up; allow https pop-ups as
+  // child windows, send anything else to the default browser.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) return { action: 'allow' };
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+
+  if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL);
+  else win.loadFile(join(__dirname, '../renderer/index.html'));
+}
+
+app.whenReady().then(() => {
+  mkdirSync(dataDir(), { recursive: true });
+  handlers();
+  createWindow();
+});
+
+app.on('window-all-closed', () => app.quit());

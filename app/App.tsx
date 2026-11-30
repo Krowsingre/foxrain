@@ -6,8 +6,8 @@ import {
 } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { getAppToken, setAppToken } from './src/api';
-import { linkBank, syncAll } from './src/bank';
-import { recentTransactions, TxnRow } from './src/db';
+import { linkBank, recentTransactions, syncAll } from './src/bank';
+import { formatMoney, TxnRow } from '../shared/ledger';
 
 export default function App() {
   const [unlocked, setUnlocked] = useState(false);
@@ -136,12 +136,6 @@ function Home({ c }: { c: Palette }) {
       />
     </View>
   );
-}
-
-// Plaid amounts are positive for money out; show money in as positive.
-function formatMoney(cents: number) {
-  const sign = cents < 0 ? '-' : '+';
-  return `${sign}$${(Math.abs(cents) / 100).toFixed(2)}`;
 }
 
 type Palette = typeof colors.light;

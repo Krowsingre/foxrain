@@ -1,11 +1,13 @@
 # Foxrain
 
-A private iPhone accounting app that reads your bank and card transactions
-(read-only, through Plaid) and keeps your books on your phone.
+A private accounting app for iPhone and Windows that reads your bank and card
+transactions (read-only, through Plaid) and keeps your books on your device.
 
 | Folder | What it is |
 | --- | --- |
 | `app/` | The iPhone app (React Native + Expo). Face ID lock, encrypted on-device ledger. |
+| `desktop/` | The Windows app (Electron). Same ledger and sync code, encrypted database on your PC. |
+| `shared/` | Ledger schema, server calls and sync logic used by both apps. |
 | `server/` | A small Cloudflare Worker that holds the Plaid keys and bank tokens and relays new transactions. It stores no transactions. |
 
 ## How the pieces fit
@@ -17,7 +19,8 @@ A private iPhone accounting app that reads your bank and card transactions
    Plaid for changes and passes them straight through. The app saves them and
    only then advances its cursor, so nothing is lost if a request drops.
 3. **Books:** transactions, categories, rules, splits and receipts live in an
-   SQLCipher-encrypted database on the phone, keyed from the iOS Keychain.
+   encrypted database on each device: on iPhone keyed from the iOS Keychain,
+   on Windows keyed by Windows (DPAPI) for your Windows user account.
 
 No secrets are ever committed. Plaid keys and tokens are set with
 `wrangler secret put` and live only in Cloudflare.
@@ -66,7 +69,32 @@ production these banks need three extra settings. Sandbox works without them.
 3. In `app/app.json`, replace `YOUR-SUBDOMAIN` in `associatedDomains` with
    your Workers subdomain, then rebuild the app.
 
-## Set up the app
+## Windows app (test this first)
+
+The easiest way to get it: every push runs the **CI** workflow on GitHub,
+which builds a Windows installer. Open the repo's **Actions** tab, pick the
+latest run, and download **Foxrain-Windows-installer** at the bottom. The
+installer isn't code-signed yet, so Windows SmartScreen will warn; choose
+**More info > Run anyway**.
+
+On first launch, enter your Worker address and app token. Then use
+**Link bank** (in sandbox: any bank, user `user_good`, password `pass_good`)
+and **Sync**. Your books are stored in `%APPDATA%\Foxrain`.
+
+To run it from source instead (needs Node 22 and Visual Studio Build Tools
+for the encrypted SQLite module):
+
+```powershell
+cd desktop
+npm install
+npm run dev          # opens the app with live reload
+npm run dist:win     # builds release\Foxrain-Setup-<version>.exe
+```
+
+Bank (OAuth) logins open in a pop-up window on Windows, so the OAuth setup
+below is only needed for the iPhone app.
+
+## Set up the iPhone app
 
 1. Put your Worker URL in `app/src/config.ts` (and its host in `associatedDomains` in `app/app.json`).
 2. `cd app && npm install`

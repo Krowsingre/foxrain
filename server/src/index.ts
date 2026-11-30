@@ -33,7 +33,7 @@ export default {
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       switch (path) {
         case '/link-token':
-          return json(await linkToken(env, new URL(req.url).origin));
+          return json(await linkToken(env, new URL(req.url).origin, optStr(body.platform)));
         case '/exchange':
           return json(await exchange(env, str(body.public_token), optStr(body.institution_name)));
         case '/sync':
@@ -70,9 +70,12 @@ function publicGet(req: Request, env: Env): Response {
   return json({ error: 'not found' }, 404);
 }
 
-async function linkToken(env: Env, origin: string) {
+async function linkToken(env: Env, origin: string, platform: string | null) {
+  // Only iOS uses the universal-link redirect; the Windows app uses Plaid's
+  // web Link, which handles bank (OAuth) logins in a pop-up window.
+  const useRedirect = !!env.APPLE_APP_ID && platform !== 'desktop';
   const r = await plaid<{ link_token: string }>(env, '/link/token/create', {
-    ...(env.APPLE_APP_ID ? { redirect_uri: `${origin}${OAUTH_PATH}` } : {}),
+    ...(useRedirect ? { redirect_uri: `${origin}${OAUTH_PATH}` } : {}),
     client_name: 'Foxrain',
     user: { client_user_id: 'foxrain-owner' },
     products: ['transactions'],
