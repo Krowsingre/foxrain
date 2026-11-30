@@ -11,3 +11,7 @@ android/
 .env.*
 .dev.vars
 .wrangler/
+
+# Desktop build output
+out/
+release/

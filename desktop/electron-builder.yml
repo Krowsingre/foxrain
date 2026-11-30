@@ -1,0 +1,16 @@
+appId: com.krowsingre.foxrain
+productName: Foxrain
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+asarUnpack:
+  - "**/*.node"
+win:
+  target: nsis
+  artifactName: Foxrain-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
