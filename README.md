@@ -1,0 +1,77 @@
+# Foxrain
+
+A private iPhone accounting app that reads your bank and card transactions
+(read-only, through Plaid) and keeps your books on your phone.
+
+| Folder | What it is |
+| --- | --- |
+| `app/` | The iPhone app (React Native + Expo). Face ID lock, encrypted on-device ledger. |
+| `server/` | A small Cloudflare Worker that holds the Plaid keys and bank tokens and relays new transactions. It stores no transactions. |
+
+## How the pieces fit
+
+1. **Link bank:** the app asks the server for a link token, opens Plaid's bank
+   login, and sends the result back. The server swaps it for a bank access
+   token, encrypts it (AES-256-GCM) and stores it in Cloudflare D1.
+2. **Sync:** the app sends the server its last sync cursor; the server asks
+   Plaid for changes and passes them straight through. The app saves them and
+   only then advances its cursor, so nothing is lost if a request drops.
+3. **Books:** transactions, categories, rules, splits and receipts live in an
+   SQLCipher-encrypted database on the phone, keyed from the iOS Keychain.
+
+No secrets are ever committed. Plaid keys and tokens are set with
+`wrangler secret put` and live only in Cloudflare.
+
+## Set up the server (once)
+
+You need Node 20+ and your Cloudflare account.
+
+```sh
+cd server
+npm install
+npx wrangler login
+npx wrangler d1 create foxrain        # paste the printed database_id into wrangler.toml
+npm run db:init
+
+npx wrangler secret put PLAID_CLIENT_ID   # from dashboard.plaid.com > Developers > Keys
+npx wrangler secret put PLAID_SECRET      # use the Sandbox secret first
+npx wrangler secret put APP_TOKEN         # any long random string; you paste it into the app
+npx wrangler secret put TOKEN_KEY         # 32 random bytes, base64 (see below)
+npm run deploy                            # prints your https://foxrain-server.<you>.workers.dev URL
+```
+
+Generate a `TOKEN_KEY` (and an `APP_TOKEN`) in PowerShell:
+
+```powershell
+$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+```
+
+Keep `TOKEN_KEY` somewhere safe (a password manager): if it is lost, stored
+bank links must be re-linked.
+
+`PLAID_ENV` in `wrangler.toml` starts as `sandbox` (fake banks, user
+`user_good` / `pass_good`). Switch to `production` once Plaid approves
+production access.
+
+## Set up the app
+
+1. Put your Worker URL in `app/src/config.ts`.
+2. `cd app && npm install`
+3. Build a development build in Expo's cloud (no Mac needed):
+   `npx eas-cli build --profile development --platform ios`, then install it
+   on your iPhone from the link EAS gives you. Plaid's bank login uses native
+   code, so the plain Expo Go app cannot run Foxrain.
+4. Start the dev server with `npm start`, open Foxrain on the phone, unlock
+   with Face ID, and paste your `APP_TOKEN`.
+
+For your own daily use, ship builds through TestFlight with your Apple
+Developer account (`npx eas-cli build --platform ios` then
+`npx eas-cli submit --platform ios`).
+
+## Not built yet
+
+- Categories, rules and reports screens (schema is in `app/src/db.ts`)
+- iCloud backup and sync of the ledger
+- Receipt capture
+- Plaid webhooks for push notifications of new transactions
+- CSV / OFX import for banks Plaid can't reach

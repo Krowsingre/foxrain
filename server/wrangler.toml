@@ -1,0 +1,15 @@
+name = "foxrain-server"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[vars]
+PLAID_ENV = "sandbox"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "foxrain"
+# Paste the id printed by: npx wrangler d1 create foxrain
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# Secrets (never in this file): npx wrangler secret put PLAID_CLIENT_ID
+# PLAID_SECRET, APP_TOKEN, TOKEN_KEY - see README.md

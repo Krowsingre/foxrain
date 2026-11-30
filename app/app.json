@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "Foxrain",
+    "slug": "foxrain",
+    "scheme": "foxrain",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.krowsingre.foxrain",
+      "supportsTablet": false,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "plugins": [
+      [
+        "expo-sqlite",
+        {
+          "useSQLCipher": true
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Foxrain uses Face ID to keep your financial records private."
+        }
+      ],
+      "expo-secure-store"
+    ]
+  }
+}
