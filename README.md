@@ -53,9 +53,22 @@ bank links must be re-linked.
 `user_good` / `pass_good`). Switch to `production` once Plaid approves
 production access.
 
+### OAuth banks (Chase, Wells Fargo, Capital One and others)
+
+Many big banks log in through their own site or app (OAuth). On iPhone, Plaid
+returns you to Foxrain through a universal link on your Worker, so in
+production these banks need three extra settings. Sandbox works without them.
+
+1. In `wrangler.toml`, set `APPLE_APP_ID` to `<your Apple Team ID>.com.krowsingre.foxrain`
+   (Team ID is on developer.apple.com > Membership) and run `npm run deploy`.
+2. In the Plaid dashboard (Developers > API > Allowed redirect URIs), add
+   `https://foxrain-server.<you>.workers.dev/plaid-oauth`.
+3. In `app/app.json`, replace `YOUR-SUBDOMAIN` in `associatedDomains` with
+   your Workers subdomain, then rebuild the app.
+
 ## Set up the app
 
-1. Put your Worker URL in `app/src/config.ts`.
+1. Put your Worker URL in `app/src/config.ts` (and its host in `associatedDomains` in `app/app.json`).
 2. `cd app && npm install`
 3. Build a development build in Expo's cloud (no Mac needed):
    `npx eas-cli build --profile development --platform ios`, then install it

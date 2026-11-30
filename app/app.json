@@ -12,7 +12,10 @@
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
-      }
+      },
+      "associatedDomains": [
+        "applinks:foxrain-server.YOUR-SUBDOMAIN.workers.dev"
+      ]
     },
     "plugins": [
       [

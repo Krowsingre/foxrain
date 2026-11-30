@@ -11,7 +11,11 @@ export interface Env {
   PLAID_SECRET: string; // secret
   APP_TOKEN: string; // secret: long random string, also pasted into the app
   TOKEN_KEY: string; // secret: base64 of 32 random bytes, encrypts access tokens
+  // OAuth banks (Chase, Wells Fargo, ...) on iOS need a universal-link redirect.
+  APPLE_APP_ID?: string; // var: "<Apple Team ID>.com.krowsingre.foxrain"
 }
+
+const OAUTH_PATH = '/plaid-oauth';
 
 const PLAID_HOSTS = {
   sandbox: 'https://sandbox.plaid.com',
@@ -20,6 +24,7 @@ const PLAID_HOSTS = {
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
+    if (req.method === 'GET') return publicGet(req, env);
     if (req.method !== 'POST') return json({ error: 'not found' }, 404);
     if (!(await authorized(req, env))) return json({ error: 'unauthorized' }, 401);
 
@@ -28,7 +33,7 @@ export default {
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       switch (path) {
         case '/link-token':
-          return json(await linkToken(env));
+          return json(await linkToken(env, new URL(req.url).origin));
         case '/exchange':
           return json(await exchange(env, str(body.public_token), optStr(body.institution_name)));
         case '/sync':
@@ -49,8 +54,25 @@ export default {
 
 // ---- routes ---------------------------------------------------------------
 
-async function linkToken(env: Env) {
+// Unauthenticated GETs needed for Plaid OAuth on iOS: Apple fetches the
+// app-site-association file to tie this domain to the app, and the bank
+// sends the user back to OAUTH_PATH, which iOS opens in Foxrain.
+function publicGet(req: Request, env: Env): Response {
+  const path = new URL(req.url).pathname;
+  if (path === '/.well-known/apple-app-site-association' && env.APPLE_APP_ID) {
+    return json({ applinks: { details: [{ appIDs: [env.APPLE_APP_ID], components: [{ '/': OAUTH_PATH }] }] } });
+  }
+  if (path === OAUTH_PATH) {
+    return new Response('Return to the Foxrain app to finish linking your bank.', {
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+  }
+  return json({ error: 'not found' }, 404);
+}
+
+async function linkToken(env: Env, origin: string) {
   const r = await plaid<{ link_token: string }>(env, '/link/token/create', {
+    ...(env.APPLE_APP_ID ? { redirect_uri: `${origin}${OAUTH_PATH}` } : {}),
     client_name: 'Foxrain',
     user: { client_user_id: 'foxrain-owner' },
     products: ['transactions'],

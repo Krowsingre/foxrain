@@ -4,6 +4,9 @@ compatibility_date = "2026-11-01"
 
 [vars]
 PLAID_ENV = "sandbox"
+# Needed for OAuth banks on iOS: "<Apple Team ID>.com.krowsingre.foxrain".
+# Leave empty until you register the redirect URI with Plaid (see README).
+APPLE_APP_ID = ""
 
 [[d1_databases]]
 binding = "DB"

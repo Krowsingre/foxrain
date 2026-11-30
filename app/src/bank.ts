@@ -1,6 +1,6 @@
 // Linking banks and pulling new transactions into the on-device ledger.
 import { createPlaidLinkSession, LinkSuccess } from 'react-native-plaid-link-sdk';
-import { api } from './api';
+import { api, SyncResult } from './api';
 import { getDb, toCents } from './db';
 
 export async function linkBank(): Promise<void> {
@@ -28,51 +28,83 @@ export async function linkBank(): Promise<void> {
   await syncItem(item_id);
 }
 
-// The phone owns the sync cursor and only saves it after the new rows are
-// committed, so a dropped connection never loses transactions.
-export async function syncItem(item_id: string): Promise<number> {
-  const db = await getDb();
-  const row = await db.getFirstAsync<{ sync_cursor: string | null }>(
-    'SELECT sync_cursor FROM bank_items WHERE item_id = ?',
-    item_id,
-  );
-  let cursor = row?.sync_cursor ?? null;
-  let changes = 0;
+// The phone owns the sync cursor. All pages of an update are fetched first
+// and then applied with the final cursor in one transaction, so a dropped
+// connection or a mid-pagination change never loses or skips transactions.
+const MUTATION = 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION';
+const MAX_RESTARTS = 3;
 
-  for (;;) {
-    const r = await api.sync(item_id, cursor);
-    await db.withExclusiveTransactionAsync(async (tx) => {
-      for (const a of r.accounts) {
-        await tx.runAsync(
-          `INSERT INTO accounts (account_id, item_id, name, type, subtype, mask, current_balance_cents)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(account_id) DO UPDATE SET name = excluded.name,
-             current_balance_cents = excluded.current_balance_cents`,
-          a.account_id, item_id, a.name, a.type, a.subtype, a.mask,
-          a.balances.current == null ? null : toCents(a.balances.current),
-        );
+async function fetchUpdate(item_id: string, startCursor: string | null) {
+  for (let attempt = 0; ; attempt++) {
+    const pages: SyncResult[] = [];
+    let cursor = startCursor;
+    try {
+      for (;;) {
+        const r = await api.sync(item_id, cursor);
+        pages.push(r);
+        cursor = r.next_cursor;
+        if (!r.has_more) return { pages, cursor };
       }
-      for (const t of [...r.added, ...r.modified]) {
-        await tx.runAsync(
-          `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(transaction_id) DO UPDATE SET date = excluded.date,
-             amount_cents = excluded.amount_cents, merchant = excluded.merchant,
-             description = excluded.description, pending = excluded.pending`,
-          t.transaction_id, t.account_id, t.date, toCents(t.amount),
-          t.merchant_name, t.name, t.pending ? 1 : 0,
-        );
-      }
-      for (const t of r.removed) {
-        await tx.runAsync('DELETE FROM transactions WHERE transaction_id = ?', t.transaction_id);
-      }
-      await tx.runAsync('UPDATE bank_items SET sync_cursor = ? WHERE item_id = ?', r.next_cursor, item_id);
-    });
-    changes += r.added.length + r.modified.length + r.removed.length;
-    cursor = r.next_cursor;
-    if (!r.has_more) break;
+    } catch (e) {
+      // Plaid requires restarting the whole loop from the original cursor.
+      if (attempt < MAX_RESTARTS && e instanceof Error && e.message.includes(MUTATION)) continue;
+      throw e;
+    }
   }
-  return changes;
+}
+
+// Serializes writes: expo-sqlite's exclusive transactions open a second,
+// unkeyed connection, which cannot read the SQLCipher database, so we use
+// the keyed connection with our own lock instead.
+let writeLock: Promise<unknown> = Promise.resolve();
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const run = writeLock.then(fn, fn);
+  writeLock = run.catch(() => undefined);
+  return run;
+}
+
+export function syncItem(item_id: string): Promise<number> {
+  return serialized(async () => {
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ sync_cursor: string | null }>(
+      'SELECT sync_cursor FROM bank_items WHERE item_id = ?',
+      item_id,
+    );
+    const { pages, cursor } = await fetchUpdate(item_id, row?.sync_cursor ?? null);
+    let changes = 0;
+
+    await db.withTransactionAsync(async () => {
+      for (const r of pages) {
+        for (const a of r.accounts) {
+          await db.runAsync(
+            `INSERT INTO accounts (account_id, item_id, name, type, subtype, mask, current_balance_cents)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(account_id) DO UPDATE SET name = excluded.name,
+               current_balance_cents = excluded.current_balance_cents`,
+            a.account_id, item_id, a.name, a.type, a.subtype, a.mask,
+            a.balances.current == null ? null : toCents(a.balances.current),
+          );
+        }
+        for (const t of [...r.added, ...r.modified]) {
+          await db.runAsync(
+            `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(transaction_id) DO UPDATE SET date = excluded.date,
+               amount_cents = excluded.amount_cents, merchant = excluded.merchant,
+               description = excluded.description, pending = excluded.pending`,
+            t.transaction_id, t.account_id, t.date, toCents(t.amount),
+            t.merchant_name, t.name, t.pending ? 1 : 0,
+          );
+        }
+        for (const t of r.removed) {
+          await db.runAsync('DELETE FROM transactions WHERE transaction_id = ?', t.transaction_id);
+        }
+        changes += r.added.length + r.modified.length + r.removed.length;
+      }
+      await db.runAsync('UPDATE bank_items SET sync_cursor = ? WHERE item_id = ?', cursor, item_id);
+    });
+    return changes;
+  });
 }
 
 export async function syncAll(): Promise<number> {
