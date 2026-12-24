@@ -103,9 +103,10 @@ there's a newer version, an **Update to x.y.z** button appears at
 the top right; it downloads the new version and **Restart to finish updating**
 installs it. Your books and settings are kept.
 
-To publish a new version: raise `"version"` in `desktop/package.json`, commit,
-then push a matching tag (for example `git tag v0.4.0 && git push origin v0.4.0`).
-The **Release Windows app** workflow builds the installer and creates the release.
+To publish a new version: raise `"version"` in `desktop/package.json` and
+commit. Then on GitHub open **Actions > Release Windows app > Run workflow**,
+pick the branch and click **Run workflow**. It tags the commit, builds the
+installer and creates the release.
 
 ## Set up the iPhone app
 
