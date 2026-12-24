@@ -21,6 +21,9 @@ transactions (read-only, through Plaid) and keeps your books on your device.
 3. **Books:** transactions, categories, rules, splits and receipts live in an
    encrypted database on each device: on iPhone keyed from the iOS Keychain,
    on Windows keyed by Windows (DPAPI) for your Windows user account.
+4. **Auto sort:** each sync fills in blank categories, first from your rules,
+   then from Plaid's own category guess (`PLAID_CATEGORY_MAP` in
+   `shared/ledger.ts`). A category you picked is never changed.
 
 No secrets are ever committed. Plaid keys and tokens are set with
 `wrangler secret put` and live only in Cloudflare.

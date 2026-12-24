@@ -3,7 +3,7 @@
 import * as SQLite from 'expo-sqlite';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
-import { LedgerDb, SCHEMA, seedCategories } from '../../shared/ledger';
+import { LedgerDb, SCHEMA, prepareLedger } from '../../shared/ledger';
 
 const DB_KEY_NAME = 'foxrain.db.key';
 
@@ -44,7 +44,7 @@ export function getDb(): Promise<LedgerDb> {
       await db.execAsync(`PRAGMA key = "x'${key}'";`);
       await db.execAsync(SCHEMA);
       const ledger = wrap(db);
-      await seedCategories(ledger);
+      await prepareLedger(ledger);
       return ledger;
     })();
   }

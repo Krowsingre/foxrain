@@ -45,10 +45,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           v="v$(node -p "require('./package.json').version")"
-          gh release view "$v" >/dev/null 2>&1 || gh release create "$v" --title "Foxrain ${v#v}" --notes "Foxrain ${v#v} for Windows. Installed copies update from the app."
+          gh release view "$v" >/dev/null 2>&1 || gh release create "$v" --draft --title "Foxrain ${v#v}" --notes "Foxrain ${v#v} for Windows. Installed copies update from the app."
       # postinstall rebuilds the encrypted SQLite module for Electron
       - run: npm ci
       - run: npm run release:win
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # Publish only once the installer and update files are uploaded.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "v$(node -p "require('./package.json').version")" --draft=false --latest

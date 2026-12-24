@@ -87,13 +87,16 @@ function Main() {
     refresh();
   }, [refresh]);
 
-  const run = async (label: string, fn: () => Promise<number | null>) => {
+  const autoSort = () =>
+    run('Sorting…', fx.autoSort, (n) => `${n} transaction${n === 1 ? '' : 's'} sorted`);
+
+  const run = async (label: string, fn: () => Promise<number | null>, done?: (n: number) => string) => {
     setBusy(true);
     setStatus(label);
     try {
       const n = await fn();
       await refresh();
-      setStatus(n == null ? '' : `${n} change${n === 1 ? '' : 's'} saved`);
+      setStatus(n == null ? '' : done ? done(n) : `${n} change${n === 1 ? '' : 's'} saved`);
     } catch (err) {
       setStatus(message(err));
     } finally {
@@ -115,6 +118,7 @@ function Main() {
         <h1>Foxrain</h1>
         <button disabled={busy} onClick={linkBank}>Link bank</button>
         <button disabled={busy} onClick={() => run('Syncing…', fx.syncAll)}>Sync</button>
+        <button disabled={busy} onClick={autoSort}>Auto sort</button>
         <span className="muted">{status}</span>
         <UpdateControl />
       </header>
@@ -137,6 +141,8 @@ function Main() {
         {tab === 'report' && (
           <Report
             version={version}
+            busy={busy}
+            onAutoSort={autoSort}
             onReviewUncategorized={() => {
               setUncategorizedOnly(true);
               setTab('transactions');
@@ -222,15 +228,11 @@ function Preferences() {
             checked={prefs.checkUpdatesOnLaunch}
             onChange={async (e) => setPrefs(await fx.setPrefs({ checkUpdatesOnLaunch: e.target.checked }))}
           />
-          Check for updates when Foxrain opens
+          Update on launch
         </label>
-        <p className="muted small">
-          Foxrain looks for a newer version on GitHub. If you’re offline it quietly tries again next time it opens.
-          It never installs anything until you click Update.
-        </p>
         <div className="toolbar flush">
-          <button className="quiet" onClick={() => fx.checkForUpdate()}>Check for updates now</button>
-          <span className="muted">You have version {version}.</span>
+          <button className="quiet" onClick={() => fx.checkForUpdate()}>Check for updates</button>
+          <span className="muted">Current version: {version}</span>
         </div>
       </section>
     </div>
@@ -396,7 +398,12 @@ function rangeDates(id: RangeId): [string, string] {
 const usd = (cents: number) =>
   `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-function Report({ version, onReviewUncategorized }: { version: number; onReviewUncategorized: () => void }) {
+function Report({ version, busy, onAutoSort, onReviewUncategorized }: {
+  version: number;
+  busy: boolean;
+  onAutoSort: () => void;
+  onReviewUncategorized: () => void;
+}) {
   const [range, setRange] = useState<RangeId>('this-year');
   const [custom, setCustom] = useState<[string, string]>(() => rangeDates('this-month'));
   const [pnl, setPnl] = useState<Pnl | null>(null);
@@ -439,7 +446,10 @@ function Report({ version, onReviewUncategorized }: { version: number; onReviewU
               {pnl.uncategorized.count} business transaction{pnl.uncategorized.count === 1 ? ' isn’t' : 's aren’t'} categorized
               yet ({usd(pnl.uncategorized.money_in_cents)} in, {usd(pnl.uncategorized.money_out_cents)} out) and
               {pnl.uncategorized.count === 1 ? ' is' : ' are'} not in these totals.
-              <button onClick={onReviewUncategorized}>Categorize them</button>
+              <div className="toolbar flush">
+                <button disabled={busy} onClick={onAutoSort}>Auto sort</button>
+                <button className="quiet" onClick={onReviewUncategorized}>Sort manually</button>
+              </div>
             </div>
           )}
           <Section title="Income" lines={pnl.income} total={pnl.income_cents} />
