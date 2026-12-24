@@ -137,3 +137,5 @@ th { font-weight: 600; color: var(--muted); font-size: 12px; }
 .update { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 button.link { background: transparent; color: var(--muted); padding: 4px 0; font-weight: 500; }
 button.link:hover { color: var(--text); text-decoration: underline; }
+.prefs { padding: 8px 20px 24px; max-width: 760px; }
+.toolbar.flush { padding: 8px 0; }

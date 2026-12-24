@@ -62,12 +62,13 @@ function Setup({ onDone }: { onDone: () => void }) {
 
 // ---- main window ---------------------------------------------------------------
 
-type Tab = 'transactions' | 'report' | 'rules' | 'banks';
+type Tab = 'transactions' | 'report' | 'rules' | 'banks' | 'prefs';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'transactions', label: 'Transactions' },
   { id: 'report', label: 'Profit & loss' },
   { id: 'rules', label: 'Rules & categories' },
   { id: 'banks', label: 'Banks' },
+  { id: 'prefs', label: 'Preferences' },
 ];
 
 function Main() {
@@ -144,6 +145,7 @@ function Main() {
         )}
         {tab === 'rules' && <Rules categories={categories} version={version} onChanged={refresh} />}
         {tab === 'banks' && <Banks version={version} onChanged={refresh} />}
+        {tab === 'prefs' && <Preferences />}
       </main>
     </div>
   );
@@ -181,7 +183,7 @@ function UpdateControl() {
     case 'error':
       body = (
         <button className="link" title={u.message} onClick={() => fx.checkForUpdate()}>
-          Couldn’t check for updates · try again
+          Couldn’t check for updates ({u.message}) · try again
         </button>
       );
       break;
@@ -196,6 +198,41 @@ function UpdateControl() {
     <div className="update">
       {body}
       <span className="muted small">v{version}</span>
+    </div>
+  );
+}
+
+function Preferences() {
+  const [prefs, setPrefs] = useState<{ checkUpdatesOnLaunch: boolean } | null>(null);
+  const [version, setVersion] = useState('');
+
+  useEffect(() => {
+    fx.prefs().then(setPrefs);
+    fx.appVersion().then(setVersion);
+  }, []);
+
+  if (!prefs) return null;
+  return (
+    <div className="prefs">
+      <section>
+        <h2>Updates</h2>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={prefs.checkUpdatesOnLaunch}
+            onChange={async (e) => setPrefs(await fx.setPrefs({ checkUpdatesOnLaunch: e.target.checked }))}
+          />
+          Check for updates when Foxrain opens
+        </label>
+        <p className="muted small">
+          Foxrain looks for a newer version on GitHub. If you’re offline it quietly tries again next time it opens.
+          It never installs anything until you click Update.
+        </p>
+        <div className="toolbar flush">
+          <button className="quiet" onClick={() => fx.checkForUpdate()}>Check for updates now</button>
+          <span className="muted">You have version {version}.</span>
+        </div>
+      </section>
     </div>
   );
 }

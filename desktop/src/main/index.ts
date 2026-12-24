@@ -36,6 +36,23 @@ function readSettings(): Settings | null {
   }
 }
 
+type Prefs = { checkUpdatesOnLaunch: boolean };
+const DEFAULT_PREFS: Prefs = { checkUpdatesOnLaunch: true };
+
+function readPrefs(): Prefs {
+  try {
+    return { ...DEFAULT_PREFS, ...(JSON.parse(readFileSync(file('prefs.json'), 'utf8')) as Partial<Prefs>) };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+function writePrefs(p: Partial<Prefs>): Prefs {
+  const next = { ...readPrefs(), ...p };
+  writeFileSync(file('prefs.json'), JSON.stringify(next));
+  return next;
+}
+
 // ---- encrypted database ------------------------------------------------------
 
 let db: ledger.LedgerDb | null = null;
@@ -176,7 +193,12 @@ function setUpdateState(next: UpdateState) {
 function updates() {
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('checking-for-update', () => setUpdateState({ state: 'checking' }));
+  // Launch checks stay silent if they fail (for example, no internet): the
+  // app works as usual and tries again next launch or when asked.
+  let quiet = false;
+  autoUpdater.on('checking-for-update', () => {
+    if (!quiet) setUpdateState({ state: 'checking' });
+  });
   autoUpdater.on('update-not-available', () => setUpdateState({ state: 'none' }));
   autoUpdater.on('update-available', (info) => setUpdateState({ state: 'available', version: info.version }));
   autoUpdater.on('download-progress', (p) =>
@@ -187,21 +209,27 @@ function updates() {
     }),
   );
   autoUpdater.on('update-downloaded', (info) => setUpdateState({ state: 'downloaded', version: info.version }));
-  autoUpdater.on('error', (e) => setUpdateState({ state: 'error', message: e?.message ?? String(e) }));
+  autoUpdater.on('error', (e) => {
+    if (quiet && (updateState.state === 'idle' || updateState.state === 'checking')) return setUpdateState({ state: 'idle' });
+    setUpdateState({ state: 'error', message: friendlyError(e) });
+  });
 
-  const check = async () => {
+  const check = async (silent: boolean) => {
     // Only an installed copy can update itself (not `npm run dev`).
     if (!app.isPackaged) return setUpdateState({ state: 'unsupported' });
+    quiet = silent;
     try {
       await autoUpdater.checkForUpdates();
     } catch {
-      // reported through the 'error' event
+      // reported through the 'error' event (which reads `quiet`)
     }
   };
 
   ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('prefs:get', () => readPrefs());
+  ipcMain.handle('prefs:set', (_e, p: Partial<Prefs>) => writePrefs(p));
   ipcMain.handle('update:state', () => updateState);
-  ipcMain.handle('update:check', check);
+  ipcMain.handle('update:check', () => check(false));
   ipcMain.handle('update:download', async () => {
     try {
       await autoUpdater.downloadUpdate();
@@ -211,9 +239,13 @@ function updates() {
   });
   ipcMain.handle('update:install', () => autoUpdater.quitAndInstall(false, true));
 
-  // Check shortly after start, then every 6 hours while open.
-  setTimeout(check, 5000);
-  setInterval(check, 6 * 60 * 60 * 1000);
+  if (readPrefs().checkUpdatesOnLaunch) setTimeout(() => check(true), 3000);
+}
+
+function friendlyError(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e);
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ECONNRESET|EAI_AGAIN|net::ERR_/i.test(m)) return 'No internet connection.';
+  return m.split('\n')[0].slice(0, 200);
 }
 
 // ---- window ---------------------------------------------------------------------

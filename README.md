@@ -96,8 +96,10 @@ below is only needed for the iPhone app.
 
 ### Updates
 
-Foxrain checks this repo's GitHub Releases when it starts (and every few
-hours). When there's a newer version, an **Update to x.y.z** button appears at
+Foxrain checks this repo's GitHub Releases when it opens (turn this off in
+**Preferences**), or when you click **Check for updates**. If there's no
+internet when it opens, it stays quiet and tries again next launch. When
+there's a newer version, an **Update to x.y.z** button appears at
 the top right; it downloads the new version and **Restart to finish updating**
 installs it. Your books and settings are kept.
 

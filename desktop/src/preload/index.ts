@@ -32,6 +32,8 @@ const foxrain = {
   exportCsv: (from: string, to: string) => call<string | null>('export:csv', from, to),
 
   appVersion: () => call<string>('app:version'),
+  prefs: () => call<{ checkUpdatesOnLaunch: boolean }>('prefs:get'),
+  setPrefs: (p: { checkUpdatesOnLaunch?: boolean }) => call<{ checkUpdatesOnLaunch: boolean }>('prefs:set', p),
   updateState: () => call<UpdateState>('update:state'),
   checkForUpdate: () => call<void>('update:check'),
   downloadUpdate: () => call<void>('update:download'),
