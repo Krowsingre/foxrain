@@ -1,0 +1,46 @@
+name: Release Windows app
+
+# Publishes the Windows installer as a GitHub Release named after
+# desktop/package.json "version" (e.g. v0.3.0). Installed copies of Foxrain
+# find it and offer to update.
+#
+# To release: Actions tab > "Release Windows app" > Run workflow, pick the
+# branch, Run. (Pushing a matching v* tag also works.)
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Tag this commit with the app version
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            [ "$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match package.json version $v"; exit 1; }
+          elif git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then
+            echo "$v is already released. Raise the version in desktop/package.json first."; exit 1
+          else
+            git tag "$v" && git push origin "$v"
+          fi
+      # postinstall rebuilds the encrypted SQLite module for Electron
+      - run: npm ci
+      - run: npm run release:win
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
