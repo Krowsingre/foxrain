@@ -38,6 +38,14 @@ jobs:
           else
             git tag "$v" && git push origin "$v"
           fi
+      # Create the release first so electron-builder uploads every file to it
+      # (otherwise parallel uploads can create two releases for one tag).
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          gh release view "$v" >/dev/null 2>&1 || gh release create "$v" --title "Foxrain ${v#v}" --notes "Foxrain ${v#v} for Windows. Installed copies update from the app."
       # postinstall rebuilds the encrypted SQLite module for Electron
       - run: npm ci
       - run: npm run release:win
