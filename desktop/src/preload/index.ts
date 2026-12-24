@@ -15,6 +15,7 @@ const foxrain = {
   linkToken: () => call<string>('bank:linkToken'),
   bankLinked: (publicToken: string, institution: string | null) => call<number>('bank:linked', publicToken, institution),
   syncAll: () => call<number>('bank:syncAll'),
+  autoSort: () => call<number>('ledger:autoSort'),
   banks: () => call<BankRow[]>('bank:list'),
   removeBank: (itemId: string) => call<void>('bank:remove', itemId),
 

@@ -62,7 +62,7 @@ let ready: Promise<ledger.LedgerDb> | null = null;
 function getDb(): Promise<ledger.LedgerDb> {
   ready ??= (async () => {
     const d = openDb();
-    await ledger.seedCategories(d);
+    await ledger.prepareLedger(d);
     return d;
   })();
   return ready;
@@ -135,6 +135,7 @@ function handlers() {
   });
 
   ipcMain.handle('bank:syncAll', async () => ledger.syncAll(await getDb(), api()));
+  ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getDb(), api()));
   ipcMain.handle('bank:list', async () => ledger.banks(await getDb()));
   ipcMain.handle('bank:remove', async (_e, itemId: string) => ledger.removeBank(await getDb(), api(), itemId));
 

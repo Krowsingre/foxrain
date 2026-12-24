@@ -21,6 +21,8 @@ export type PlaidTransaction = {
   merchant_name: string | null;
   name: string;
   pending: boolean;
+  /** Plaid's own category guess, e.g. { primary: 'TRAVEL', detailed: 'TRAVEL_FLIGHTS' }. */
+  personal_finance_category?: { primary: string | null; detailed: string | null } | null;
 };
 
 export type SyncResult = {
@@ -109,7 +111,9 @@ CREATE TABLE IF NOT EXISTS transactions (
   pending          INTEGER NOT NULL DEFAULT 0,
   category_id      INTEGER REFERENCES categories(id),
   is_business      INTEGER NOT NULL DEFAULT 1,
-  note             TEXT
+  note             TEXT,
+  plaid_primary    TEXT,
+  plaid_detailed   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(date);
 
@@ -236,13 +240,14 @@ export function serialized<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-export function syncItem(db: LedgerDb, api: Api, item_id: string): Promise<number> {
+/** fromStart re-downloads the bank's whole history (used to fill in Plaid categories for older rows). */
+export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = false): Promise<number> {
   return serialized(async () => {
     const row = await db.get<{ sync_cursor: string | null }>(
       'SELECT sync_cursor FROM bank_items WHERE item_id = ?',
       item_id,
     );
-    const { pages, cursor } = await fetchUpdate(api, item_id, row?.sync_cursor ?? null);
+    const { pages, cursor } = await fetchUpdate(api, item_id, fromStart ? null : row?.sync_cursor ?? null);
     let changes = 0;
 
     await db.transaction(async () => {
@@ -259,13 +264,16 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string): Promise<numbe
         }
         for (const t of [...r.added, ...r.modified]) {
           await db.run(
-            `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending,
+                                       plaid_primary, plaid_detailed)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(transaction_id) DO UPDATE SET date = excluded.date,
                amount_cents = excluded.amount_cents, merchant = excluded.merchant,
-               description = excluded.description, pending = excluded.pending`,
+               description = excluded.description, pending = excluded.pending,
+               plaid_primary = excluded.plaid_primary, plaid_detailed = excluded.plaid_detailed`,
             t.transaction_id, t.account_id, t.date, toCents(t.amount),
             t.merchant_name, t.name, t.pending ? 1 : 0,
+            t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null,
           );
         }
         for (const t of r.removed) {
@@ -275,6 +283,7 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string): Promise<numbe
       }
       await db.run('UPDATE bank_items SET sync_cursor = ? WHERE item_id = ?', cursor, item_id);
       await applyRules(db);
+      await applyPlaidCategories(db);
     });
     return changes;
   });
@@ -316,6 +325,15 @@ export const DEFAULT_CATEGORIES: Omit<Category, 'id'>[] = [
   { name: 'Transfer between accounts', kind: 'transfer', tax_line: null },
   { name: 'Credit card payment', kind: 'transfer', tax_line: null },
 ];
+
+/** Run after SCHEMA on every open: adds columns that older databases lack, then seeds categories. */
+export async function prepareLedger(db: LedgerDb) {
+  const cols = await db.all<{ name: string }>('PRAGMA table_info(transactions)');
+  const have = new Set(cols.map((c) => c.name));
+  if (!have.has('plaid_primary')) await db.exec('ALTER TABLE transactions ADD COLUMN plaid_primary TEXT');
+  if (!have.has('plaid_detailed')) await db.exec('ALTER TABLE transactions ADD COLUMN plaid_detailed TEXT');
+  await seedCategories(db);
+}
 
 export async function seedCategories(db: LedgerDb) {
   const row = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM categories');
@@ -384,6 +402,80 @@ export async function applyRules(db: LedgerDb): Promise<number> {
          ORDER BY r.priority DESC, r.id DESC LIMIT 1)
       WHERE category_id IS NULL`,
   );
+  const after = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
+  return (before?.n ?? 0) - (after?.n ?? 0);
+}
+
+// ---- auto sort -----------------------------------------------------------------
+
+/**
+ * Plaid category -> starter category name, first match wins. Patterns are matched
+ * against Plaid's detailed code (e.g. TRAVEL_FLIGHTS), so they work with both of
+ * Plaid's category lists. Anything not matched (wages, medical, personal care, loan
+ * payments, entertainment, groceries...) is left for you to sort.
+ */
+export const PLAID_CATEGORY_MAP: [RegExp, string][] = [
+  [/CREDIT_CARD_PAYMENT/, 'Credit card payment'],
+  [/^TRANSFER_(IN|OUT)_.*(ACCOUNT_TRANSFER|SAVINGS)/, 'Transfer between accounts'],
+  [/^INCOME_.*(INTEREST|DIVIDEND)/, 'Other income'],
+  [/^BANK_FEES/, 'Interest & bank fees'],
+  [/^FOOD_AND_DRINK_.*GROCER/, ''],
+  [/^FOOD_AND_DRINK/, 'Meals'],
+  [/^TRAVEL/, 'Travel'],
+  [/^TRANSPORTATION_.*(TAXI|RIDE|TRANSIT)/, 'Travel'],
+  [/^TRANSPORTATION_.*(GAS|FUEL|PARKING|TOLL)/, 'Car & truck'],
+  [/^GENERAL_SERVICES_AUTOMOTIVE/, 'Car & truck'],
+  [/INSURANCE/, 'Insurance'],
+  [/^GENERAL_SERVICES_.*(ACCOUNTING|LEGAL|CONSULTING)/, 'Legal & professional'],
+  [/(POSTAGE|SHIPPING|OFFICE_SUPPLIES)/, 'Office expense'],
+  [/^GOVERNMENT_AND_NON_PROFIT_.*(TAX|GOVERNMENT)/, 'Taxes & licenses'],
+  [/^RENT_AND_UTILITIES_RENT/, 'Rent or lease'],
+  [/^RENT_AND_UTILITIES/, 'Utilities'],
+  [/^HOME_IMPROVEMENT_.*REPAIR/, 'Repairs & maintenance'],
+  [/^HOME_IMPROVEMENT_.*HARDWARE/, 'Supplies'],
+  [/^GENERAL_MERCHANDISE_.*(ELECTRONICS|COMPUTER)/, 'Supplies'],
+];
+
+/** Category name for a Plaid code, or null to leave it for you. */
+export function plaidCategoryName(code: string | null): string | null {
+  if (!code) return null;
+  for (const [pattern, name] of PLAID_CATEGORY_MAP) if (pattern.test(code)) return name || null;
+  return null;
+}
+
+/** Fills uncategorized transactions from Plaid's guess. Never overrides a choice already made. */
+export async function applyPlaidCategories(db: LedgerDb): Promise<number> {
+  const cats = await db.all<{ id: number; name: string; kind: CategoryKind }>('SELECT id, name, kind FROM categories');
+  const byName = new Map(cats.map((c) => [c.name, c]));
+  const rows = await db.all<{ transaction_id: string; amount_cents: number; plaid_primary: string | null; plaid_detailed: string | null }>(
+    `SELECT transaction_id, amount_cents, plaid_primary, plaid_detailed FROM transactions
+      WHERE category_id IS NULL AND (plaid_detailed IS NOT NULL OR plaid_primary IS NOT NULL)`,
+  );
+  let n = 0;
+  for (const r of rows) {
+    const c = byName.get(plaidCategoryName(r.plaid_detailed ?? r.plaid_primary) ?? '');
+    if (!c || (c.kind === 'income' && r.amount_cents >= 0)) continue;
+    await db.run('UPDATE transactions SET category_id = ? WHERE transaction_id = ? AND category_id IS NULL', c.id, r.transaction_id);
+    n++;
+  }
+  return n;
+}
+
+/**
+ * The Auto sort button: your rules first, then Plaid's guess. A bank synced before
+ * Foxrain kept Plaid's categories is re-downloaded once to get them.
+ */
+export async function autoSort(db: LedgerDb, api: Api): Promise<number> {
+  const before = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
+  const stale = await db.all<{ item_id: string }>(
+    `SELECT a.item_id FROM transactions t JOIN accounts a ON a.account_id = t.account_id
+      GROUP BY a.item_id HAVING COUNT(t.plaid_detailed) = 0`,
+  );
+  for (const { item_id } of stale) await syncItem(db, api, item_id, true);
+  await serialized(async () => {
+    await applyRules(db);
+    await applyPlaidCategories(db);
+  });
   const after = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
   return (before?.n ?? 0) - (after?.n ?? 0);
 }
