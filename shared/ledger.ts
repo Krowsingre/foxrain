@@ -162,7 +162,8 @@ export function recentTransactions(db: LedgerDb, limit = 100): Promise<TxnRow[]>
 /** Plaid amounts are positive for money out; show money in as positive. */
 export function formatMoney(cents: number): string {
   const sign = cents < 0 ? '-' : '+';
-  return `${sign}$${(Math.abs(cents) / 100).toFixed(2)}`;
+  const dollars = (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${sign}$${dollars}`;
 }
 
 // ---- bank linking and sync -------------------------------------------------
