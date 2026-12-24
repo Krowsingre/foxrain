@@ -57,14 +57,75 @@ input {
 
 .setup { max-width: 440px; margin: 64px auto; display: grid; gap: 14px; padding: 0 16px; }
 
-.ledger header {
+.main header {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border);
+  padding: 16px 20px 12px;
 }
-.ledger header h1 { margin-right: 12px; }
+.main header h1 { margin-right: 12px; }
+
+.tabs { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--border); }
+.tab {
+  background: transparent;
+  color: var(--muted);
+  border-radius: 0;
+  padding: 10px 12px;
+  border-bottom: 2px solid transparent;
+  font-weight: 600;
+}
+.tab.active { color: var(--text); border-bottom-color: var(--accent); }
+
+button.quiet { background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 500; }
+button.danger { background: #c0392b; }
+
+select {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  max-width: 100%;
+}
+select.unset { color: var(--muted); }
+
+.toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 20px; }
+.toolbar input:not([type="checkbox"]) { width: auto; margin: 0; }
+.toolbar .search { width: 280px; }
+.check { display: flex; align-items: center; gap: 6px; }
+.check input, td input[type="checkbox"] { width: auto; margin: 0; display: inline-block; }
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 20px 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.banner.warn { background: color-mix(in srgb, #e0a100 16%, transparent); margin: 0 0 16px; }
+
+.empty { padding: 20px; }
+.sub { color: var(--muted); font-size: 12px; }
+.small { font-size: 12px; }
+.nowrap { white-space: nowrap; }
+.center { text-align: center; }
+tr.personal td { opacity: 0.55; }
+tr.personal td:nth-child(4) { opacity: 1; }
+
+.pnl, .rules, .banks { padding: 0 20px 24px; max-width: 760px; }
+.rules section, .pnl section { margin-bottom: 28px; }
+h2 { font-size: 15px; font-weight: 600; margin: 12px 0 8px; }
+.pnl table td, .rules table td { padding: 6px 0; }
+.rules .toolbar { padding: 8px 0; }
+.total, .net { display: flex; justify-content: space-between; font-weight: 600; padding: 8px 0; border-top: 2px solid var(--border); }
+.net { font-size: 17px; }
+.net.loss span:last-child { color: #c0392b; }
+.confirm { display: inline-flex; align-items: center; gap: 8px; }
+
 .empty { padding: 20px; }
 
 table { width: 100%; border-collapse: collapse; }

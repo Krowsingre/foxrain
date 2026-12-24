@@ -111,7 +111,7 @@ Developer account (`npx eas-cli build --platform ios` then
 
 ## Not built yet
 
-- Categories, rules and reports screens (schema is in `app/src/db.ts`)
+- Categories, rules and reports on iPhone (done on Windows; logic is in `shared/ledger.ts`)
 - iCloud backup and sync of the ledger
 - Receipt capture
 - Plaid webhooks for push notifications of new transactions

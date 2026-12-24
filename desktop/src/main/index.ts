@@ -3,7 +3,7 @@
 // Owns the encrypted ledger database, the server address and app token, and
 // all calls to the Foxrain server. The window (renderer) only gets the narrow
 // functions exposed in ../preload, never the token or the database.
-import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -38,6 +38,17 @@ function readSettings(): Settings | null {
 // ---- encrypted database ------------------------------------------------------
 
 let db: ledger.LedgerDb | null = null;
+let ready: Promise<ledger.LedgerDb> | null = null;
+
+/** The ledger, opened and seeded with the starter categories on first use. */
+function getDb(): Promise<ledger.LedgerDb> {
+  ready ??= (async () => {
+    const d = openDb();
+    await ledger.seedCategories(d);
+    return d;
+  })();
+  return ready;
+}
 
 function openDb(): ledger.LedgerDb {
   if (db) return db;
@@ -99,14 +110,47 @@ function handlers() {
 
   ipcMain.handle('bank:linked', async (_e, publicToken: string, institution: string | null) => {
     const a = api();
+    const d = await getDb();
     const { item_id } = await a.exchange(publicToken, institution);
-    await ledger.saveLinkedItem(openDb(), item_id, institution);
-    return ledger.syncItem(openDb(), a, item_id);
+    await ledger.saveLinkedItem(d, item_id, institution);
+    return ledger.syncItem(d, a, item_id);
   });
 
-  ipcMain.handle('bank:syncAll', () => ledger.syncAll(openDb(), api()));
+  ipcMain.handle('bank:syncAll', async () => ledger.syncAll(await getDb(), api()));
+  ipcMain.handle('bank:list', async () => ledger.banks(await getDb()));
+  ipcMain.handle('bank:remove', async (_e, itemId: string) => ledger.removeBank(await getDb(), api(), itemId));
 
-  ipcMain.handle('ledger:recent', () => ledger.recentTransactions(openDb()));
+  ipcMain.handle('ledger:transactions', async (_e, filter: ledger.TxnFilter) => ledger.transactions(await getDb(), filter));
+  ipcMain.handle('ledger:categories', async () => ledger.categories(await getDb()));
+  ipcMain.handle('ledger:addCategory', async (_e, name: string, kind: ledger.CategoryKind) =>
+    ledger.addCategory(await getDb(), name, kind),
+  );
+  ipcMain.handle('ledger:setCategory', async (_e, txnId: string, categoryId: number | null) =>
+    ledger.setCategory(await getDb(), txnId, categoryId),
+  );
+  ipcMain.handle('ledger:setBusiness', async (_e, txnId: string, isBusiness: boolean) =>
+    ledger.setBusiness(await getDb(), txnId, isBusiness),
+  );
+
+  ipcMain.handle('rules:list', async () => ledger.rules(await getDb()));
+  ipcMain.handle('rules:add', async (_e, text: string, categoryId: number) => ledger.addRule(await getDb(), text, categoryId));
+  ipcMain.handle('rules:delete', async (_e, id: number) => ledger.deleteRule(await getDb(), id));
+
+  ipcMain.handle('report:pnl', async (_e, from: string, to: string) => ledger.profitAndLoss(await getDb(), from, to));
+
+  ipcMain.handle('export:csv', async (e, from: string, to: string) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const options = {
+      title: 'Export transactions',
+      defaultPath: join(app.getPath('documents'), `Foxrain ${from} to ${to}.csv`),
+      filters: [{ name: 'CSV (Excel)', extensions: ['csv'] }],
+    };
+    const r = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+    if (r.canceled || !r.filePath) return null;
+    // BOM so Excel reads it as UTF-8
+    writeFileSync(r.filePath, '\ufeff' + (await ledger.transactionsCsv(await getDb(), from, to)), 'utf8');
+    return r.filePath;
+  });
 }
 
 // ---- window ---------------------------------------------------------------------
