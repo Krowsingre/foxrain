@@ -6,7 +6,7 @@
 
 export interface Env {
   DB: D1Database;
-  PLAID_ENV: 'sandbox' | 'production';
+  PLAID_ENV?: 'sandbox' | 'production'; // defaults to sandbox
   PLAID_CLIENT_ID: string; // secret
   PLAID_SECRET: string; // secret
   APP_TOKEN: string; // secret: long random string, also pasted into the app
@@ -27,6 +27,7 @@ export default {
     if (req.method === 'GET') return publicGet(req, env);
     if (req.method !== 'POST') return json({ error: 'not found' }, 404);
     if (!(await authorized(req, env))) return json({ error: 'unauthorized' }, 401);
+    await ensureSchema(env);
 
     const path = new URL(req.url).pathname;
     try {
@@ -136,6 +137,17 @@ async function removeItem(env: Env, itemId: string) {
 
 // ---- helpers --------------------------------------------------------------
 
+// Creates the one table on first use, so setup needs no separate database step.
+// Kept in step with schema.sql.
+let schemaReady = false;
+async function ensureSchema(env: Env) {
+  if (schemaReady) return;
+  await env.DB.exec(
+    "CREATE TABLE IF NOT EXISTS items (item_id TEXT PRIMARY KEY, institution_name TEXT, enc_access_token TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))",
+  );
+  schemaReady = true;
+}
+
 class BadRequest extends Error {}
 
 const str = (v: unknown): string => {
@@ -168,7 +180,7 @@ async function authorized(req: Request, env: Env): Promise<boolean> {
 }
 
 async function plaid<T = unknown>(env: Env, path: string, body: object): Promise<T> {
-  const res = await fetch(`${PLAID_HOSTS[env.PLAID_ENV]}${path}`, {
+  const res = await fetch(`${PLAID_HOSTS[env.PLAID_ENV === 'production' ? 'production' : 'sandbox']}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ client_id: env.PLAID_CLIENT_ID, secret: env.PLAID_SECRET, ...body }),
