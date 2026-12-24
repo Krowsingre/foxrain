@@ -133,3 +133,7 @@ th, td { text-align: left; padding: 8px 20px; border-bottom: 1px solid var(--bor
 th { font-weight: 600; color: var(--muted); font-size: 12px; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .income { color: var(--income); }
+
+.update { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+button.link { background: transparent; color: var(--muted); padding: 4px 0; font-weight: 500; }
+button.link:hover { color: var(--text); text-decoration: underline; }

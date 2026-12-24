@@ -1,6 +1,7 @@
 // The only functions the Foxrain window can call. No tokens or database
 // handles cross this bridge.
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import type { UpdateState } from '../main';
 import type {
   BankRow, Category, CategoryKind, Pnl, Rule, TxnFilter, TxnRow,
 } from '../../../shared/ledger';
@@ -29,6 +30,19 @@ const foxrain = {
 
   pnl: (from: string, to: string) => call<Pnl>('report:pnl', from, to),
   exportCsv: (from: string, to: string) => call<string | null>('export:csv', from, to),
+
+  appVersion: () => call<string>('app:version'),
+  updateState: () => call<UpdateState>('update:state'),
+  checkForUpdate: () => call<void>('update:check'),
+  downloadUpdate: () => call<void>('update:download'),
+  installUpdate: () => call<void>('update:install'),
+  onUpdateState: (fn: (s: UpdateState) => void) => {
+    const listener = (_e: IpcRendererEvent, s: UpdateState) => fn(s);
+    ipcRenderer.on('update:state', listener);
+    return () => {
+      ipcRenderer.removeListener('update:state', listener);
+    };
+  },
 };
 
 export type FoxrainBridge = typeof foxrain;

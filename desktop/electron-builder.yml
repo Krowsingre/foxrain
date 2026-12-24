@@ -14,3 +14,9 @@ nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
+# In-app updates: the app reads latest.yml from this repo's GitHub Releases.
+publish:
+  provider: github
+  owner: Krowsingre
+  repo: foxrain
+  releaseType: release

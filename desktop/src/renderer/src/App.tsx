@@ -4,6 +4,7 @@ import {
   type BankRow, type Category, type CategoryKind, type Pnl, type Rule, type TxnRow,
 } from '../../../../shared/ledger';
 import type { FoxrainBridge } from '../../preload';
+import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
 
 declare global {
@@ -114,6 +115,7 @@ function Main() {
         <button disabled={busy} onClick={linkBank}>Link bank</button>
         <button disabled={busy} onClick={() => run('Syncing…', fx.syncAll)}>Sync</button>
         <span className="muted">{status}</span>
+        <UpdateControl />
       </header>
       <nav className="tabs">
         {TABS.map((t) => (
@@ -143,6 +145,57 @@ function Main() {
         {tab === 'rules' && <Rules categories={categories} version={version} onChanged={refresh} />}
         {tab === 'banks' && <Banks version={version} onChanged={refresh} />}
       </main>
+    </div>
+  );
+}
+
+// ---- updates -------------------------------------------------------------------
+
+function UpdateControl() {
+  const [version, setVersion] = useState('');
+  const [u, setU] = useState<UpdateState>({ state: 'idle' });
+
+  useEffect(() => {
+    fx.appVersion().then(setVersion);
+    fx.updateState().then(setU);
+    return fx.onUpdateState(setU);
+  }, []);
+
+  let body: React.ReactNode;
+  switch (u.state) {
+    case 'checking':
+      body = <span className="muted">Checking for updates…</span>;
+      break;
+    case 'available':
+      body = <button onClick={() => fx.downloadUpdate()}>Update to {u.version}</button>;
+      break;
+    case 'downloading':
+      body = <span className="muted">Downloading {u.version}… {u.percent}%</span>;
+      break;
+    case 'downloaded':
+      body = <button onClick={() => fx.installUpdate()}>Restart to finish updating</button>;
+      break;
+    case 'none':
+      body = <button className="link" onClick={() => fx.checkForUpdate()}>Up to date · check again</button>;
+      break;
+    case 'error':
+      body = (
+        <button className="link" title={u.message} onClick={() => fx.checkForUpdate()}>
+          Couldn’t check for updates · try again
+        </button>
+      );
+      break;
+    case 'unsupported':
+      body = <span className="muted">Updates work in the installed app</span>;
+      break;
+    default:
+      body = <button className="link" onClick={() => fx.checkForUpdate()}>Check for updates</button>;
+  }
+
+  return (
+    <div className="update">
+      {body}
+      <span className="muted small">v{version}</span>
     </div>
   );
 }

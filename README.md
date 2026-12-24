@@ -71,9 +71,9 @@ production these banks need three extra settings. Sandbox works without them.
 
 ## Windows app (test this first)
 
-The easiest way to get it: every push runs the **CI** workflow on GitHub,
-which builds a Windows installer. Open the repo's **Actions** tab, pick the
-latest run, and download **Foxrain-Windows-installer** at the bottom. The
+The easiest way to get it: download `Foxrain-Setup-<version>.exe` from the
+repo's **Releases** page. (Every push also builds a test installer under the
+**Actions** tab, as **Foxrain-Windows-installer**.) The
 installer isn't code-signed yet, so Windows SmartScreen will warn; choose
 **More info > Run anyway**.
 
@@ -93,6 +93,17 @@ npm run dist:win     # builds release\Foxrain-Setup-<version>.exe
 
 Bank (OAuth) logins open in a pop-up window on Windows, so the OAuth setup
 below is only needed for the iPhone app.
+
+### Updates
+
+Foxrain checks this repo's GitHub Releases when it starts (and every few
+hours). When there's a newer version, an **Update to x.y.z** button appears at
+the top right; it downloads the new version and **Restart to finish updating**
+installs it. Your books and settings are kept.
+
+To publish a new version: raise `"version"` in `desktop/package.json`, commit,
+then push a matching tag (for example `git tag v0.4.0 && git push origin v0.4.0`).
+The **Release Windows app** workflow builds the installer and creates the release.
 
 ## Set up the iPhone app
 

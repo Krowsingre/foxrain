@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
+import { autoUpdater } from 'electron-updater';
 import * as ledger from '../../../shared/ledger';
 
 const dataDir = () => app.getPath('userData');
@@ -153,6 +154,68 @@ function handlers() {
   });
 }
 
+// ---- updates from GitHub Releases ------------------------------------------------
+//
+// New versions are published as GitHub Releases of Krowsingre/foxrain (see
+// electron-builder.yml and .github/workflows/release.yml). The app checks on
+// start and when asked, and downloads only when the user says so.
+
+export type UpdateState =
+  | { state: 'idle' | 'checking' | 'none' | 'unsupported' }
+  | { state: 'available' | 'downloaded'; version: string }
+  | { state: 'downloading'; version: string; percent: number }
+  | { state: 'error'; message: string };
+
+let updateState: UpdateState = { state: 'idle' };
+
+function setUpdateState(next: UpdateState) {
+  updateState = next;
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send('update:state', next);
+}
+
+function updates() {
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('checking-for-update', () => setUpdateState({ state: 'checking' }));
+  autoUpdater.on('update-not-available', () => setUpdateState({ state: 'none' }));
+  autoUpdater.on('update-available', (info) => setUpdateState({ state: 'available', version: info.version }));
+  autoUpdater.on('download-progress', (p) =>
+    setUpdateState({
+      state: 'downloading',
+      version: 'version' in updateState ? updateState.version : '',
+      percent: Math.round(p.percent),
+    }),
+  );
+  autoUpdater.on('update-downloaded', (info) => setUpdateState({ state: 'downloaded', version: info.version }));
+  autoUpdater.on('error', (e) => setUpdateState({ state: 'error', message: e?.message ?? String(e) }));
+
+  const check = async () => {
+    // Only an installed copy can update itself (not `npm run dev`).
+    if (!app.isPackaged) return setUpdateState({ state: 'unsupported' });
+    try {
+      await autoUpdater.checkForUpdates();
+    } catch {
+      // reported through the 'error' event
+    }
+  };
+
+  ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('update:state', () => updateState);
+  ipcMain.handle('update:check', check);
+  ipcMain.handle('update:download', async () => {
+    try {
+      await autoUpdater.downloadUpdate();
+    } catch {
+      // reported through the 'error' event
+    }
+  });
+  ipcMain.handle('update:install', () => autoUpdater.quitAndInstall(false, true));
+
+  // Check shortly after start, then every 6 hours while open.
+  setTimeout(check, 5000);
+  setInterval(check, 6 * 60 * 60 * 1000);
+}
+
 // ---- window ---------------------------------------------------------------------
 
 function createWindow() {
@@ -185,6 +248,7 @@ function createWindow() {
 app.whenReady().then(() => {
   mkdirSync(dataDir(), { recursive: true });
   handlers();
+  updates();
   createWindow();
 });
 
