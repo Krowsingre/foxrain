@@ -165,12 +165,7 @@ function Shell() {
         <Logo />
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           {busy ? <ActivityIndicator style={{ width: 44 }} accessibilityLabel={busy} /> : <Btn kind="icon" icon="sync" a11y="Sync all banks" onPress={sync} style={{ borderWidth: 0 }} />}
-          <Pressable accessibilityRole="button" accessibilityLabel="Preferences" onPress={() => setPrefs(true)}
-            style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
-            <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: '#304e43', alignItems: 'center', justifyContent: 'center' }}>
-              <Text style={{ color: '#fff', fontWeight: '600', fontSize: 13 }}>KP</Text>
-            </View>
-          </Pressable>
+          <Btn kind="icon" icon="settings" a11y="Preferences" onPress={() => setPrefs(true)} style={{ borderWidth: 0 }} />
         </View>
       </View>
 

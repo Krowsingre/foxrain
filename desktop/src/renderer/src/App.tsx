@@ -138,6 +138,21 @@ function Shell() {
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [busy, setBusy] = useState('');
   const [update, setUpdate] = useState<UpdateState>({ state: 'idle' });
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('foxrain.sidebarCollapsed') === '1');
+  const toggleMenu = useCallback(() => setCollapsed((c) => {
+    localStorage.setItem('foxrain.sidebarCollapsed', c ? '0' : '1');
+    return !c;
+  }), []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        e.preventDefault();
+        toggleMenu();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [toggleMenu]);
 
   const period = useMemo(() => periodFor(periodId || 'all', custom), [periodId, custom]);
   const periodValid = period.from <= period.to;
@@ -226,35 +241,42 @@ function Shell() {
 
   return (
     <>
-      <aside>
-        <Logo />
+      <aside className={collapsed ? 'collapsed' : undefined}>
+        <Logo collapsed={collapsed} onToggle={toggleMenu} />
         <nav className="nav">
           {NAV.map((n) => (
-            <button key={n.id} className={page === n.id ? 'on' : ''} aria-current={page === n.id ? 'page' : undefined} onClick={() => go(n.id)}>
+            <button key={n.id} className={page === n.id ? 'on' : ''} aria-current={page === n.id ? 'page' : undefined} onClick={() => go(n.id)}
+              aria-label={collapsed ? (n.id === 'review' && review.total ? `${n.label}, ${review.total} to review` : n.label) : undefined}
+              title={collapsed ? n.label : undefined}>
               <Icon name={n.icon} />
-              {n.label}
-              {n.id === 'review' && <span className="badge" aria-label={`${review.total} to review`}>{review.total}</span>}
+              {!collapsed && n.label}
+              {n.id === 'review' && (collapsed
+                ? review.total > 0 && <span className="badge-dot" aria-hidden="true" />
+                : <span className="badge" aria-label={`${review.total} to review`}>{review.total}</span>)}
             </button>
           ))}
         </nav>
         <div className="bottom">
           {update.state === 'available' && (
-            <button className="btn primary update-btn" onClick={() => fx.installUpdate()}>Update to {update.version}</button>
+            <button className="btn primary update-btn" onClick={() => fx.installUpdate()}
+              aria-label={collapsed ? `Update to ${update.version}` : undefined} title={collapsed ? `Update to ${update.version}` : undefined}>
+              {collapsed ? <Icon name="sync" /> : `Update to ${update.version}`}
+            </button>
           )}
-          <button onClick={() => setPrefsOpen(true)}>
+          <button onClick={() => setPrefsOpen(true)} aria-label={collapsed ? 'Preferences' : undefined} title={collapsed ? 'Preferences' : undefined}>
             <Icon name="settings" />
-            Preferences
+            {!collapsed && 'Preferences'}
           </button>
-          <div className="workspace">
-            <div className="avatar" aria-hidden="true">KP</div>
-            <div>
+          {!collapsed && (
+            <div className="publisher">
+              <span className="rule" />
               Krowsingre Publishing
-              <small>Developer</small>
+              <span className="rule" />
             </div>
-          </div>
+          )}
         </div>
       </aside>
-      <main>
+      <main className={collapsed ? 'menu-collapsed' : undefined}>
         {page === 'ledger' && <LedgerPage ctx={ctx} picker={picker} scope={scope} setScope={setScope} />}
         {page === 'review' && <ReviewPage ctx={ctx} picker={picker} />}
         {page === 'reports' && <ReportsPage ctx={ctx} picker={picker} />}
@@ -268,7 +290,7 @@ function Shell() {
       {editing && <TxnDialog ctx={ctx} row={editing} onClose={() => setEditing(null)} />}
       {prefsOpen && <PrefsDialog ctx={ctx} update={update} onClose={() => setPrefsOpen(false)} />}
       {toastState && (
-        <div id="msg" role="status">
+        <div id="msg" role="status" className={collapsed ? 'menu-collapsed' : undefined}>
           {toastState.text}
           {toastState.undo && (
             <button
@@ -1157,7 +1179,7 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
       <h3 className="sub">Server</h3>
       <small>{server}</small>
       <h3 className="sub">About</h3>
-      <small>Foxrain {version} · Developed by Krowsingre Publishing</small>
+      <small>Foxrain {version} · Krowsingre Publishing</small>
     </Dialog>
   );
 }

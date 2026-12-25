@@ -14,13 +14,28 @@ export function Icon({ name }: { name: IconName }) {
   );
 }
 
-export function Logo() {
+/** The Foxrain mark and name. With onToggle, the fox folds the menu away and back (Ctrl+\\). */
+export function Logo({ collapsed, onToggle }: { collapsed?: boolean; onToggle?: () => void } = {}) {
+  const mark = (
+    <svg viewBox="0 0 40 40" role="img" aria-label={onToggle ? undefined : 'Foxrain logo'} aria-hidden={onToggle ? true : undefined}>
+      {LOGO_PATHS.map((p) => <path key={p.d} fill={p.fill} d={p.d} />)}
+    </svg>
+  );
   return (
     <div className="brand">
-      <svg viewBox="0 0 40 40" role="img" aria-label="Foxrain logo">
-        {LOGO_PATHS.map((p) => <path key={p.d} fill={p.fill} d={p.d} />)}
-      </svg>
-      Foxrain
+      {onToggle ? (
+        <button
+          type="button"
+          className="brand-toggle"
+          onClick={onToggle}
+          aria-label={collapsed ? 'Expand menu' : 'Collapse menu'}
+          aria-expanded={!collapsed}
+          title={`${collapsed ? 'Expand' : 'Collapse'} menu (Ctrl+\\)`}
+        >
+          {mark}
+        </button>
+      ) : mark}
+      {!collapsed && 'Foxrain'}
     </div>
   );
 }
