@@ -2,12 +2,12 @@
 // (Krowsingre Publishing): Georgia headings, tabular numerals, 44pt targets.
 import { useState, type ReactNode } from 'react';
 import {
-  Modal, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle,
+  Image, Modal, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Path, Polygon, Polyline, Stop } from 'react-native-svg';
 import type { DayTotals } from '../../shared/ledger';
-import { COLORS, ICON_PATHS, LOGO_PATHS, sparkPoints, tileColor, type IconName } from '../../shared/format';
+import { COLORS, ICON_PATHS, sparkPoints, tileColor, type IconName } from '../../shared/format';
 
 export const C = COLORS;
 export const SERIF = 'Georgia';
@@ -23,9 +23,7 @@ export function Icon({ name, size = 21, color = C.ink }: { name: IconName; size?
 export function Logo() {
   return (
     <View style={s.brand} accessible accessibilityRole="header" accessibilityLabel="Foxrain">
-      <Svg width={27} height={29} viewBox="0 0 40 40">
-        {LOGO_PATHS.map((p) => <Path key={p.d} fill={p.fill} d={p.d} />)}
-      </Svg>
+      <Image source={require('../assets/logo-mark.png')} style={{ width: 22, height: 30 }} accessibilityIgnoresInvertColors />
       <Text style={s.brandText}>Foxrain</Text>
     </View>
   );

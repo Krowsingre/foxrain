@@ -18,14 +18,6 @@ export const ICON_PATHS = {
 } as const;
 export type IconName = keyof typeof ICON_PATHS;
 
-/** The Foxrain fox, 40x40 viewBox. */
-export const LOGO_PATHS = [
-  { fill: '#d35d2c', d: 'M1 3 17 12H23L39 3 35 24 20 38 5 24Z' },
-  { fill: '#f09b59', d: 'M1 3 20 19 39 3 23 12H17Z' },
-  { fill: '#fff9ea', d: 'M4 18 15 24 20 35 25 24 36 18 35 26 20 38 5 26Z' },
-  { fill: '#292b27', d: 'M16 33h8l-4 5ZM8 19l7 2-1 3ZM32 19l-7 2 1 3Z' },
-] as const;
-
 export const COLORS = {
   canvas: '#fffefa', rail: '#f6f5ef', ink: '#242824', muted: '#696c65', line: '#e8e7e0',
   rust: '#ae471f', green: '#167056', warnText: '#a14d17', warnBg: '#fcf0de', hot: '#f9e6d9', hotText: '#9f3d19',
