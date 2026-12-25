@@ -28,6 +28,23 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx tsc --noEmit
 
+  ledger-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      # Skip the Electron rebuild; build the SQLite module for Node instead.
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild better-sqlite3-multiple-ciphers
+      - run: npm test
+
   windows-installer:
     runs-on: windows-latest
     defaults:
