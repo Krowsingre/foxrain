@@ -48,8 +48,20 @@ aside {
 .badge { margin-left: auto; background: var(--canvas); border: 1px solid #e3dfd4; border-radius: 7px; font-size: 12px; padding: 1px 6px; color: var(--ink); }
 .bottom { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
 .update-btn { width: 100%; }
-.workspace { border-top: 1px solid #dfdfd7; padding: 19px 6px 0; display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; line-height: 1.4; font-weight: 600; }
-.avatar { display: grid; place-items: center; border-radius: 50%; background: #304e43; color: white; font-size: 13px; width: 36px; height: 36px; font-weight: 600; flex: none; }
+.publisher { text-align: center; color: var(--mut); font-size: 12px; letter-spacing: 0.04em; padding: 22px 0 6px; }
+.publisher .rule { display: block; width: 28px; height: 1px; background: #d6d4c9; margin: 0 auto 14px; }
+.publisher .rule:last-child { margin: 14px auto 0; }
+
+/* collapsed menu (TBV style: the fox toggles it) */
+.brand-toggle { width: 40px; height: 40px; border-radius: 10px; margin: -2px -4px; flex: none; }
+.brand-toggle svg { width: 33px; height: 36px; }
+aside.collapsed { width: 72px; padding-inline: 10px; }
+aside.collapsed .brand { margin: 0 0 43px; justify-content: center; }
+aside.collapsed .nav button, aside.collapsed .bottom > button:not(.update-btn) { justify-content: center; padding: 0; position: relative; }
+aside.collapsed .update-btn { padding: 0; }
+.badge-dot { position: absolute; top: 9px; right: 13px; width: 8px; height: 8px; border-radius: 50%; background: var(--rust); }
+main.menu-collapsed { margin-left: 72px; }
+#msg.menu-collapsed { left: calc(50% + 36px); }
 
 /* page */
 main { margin-left: 226px; padding: 37px clamp(28px, 4vw, 72px); max-width: 1560px; }
@@ -182,8 +194,9 @@ dialog .flex { margin: 10px 0 6px; }
 
 @media (max-width: 1150px) {
   .spark { display: none; }
-  aside { width: 191px; }
+  aside:not(.collapsed) { width: 191px; }
   main { margin-left: 191px; padding: 28px 24px; }
+  main.menu-collapsed { margin-left: 72px; }
   .row { gap: 7px; grid-template-columns: 0.7fr 1.65fr 1.5fr 1fr 1fr; }
   .tag { font-size: 12px; }
   #msg { left: calc(50% + 95px); }

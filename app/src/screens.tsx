@@ -651,7 +651,7 @@ export function PrefsSheet({ ctx, open, onClose, version }: { ctx: Ctx; open: bo
           onPress={() => ctx.run('', async () => { await books.decideDuplicate(d.transaction_id, 'reopen'); await ctx.refresh(); ctx.toast('Restored for review'); })} />
       ))}
       <Text style={[s.h3, { marginTop: 22 }]}>About</Text>
-      <P small>Foxrain {version} · Developed by Krowsingre Publishing</P>
+      <P small>Foxrain {version} · Krowsingre Publishing</P>
     </Sheet>
   );
 }
