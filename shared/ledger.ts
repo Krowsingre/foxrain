@@ -23,6 +23,8 @@ export type PlaidTransaction = {
   pending: boolean;
   /** Plaid's own category guess, e.g. { primary: 'TRAVEL', detailed: 'TRAVEL_FLIGHTS' }. */
   personal_finance_category?: { primary: string | null; detailed: string | null } | null;
+  /** On a posted transaction: the id it had while pending. */
+  pending_transaction_id?: string | null;
 };
 
 export type SyncResult = {
@@ -81,7 +83,9 @@ CREATE TABLE IF NOT EXISTS bank_items (
   item_id          TEXT PRIMARY KEY,
   institution_name TEXT,
   sync_cursor      TEXT,
-  linked_at        TEXT NOT NULL DEFAULT (datetime('now'))
+  linked_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  last_sync_at     TEXT,
+  last_error       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -115,7 +119,9 @@ CREATE TABLE IF NOT EXISTS transactions (
   plaid_primary    TEXT,
   plaid_detailed   TEXT,
   duplicate_of     TEXT,               -- set when this row repeats another one
-  not_duplicate    INTEGER NOT NULL DEFAULT 0
+  not_duplicate    INTEGER NOT NULL DEFAULT 0,
+  duplicate_confirmed INTEGER NOT NULL DEFAULT 0,
+  category_source  TEXT                -- 'you', 'rule' or 'plaid'
 );
 CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(date);
 
@@ -152,19 +158,40 @@ export type TxnRow = {
   merchant: string | null;
   description: string | null;
   pending: number;
+  account_id: string;
   account_name: string;
+  account_mask: string | null;
+  item_id: string;
+  institution_name: string | null;
   category_id: number | null;
+  category_source: string | null;
   is_business: number;
+  note: string | null;
   duplicate_of: string | null;
+  duplicate_confirmed: number;
 };
 
-export type TxnSort = 'date' | 'description' | 'category' | 'amount';
+export type TxnSort = 'date' | 'description' | 'category' | 'account' | 'amount';
+
+/** Counted in profit and loss: posted, business, not a duplicate, in an income or expense category. */
+const ELIGIBLE = "t.is_business = 1 AND t.pending = 0 AND t.duplicate_of IS NULL AND c.kind IN ('income', 'expense')";
+/** Waiting for you in Review. */
+const NEEDS_CATEGORY = 't.is_business = 1 AND t.category_id IS NULL AND t.duplicate_of IS NULL';
+const POSSIBLE_DUPLICATE = 't.duplicate_of IS NOT NULL AND t.duplicate_confirmed = 0';
 
 export type TxnFilter = {
   search?: string;
   uncategorizedOnly?: boolean;
   /** A category id, or 'none' for uncategorized. */
   category?: number | 'none' | null;
+  use?: 'business' | 'personal' | null;
+  accountId?: string | null;
+  itemId?: string | null;
+  /** Only rows counted in profit and loss. */
+  reportOnly?: boolean;
+  /** Review lists instead of the ledger. */
+  review?: 'all' | 'uncategorized' | 'duplicates' | null;
+  /** Ledger only: include rows marked as duplicates. */
   showDuplicates?: boolean;
   sort?: TxnSort;
   descending?: boolean;
@@ -173,7 +200,7 @@ export type TxnFilter = {
   limit?: number;
 };
 
-export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]> {
+function filterSql(f: TxnFilter) {
   const where: string[] = [];
   const params: SqlValue[] = [];
   if (f.search?.trim()) {
@@ -185,7 +212,21 @@ export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]>
     where.push('t.category_id = ?');
     params.push(f.category);
   }
-  if (!f.showDuplicates) where.push('t.duplicate_of IS NULL');
+  if (f.use === 'business') where.push('t.is_business = 1');
+  if (f.use === 'personal') where.push('t.is_business = 0');
+  if (f.accountId) {
+    where.push('t.account_id = ?');
+    params.push(f.accountId);
+  }
+  if (f.itemId) {
+    where.push('a.item_id = ?');
+    params.push(f.itemId);
+  }
+  if (f.reportOnly) where.push(ELIGIBLE);
+  if (f.review === 'uncategorized') where.push(NEEDS_CATEGORY);
+  else if (f.review === 'duplicates') where.push(POSSIBLE_DUPLICATE);
+  else if (f.review === 'all') where.push(`((${NEEDS_CATEGORY}) OR (${POSSIBLE_DUPLICATE}))`);
+  else if (!f.showDuplicates) where.push('t.duplicate_of IS NULL');
   if (f.from) {
     where.push('t.date >= ?');
     params.push(f.from);
@@ -194,24 +235,73 @@ export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]>
     where.push('t.date <= ?');
     params.push(f.to);
   }
-  params.push(f.limit ?? 1000);
-  const dir = (f.descending ?? f.sort === undefined) ? 'DESC' : 'ASC';
+  return { sql: where.length ? 'WHERE ' + where.join(' AND ') : '', params };
+}
+
+const TXN_FROM = `FROM transactions t
+       JOIN accounts a ON a.account_id = t.account_id
+       JOIN bank_items b ON b.item_id = a.item_id
+       LEFT JOIN categories c ON c.id = t.category_id`;
+
+export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]> {
+  const { sql, params } = filterSql(f);
+  const dir = (f.descending ?? (f.sort === undefined || f.sort === 'date' || f.sort === 'amount')) ? 'DESC' : 'ASC';
   const order = {
     date: `t.date ${dir}`,
     description: `lower(COALESCE(t.merchant, t.description, '')) ${dir}, t.date DESC`,
     // Uncategorized always last.
     category: `c.name IS NULL, lower(c.name) ${dir}, t.date DESC`,
+    account: `lower(a.name) ${dir}, a.mask ${dir}, t.date DESC`,
     amount: `t.amount_cents ${dir === 'DESC' ? 'ASC' : 'DESC'}, t.date DESC`, // amount shown is money in, so flip
   }[f.sort ?? 'date'];
   return db.all<TxnRow>(
     `SELECT t.transaction_id, t.date, t.amount_cents, t.merchant, t.description, t.pending,
-            t.category_id, t.is_business, t.duplicate_of, a.name AS account_name
-       FROM transactions t JOIN accounts a ON a.account_id = t.account_id
-       LEFT JOIN categories c ON c.id = t.category_id
-      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+            t.account_id, a.name AS account_name, a.mask AS account_mask, a.item_id, b.institution_name,
+            t.category_id, t.category_source, t.is_business, t.note, t.duplicate_of, t.duplicate_confirmed
+       ${TXN_FROM}
+      ${sql}
       ORDER BY ${order}, t.transaction_id LIMIT ?`,
     ...params,
+    f.limit ?? 5000,
   );
+}
+
+/** How many rows a filter matches, without the display limit. */
+export async function transactionCount(db: LedgerDb, f: TxnFilter = {}): Promise<number> {
+  const { sql, params } = filterSql(f);
+  const r = await db.get<{ n: number }>(`SELECT COUNT(*) AS n ${TXN_FROM} ${sql}`, ...params);
+  return r?.n ?? 0;
+}
+
+/** Items waiting in Review for a period. */
+export async function reviewCounts(db: LedgerDb, from: string, to: string) {
+  const r = await db.get<{ uncategorized: number | null; duplicates: number | null }>(
+    `SELECT SUM(CASE WHEN ${NEEDS_CATEGORY} THEN 1 ELSE 0 END) AS uncategorized,
+            SUM(CASE WHEN ${POSSIBLE_DUPLICATE} THEN 1 ELSE 0 END) AS duplicates
+       FROM transactions t WHERE t.date >= ? AND t.date <= ?`,
+    from,
+    to,
+  );
+  const uncategorized = r?.uncategorized ?? 0;
+  const duplicates = r?.duplicates ?? 0;
+  return { uncategorized, duplicates, total: uncategorized + duplicates };
+}
+
+/** The row a duplicate repeats, for showing both side by side. */
+export async function transactionById(db: LedgerDb, id: string): Promise<TxnRow | null> {
+  return db.get<TxnRow>(
+      `SELECT t.transaction_id, t.date, t.amount_cents, t.merchant, t.description, t.pending,
+              t.account_id, a.name AS account_name, a.mask AS account_mask, a.item_id, b.institution_name,
+              t.category_id, t.category_source, t.is_business, t.note, t.duplicate_of, t.duplicate_confirmed
+         ${TXN_FROM} WHERE t.transaction_id = ?`,
+      id,
+    );
+}
+
+/** Dates in the ledger, newest first, for the period picker. */
+export async function ledgerMonths(db: LedgerDb): Promise<string[]> {
+  const rows = await db.all<{ m: string }>("SELECT DISTINCT substr(date, 1, 7) AS m FROM transactions ORDER BY m DESC");
+  return rows.map((r) => r.m);
 }
 
 /** iPhone list. Shows duplicates until the iPhone app has a "Not a duplicate" control. */
@@ -276,6 +366,8 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
     let changes = 0;
 
     await db.transaction(async () => {
+      const upserts = pages.flatMap((r) => [...r.added, ...r.modified]);
+      const removed = pages.flatMap((r) => r.removed);
       for (const r of pages) {
         for (const a of r.accounts) {
           await db.run(
@@ -287,26 +379,35 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
             a.balances.current == null ? null : toCents(a.balances.current),
           );
         }
-        for (const t of [...r.added, ...r.modified]) {
-          await db.run(
-            `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending,
-                                       plaid_primary, plaid_detailed)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(transaction_id) DO UPDATE SET date = excluded.date,
-               amount_cents = excluded.amount_cents, merchant = excluded.merchant,
-               description = excluded.description, pending = excluded.pending,
-               plaid_primary = excluded.plaid_primary, plaid_detailed = excluded.plaid_detailed`,
-            t.transaction_id, t.account_id, t.date, toCents(t.amount),
-            t.merchant_name, t.name, t.pending ? 1 : 0,
-            t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null,
-          );
-        }
-        for (const t of r.removed) {
-          await db.run('DELETE FROM transactions WHERE transaction_id = ?', t.transaction_id);
-        }
-        changes += r.added.length + r.modified.length + r.removed.length;
       }
-      await db.run('UPDATE bank_items SET sync_cursor = ? WHERE item_id = ?', cursor, item_id);
+      for (const t of upserts) {
+        await db.run(
+          `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending,
+                                     plaid_primary, plaid_detailed)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(transaction_id) DO UPDATE SET date = excluded.date,
+             amount_cents = excluded.amount_cents, merchant = excluded.merchant,
+             description = excluded.description, pending = excluded.pending,
+             plaid_primary = excluded.plaid_primary, plaid_detailed = excluded.plaid_detailed`,
+          t.transaction_id, t.account_id, t.date, toCents(t.amount),
+          t.merchant_name, t.name, t.pending ? 1 : 0,
+          t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null,
+        );
+      }
+      // A pending charge that posts comes back with a new id: carry over what
+      // you set on the pending one before Plaid's removal deletes it.
+      for (const t of upserts) {
+        if (t.pending_transaction_id) await carryOver(db, t.pending_transaction_id, t.transaction_id);
+      }
+      for (const t of removed) {
+        await db.run('DELETE FROM transactions WHERE transaction_id = ?', t.transaction_id);
+      }
+      changes = upserts.length + removed.length;
+      await db.run(
+        "UPDATE bank_items SET sync_cursor = ?, last_sync_at = datetime('now'), last_error = NULL WHERE item_id = ?",
+        cursor,
+        item_id,
+      );
       await markDuplicates(db);
       await applyRules(db);
       await applyPlaidCategories(db);
@@ -315,11 +416,58 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
   });
 }
 
-export async function syncAll(db: LedgerDb, api: Api): Promise<number> {
-  const items = await db.all<{ item_id: string }>('SELECT item_id FROM bank_items');
-  let total = 0;
-  for (const { item_id } of items) total += await syncItem(db, api, item_id);
-  return total;
+/** Moves your category, business/personal choice, note, splits and receipts from one row to another. */
+async function carryOver(db: LedgerDb, fromId: string, toId: string) {
+  const old = await db.get<{ category_id: number | null; category_source: string | null; is_business: number; note: string | null; not_duplicate: number }>(
+    'SELECT category_id, category_source, is_business, note, not_duplicate FROM transactions WHERE transaction_id = ?',
+    fromId,
+  );
+  if (!old || fromId === toId) return;
+  await db.run(
+    `UPDATE transactions SET
+       is_business = ?,
+       note = COALESCE(note, ?),
+       not_duplicate = MAX(not_duplicate, ?),
+       category_id = CASE WHEN ? IS NOT NULL AND (category_id IS NULL OR ? = 'you') THEN ? ELSE category_id END,
+       category_source = CASE WHEN ? IS NOT NULL AND (category_id IS NULL OR ? = 'you') THEN ? ELSE category_source END
+     WHERE transaction_id = ?`,
+    old.is_business, old.note, old.not_duplicate,
+    old.category_id, old.category_source, old.category_id,
+    old.category_id, old.category_source, old.category_source,
+    toId,
+  );
+  await db.run('UPDATE transaction_splits SET transaction_id = ? WHERE transaction_id = ?', toId, fromId);
+  await db.run('UPDATE receipts SET transaction_id = ? WHERE transaction_id = ?', toId, fromId);
+}
+
+export type SyncSummary = {
+  changes: number;
+  failed: { item_id: string; institution_name: string | null; message: string }[];
+};
+
+/** Syncs one bank and records the outcome on it (shown on Banks). */
+export async function syncBank(db: LedgerDb, api: Api, item_id: string): Promise<number> {
+  try {
+    return await syncItem(db, api, item_id);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    await db.run('UPDATE bank_items SET last_error = ? WHERE item_id = ?', message.slice(0, 300), item_id);
+    throw e;
+  }
+}
+
+/** Syncs every bank. One bank failing doesn't stop the others; each keeps its own cursor. */
+export async function syncAll(db: LedgerDb, api: Api): Promise<SyncSummary> {
+  const items = await db.all<{ item_id: string; institution_name: string | null }>('SELECT item_id, institution_name FROM bank_items');
+  const summary: SyncSummary = { changes: 0, failed: [] };
+  for (const { item_id, institution_name } of items) {
+    try {
+      summary.changes += await syncBank(db, api, item_id);
+    } catch (e) {
+      summary.failed.push({ item_id, institution_name, message: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return summary;
 }
 
 // ---- categories ----------------------------------------------------------------
@@ -354,14 +502,18 @@ export const DEFAULT_CATEGORIES: Omit<Category, 'id'>[] = [
 
 /** Run after SCHEMA on every open: adds columns that older databases lack, then seeds categories. */
 export async function prepareLedger(db: LedgerDb) {
-  const cols = await db.all<{ name: string }>('PRAGMA table_info(transactions)');
-  const have = new Set(cols.map((c) => c.name));
-  if (!have.has('plaid_primary')) await db.exec('ALTER TABLE transactions ADD COLUMN plaid_primary TEXT');
-  if (!have.has('plaid_detailed')) await db.exec('ALTER TABLE transactions ADD COLUMN plaid_detailed TEXT');
-  if (!have.has('duplicate_of')) {
-    await db.exec('ALTER TABLE transactions ADD COLUMN duplicate_of TEXT');
-    await db.exec('ALTER TABLE transactions ADD COLUMN not_duplicate INTEGER NOT NULL DEFAULT 0');
-  }
+  const add = async (table: string, column: string, type: string) => {
+    const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
+    if (!cols.some((c) => c.name === column)) await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  };
+  await add('transactions', 'plaid_primary', 'TEXT');
+  await add('transactions', 'plaid_detailed', 'TEXT');
+  await add('transactions', 'duplicate_of', 'TEXT');
+  await add('transactions', 'not_duplicate', 'INTEGER NOT NULL DEFAULT 0');
+  await add('transactions', 'duplicate_confirmed', 'INTEGER NOT NULL DEFAULT 0');
+  await add('transactions', 'category_source', 'TEXT');
+  await add('bank_items', 'last_sync_at', 'TEXT');
+  await add('bank_items', 'last_error', 'TEXT');
   await markDuplicates(db);
   await seedCategories(db);
 }
@@ -387,7 +539,12 @@ export async function addCategory(db: LedgerDb, name: string, kind: CategoryKind
 }
 
 export async function setCategory(db: LedgerDb, transaction_id: string, category_id: number | null) {
-  await db.run('UPDATE transactions SET category_id = ? WHERE transaction_id = ?', category_id, transaction_id);
+  await db.run(
+    'UPDATE transactions SET category_id = ?, category_source = ? WHERE transaction_id = ?',
+    category_id,
+    category_id == null ? null : 'you',
+    transaction_id,
+  );
 }
 
 /** Business transactions count in reports; personal ones are kept but left out. */
@@ -400,6 +557,10 @@ export async function setBusiness(db: LedgerDb, transaction_id: string, isBusine
 // A rule matches when its text appears (case ignored) in the transaction's
 // merchant or description. match_field is stored for later use; today both
 // fields are always searched. Higher priority wins, then the newest rule.
+export async function setNote(db: LedgerDb, transaction_id: string, note: string) {
+  await db.run('UPDATE transactions SET note = ? WHERE transaction_id = ?', note.trim() || null, transaction_id);
+}
+
 export type Rule = { id: number; match_text: string; category_id: number; category_name: string; priority: number };
 
 export function rules(db: LedgerDb): Promise<Rule[]> {
@@ -424,17 +585,30 @@ export async function deleteRule(db: LedgerDb, id: number) {
 
 /** Categorizes uncategorized transactions from the rules. Never overrides a choice already made. */
 export async function applyRules(db: LedgerDb): Promise<number> {
-  const before = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
-  await db.run(
-    `UPDATE transactions SET category_id = (
-        SELECT r.category_id FROM rules r
+  const match = `SELECT r.category_id FROM rules r
          WHERE instr(lower(COALESCE(transactions.merchant, '') || ' ' || COALESCE(transactions.description, '')),
                      lower(r.match_text)) > 0
-         ORDER BY r.priority DESC, r.id DESC LIMIT 1)
-      WHERE category_id IS NULL`,
+         ORDER BY r.priority DESC, r.id DESC LIMIT 1`;
+  const before = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
+  await db.run(
+    `UPDATE transactions SET category_id = (${match}), category_source = 'rule'
+      WHERE category_id IS NULL AND EXISTS (${match})`,
   );
   const after = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
   return (before?.n ?? 0) - (after?.n ?? 0);
+}
+
+/** How many uncategorized rows a new rule would fill, before you add it. */
+export async function rulePreview(db: LedgerDb, match_text: string): Promise<number> {
+  const text = match_text.trim();
+  if (!text) return 0;
+  const r = await db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM transactions
+      WHERE category_id IS NULL AND duplicate_of IS NULL
+        AND instr(lower(COALESCE(merchant, '') || ' ' || COALESCE(description, '')), lower(?)) > 0`,
+    text,
+  );
+  return r?.n ?? 0;
 }
 
 // ---- duplicates ----------------------------------------------------------------
@@ -443,9 +617,9 @@ export async function applyRules(db: LedgerDb): Promise<number> {
  * Marks rows that repeat another row: same account (by name and last 4 digits,
  * whichever bank link it came from, so a bank linked twice is caught), same date,
  * amount, merchant, description and pending state. One copy is kept (the one
- * already kept, else one with a category); the others point at it. Rows you
- * marked "Not a duplicate" are left alone. Duplicates are hidden from the list
- * and left out of reports and CSV.
+ * already kept, else the one imported first); the others point at it and wait
+ * in Review. Rows you marked "Keep both" are left alone. Duplicates are hidden
+ * from the ledger and left out of reports and CSV.
  */
 export async function markDuplicates(db: LedgerDb): Promise<number> {
   // Rows already kept stay kept, so a category or business/personal choice made
@@ -461,14 +635,43 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
        WINDOW w AS (
          PARTITION BY a.name, COALESCE(a.mask, ''), t.date, t.amount_cents,
                       COALESCE(t.merchant, ''), COALESCE(t.description, ''), t.pending
-         ORDER BY t.duplicate_of IS NOT NULL, t.category_id IS NULL, t.transaction_id)
+         ORDER BY t.duplicate_of IS NOT NULL, t.rowid)
      )
      UPDATE transactions
         SET duplicate_of = (SELECT CASE WHEN n > 1 THEN keep END FROM ranked WHERE ranked.transaction_id = transactions.transaction_id)
       WHERE not_duplicate = 0`,
   );
+  await db.run('UPDATE transactions SET duplicate_confirmed = 0 WHERE duplicate_of IS NULL AND duplicate_confirmed = 1');
   const r = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE duplicate_of IS NOT NULL');
   return r?.n ?? 0;
+}
+
+/**
+ * Your call on a possible duplicate. keep: both are real (it's never flagged
+ * again). confirm: it's a copy (it leaves Review and stays out of reports).
+ * reopen: back to Review as a possible duplicate.
+ */
+export async function decideDuplicate(db: LedgerDb, transaction_id: string, decision: 'keep' | 'confirm' | 'reopen') {
+  if (decision === 'keep') {
+    await db.run('UPDATE transactions SET duplicate_confirmed = 0 WHERE transaction_id = ?', transaction_id);
+    return setNotDuplicate(db, transaction_id, true);
+  }
+  if (decision === 'confirm') {
+    await db.run('UPDATE transactions SET duplicate_confirmed = 1 WHERE transaction_id = ? AND duplicate_of IS NOT NULL', transaction_id);
+    return;
+  }
+  await db.run('UPDATE transactions SET not_duplicate = 0, duplicate_confirmed = 0 WHERE transaction_id = ?', transaction_id);
+  await markDuplicates(db);
+}
+
+/** Copies you confirmed, for Preferences (to restore one). */
+export function confirmedDuplicates(db: LedgerDb): Promise<TxnRow[]> {
+  return db.all<TxnRow>(
+    `SELECT t.transaction_id, t.date, t.amount_cents, t.merchant, t.description, t.pending,
+            t.account_id, a.name AS account_name, a.mask AS account_mask, a.item_id, b.institution_name,
+            t.category_id, t.category_source, t.is_business, t.note, t.duplicate_of, t.duplicate_confirmed
+       ${TXN_FROM} WHERE t.duplicate_confirmed = 1 ORDER BY t.date DESC`,
+  );
 }
 
 export function duplicateCount(db: LedgerDb): Promise<number> {
@@ -534,7 +737,7 @@ export async function applyPlaidCategories(db: LedgerDb): Promise<number> {
   for (const r of rows) {
     const c = byName.get(plaidCategoryName(r.plaid_detailed ?? r.plaid_primary) ?? '');
     if (!c || (c.kind === 'income' && r.amount_cents >= 0)) continue;
-    await db.run('UPDATE transactions SET category_id = ? WHERE transaction_id = ? AND category_id IS NULL', c.id, r.transaction_id);
+    await db.run("UPDATE transactions SET category_id = ?, category_source = 'plaid' WHERE transaction_id = ? AND category_id IS NULL", c.id, r.transaction_id);
     n++;
   }
   return n;
@@ -570,6 +773,8 @@ export type Pnl = {
   net_cents: number;
   /** Business transactions not yet categorized (not in the totals above). */
   uncategorized: { count: number; money_in_cents: number; money_out_cents: number };
+  /** Other rows in the period left out of the totals, and why. */
+  excluded: { personal: number; pending: number; duplicates: number; transfers: number };
 };
 
 /** Profit and loss for business transactions dated from..to (inclusive). Pending ones are left out. */
@@ -577,7 +782,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string): Pro
   const lines = await db.all<{ category_id: number; name: string; kind: CategoryKind; out_cents: number; count: number }>(
     `SELECT c.id AS category_id, c.name, c.kind, SUM(t.amount_cents) AS out_cents, COUNT(*) AS count
        FROM transactions t JOIN categories c ON c.id = t.category_id
-      WHERE t.is_business = 1 AND t.pending = 0 AND t.duplicate_of IS NULL AND t.date >= ? AND t.date <= ? AND c.kind IN ('income', 'expense')
+      WHERE ${ELIGIBLE} AND t.date >= ? AND t.date <= ?
       GROUP BY c.id ORDER BY c.name`,
     from,
     to,
@@ -594,6 +799,16 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string): Pro
     from,
     to,
   );
+  const x = await db.get<{ personal: number | null; pending: number | null; duplicates: number | null; transfers: number | null }>(
+    `SELECT SUM(CASE WHEN t.duplicate_of IS NULL AND t.is_business = 0 THEN 1 ELSE 0 END) AS personal,
+            SUM(CASE WHEN t.duplicate_of IS NULL AND t.is_business = 1 AND t.pending = 1 THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN t.duplicate_of IS NOT NULL THEN 1 ELSE 0 END) AS duplicates,
+            SUM(CASE WHEN t.duplicate_of IS NULL AND t.is_business = 1 AND t.pending = 0 AND c.kind = 'transfer' THEN 1 ELSE 0 END) AS transfers
+       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+      WHERE t.date >= ? AND t.date <= ?`,
+    from,
+    to,
+  );
   const income_cents = income.reduce((a, l) => a + l.total_cents, 0);
   const expense_cents = expenses.reduce((a, l) => a + l.total_cents, 0);
   return {
@@ -603,49 +818,92 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string): Pro
     expense_cents,
     net_cents: income_cents - expense_cents,
     uncategorized: { count: u?.count ?? 0, money_in_cents: u?.money_in ?? 0, money_out_cents: u?.money_out ?? 0 },
+    excluded: { personal: x?.personal ?? 0, pending: x?.pending ?? 0, duplicates: x?.duplicates ?? 0, transfers: x?.transfers ?? 0 },
   };
 }
 
-/** CSV of every transaction dated from..to, for an accountant or a spreadsheet. */
-export async function transactionsCsv(db: LedgerDb, from: string, to: string): Promise<string> {
-  const rows = await db.all<{
-    date: string; merchant: string | null; description: string | null; account: string;
-    amount_cents: number; category: string | null; tax_line: string | null; is_business: number; pending: number;
-  }>(
-    `SELECT t.date, t.merchant, t.description, a.name AS account, t.amount_cents,
-            c.name AS category, c.tax_line, t.is_business, t.pending
-       FROM transactions t JOIN accounts a ON a.account_id = t.account_id
-       LEFT JOIN categories c ON c.id = t.category_id
-      WHERE t.date >= ? AND t.date <= ? AND t.duplicate_of IS NULL
-      ORDER BY t.date, t.transaction_id`,
+export type DayTotals = { date: string; income_cents: number; expense_cents: number };
+
+/** Income and expenses per day (profit and loss rows only), for the summary charts. */
+export function dailyTotals(db: LedgerDb, from: string, to: string): Promise<DayTotals[]> {
+  return db.all<DayTotals>(
+    `SELECT t.date,
+            SUM(CASE WHEN c.kind = 'income' THEN -t.amount_cents ELSE 0 END) AS income_cents,
+            SUM(CASE WHEN c.kind = 'expense' THEN t.amount_cents ELSE 0 END) AS expense_cents
+       FROM transactions t JOIN categories c ON c.id = t.category_id
+      WHERE ${ELIGIBLE} AND t.date >= ? AND t.date <= ?
+      GROUP BY t.date ORDER BY t.date`,
     from,
     to,
   );
-  // Quote everything; neutralize spreadsheet formulas in bank-supplied text.
-  const text = (v: string | null) => {
-    const s = v ?? '';
-    return `"${(/^[=+\-@\t\r]/.test(s) ? "'" + s : s).replace(/"/g, '""')}"`;
-  };
+}
+
+/** Quote everything; neutralize spreadsheet formulas in bank-supplied text. */
+function csvText(v: string | null) {
+  const s = v ?? '';
+  return `"${(/^[=+\-@\t\r]/.test(s) ? "'" + s : s).replace(/"/g, '""')}"`;
+}
+
+async function csvOf(db: LedgerDb, f: TxnFilter): Promise<{ csv: string; count: number }> {
+  const rows = await transactions(db, { ...f, sort: 'date', descending: false, limit: 1_000_000 });
+  const cats = new Map((await categories(db)).map((c) => [c.id, c]));
   const money = (cents: number) => `"${(cents / 100).toFixed(2)}"`;
-  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax line', 'Business', 'Pending'];
-  const body = rows.map((r) =>
-    [text(r.date), text(r.merchant), text(r.description), text(r.account), money(-r.amount_cents), text(r.category),
-     text(r.tax_line), text(r.is_business ? 'yes' : 'no'), text(r.pending ? 'yes' : 'no')].join(','),
-  );
-  return [head.map(text).join(','), ...body].join('\r\n') + '\r\n';
+  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax line', 'Business', 'Pending', 'Status'];
+  const body = rows.map((r) => {
+    const c = r.category_id == null ? null : cats.get(r.category_id);
+    const status = r.duplicate_of ? (r.duplicate_confirmed ? 'Duplicate' : 'Possible duplicate') : r.pending ? 'Pending' : 'Posted';
+    const account = r.account_mask ? `${r.account_name} · ${r.account_mask}` : r.account_name;
+    return [csvText(r.date), csvText(r.merchant), csvText(r.description), csvText(account), money(-r.amount_cents),
+      csvText(c?.name ?? null), csvText(c?.tax_line ?? null), csvText(r.is_business ? 'yes' : 'no'),
+      csvText(r.pending ? 'yes' : 'no'), csvText(status)].join(',');
+  });
+  return { csv: [head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: rows.length };
+}
+
+/** CSV of exactly the rows in profit and loss for from..to. Totals match the report to the cent. */
+export function reportCsv(db: LedgerDb, from: string, to: string) {
+  return csvOf(db, { from, to, reportOnly: true });
+}
+
+/** CSV of the ledger rows a filter shows (the current list). */
+export function filteredCsv(db: LedgerDb, f: TxnFilter) {
+  return csvOf(db, f);
+}
+
+/** CSV of every transaction dated from..to except duplicates, for an accountant or a spreadsheet. */
+export async function transactionsCsv(db: LedgerDb, from: string, to: string): Promise<string> {
+  return (await csvOf(db, { from, to })).csv;
 }
 
 // ---- linked banks --------------------------------------------------------------
 
-export type BankRow = { item_id: string; institution_name: string | null; linked_at: string; accounts: number; transactions: number };
+export type BankAccount = { account_id: string; name: string; mask: string | null; type: string | null; subtype: string | null };
+export type BankRow = {
+  item_id: string;
+  institution_name: string | null;
+  linked_at: string;
+  last_sync_at: string | null;
+  last_error: string | null;
+  accounts: number;
+  transactions: number;
+  account_list: BankAccount[];
+};
 
-export function banks(db: LedgerDb): Promise<BankRow[]> {
-  return db.all<BankRow>(
-    `SELECT b.item_id, b.institution_name, b.linked_at,
+export async function banks(db: LedgerDb): Promise<BankRow[]> {
+  const rows = await db.all<Omit<BankRow, 'account_list'>>(
+    `SELECT b.item_id, b.institution_name, b.linked_at, b.last_sync_at, b.last_error,
             (SELECT COUNT(*) FROM accounts a WHERE a.item_id = b.item_id) AS accounts,
             (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.account_id = t.account_id WHERE a.item_id = b.item_id) AS transactions
        FROM bank_items b ORDER BY b.linked_at`,
   );
+  const accts = await db.all<BankAccount & { item_id: string }>('SELECT account_id, item_id, name, mask, type, subtype FROM accounts ORDER BY name, mask');
+  return rows.map((r) => ({ ...r, account_list: accts.filter((a) => a.item_id === r.item_id) }));
+}
+
+/** When any bank last synced on this device (SQLite UTC time), or null. */
+export async function lastSynced(db: LedgerDb): Promise<string | null> {
+  const r = await db.get<{ t: string | null }>('SELECT MAX(last_sync_at) AS t FROM bank_items');
+  return r?.t ?? null;
 }
 
 /**

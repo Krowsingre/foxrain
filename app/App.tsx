@@ -1,18 +1,33 @@
-import { useCallback, useEffect, useState } from 'react';
+// Foxrain for iPhone. Face ID unlock, then the five-destination app from
+// design/approved (Krowsingre Publishing). Books stay encrypted on this device.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import {
-  ActivityIndicator, Alert, AppState, FlatList, Pressable, SafeAreaView,
-  StyleSheet, Text, TextInput, View, useColorScheme,
-} from 'react-native';
+import { ActivityIndicator, Alert, AppState, Pressable, Text, TextInput, View } from 'react-native';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
+import { expo as appConfig } from './app.json';
+import type { Category, TxnRow } from '../shared/ledger';
+import { errorText, isoDate, monthLabel, periodFor } from '../shared/format';
+import type { IconName } from '../shared/format';
 import { getAppToken, setAppToken } from './src/api';
-import { linkBank, recentTransactions, syncAll } from './src/bank';
-import { formatMoney, TxnRow } from '../shared/ledger';
+import { books, linkBank } from './src/bank';
+import { Btn, C, Icon, Logo, P, s } from './src/ui';
+import {
+  BanksPage, LedgerPage, PrefsSheet, ReportsPage, ReviewPage, RulesPage, TxnSheet, type Ctx, type LedgerScope, type Page,
+} from './src/screens';
 
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <StatusBar style="dark" />
+      <Gate />
+    </SafeAreaProvider>
+  );
+}
+
+function Gate() {
   const [unlocked, setUnlocked] = useState(false);
-  const dark = useColorScheme() === 'dark';
-  const c = dark ? colors.dark : colors.light;
+  const [hasToken, setHasToken] = useState<boolean | null>(null);
 
   const unlock = useCallback(async () => {
     const r = await LocalAuthentication.authenticateAsync({ promptMessage: 'Unlock Foxrain' });
@@ -22,139 +37,185 @@ export default function App() {
   // Lock again whenever the app goes to the background.
   useEffect(() => {
     unlock();
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'background') setUnlocked(false);
+    getAppToken().then((t) => setHasToken(!!t));
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'background') setUnlocked(false);
     });
     return () => sub.remove();
   }, [unlock]);
 
-  return (
-    <SafeAreaView style={[styles.fill, { backgroundColor: c.bg }]}>
-      <StatusBar style="auto" />
-      {unlocked ? (
-        <Home c={c} />
-      ) : (
-        <View style={styles.center}>
-          <Text style={[styles.title, { color: c.text }]}>Foxrain</Text>
-          <Pressable style={[styles.button, { backgroundColor: c.accent }]} onPress={unlock}>
-            <Text style={styles.buttonText}>Unlock</Text>
-          </Pressable>
-        </View>
-      )}
-    </SafeAreaView>
-  );
-}
-
-function Home({ c }: { c: Palette }) {
-  const [rows, setRows] = useState<TxnRow[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [hasToken, setHasToken] = useState<boolean | null>(null);
-  const [tokenInput, setTokenInput] = useState('');
-
-  const reload = useCallback(async () => setRows(await recentTransactions()), []);
-
-  useEffect(() => {
-    getAppToken().then((t) => setHasToken(!!t));
-    reload();
-  }, [reload]);
-
-  const run = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    try {
-      await fn();
-      await reload();
-    } catch (e) {
-      Alert.alert('Something went wrong', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (hasToken === false) {
+  if (!unlocked) {
     return (
-      <View style={styles.pad}>
-        <Text style={[styles.title, { color: c.text }]}>Connect to your server</Text>
-        <Text style={{ color: c.muted, marginBottom: 12 }}>
-          Paste the app token you set on your Foxrain server.
-        </Text>
-        <TextInput
-          style={[styles.input, { color: c.text, borderColor: c.border }]}
-          value={tokenInput}
-          onChangeText={setTokenInput}
-          autoCapitalize="none"
-          autoCorrect={false}
-          secureTextEntry
-          placeholder="App token"
-          placeholderTextColor={c.muted}
-        />
-        <Pressable
-          style={[styles.button, { backgroundColor: c.accent }]}
-          onPress={async () => {
-            if (!tokenInput.trim()) return;
-            await setAppToken(tokenInput);
-            setHasToken(true);
-          }}>
-          <Text style={styles.buttonText}>Save</Text>
-        </Pressable>
+      <View style={[s.fill, { alignItems: 'center', justifyContent: 'center', gap: 22 }]}>
+        <Logo />
+        <Btn kind="primary" label="Unlock" onPress={unlock} style={{ minWidth: 160 }} />
       </View>
     );
   }
+  if (hasToken === null) return <View style={s.fill} />;
+  if (!hasToken) return <Setup onDone={() => setHasToken(true)} />;
+  return <Shell />;
+}
 
+function Setup({ onDone }: { onDone: () => void }) {
+  const [token, setToken] = useState('');
+  const insets = useSafeAreaInsets();
   return (
-    <View style={styles.fill}>
-      <View style={[styles.pad, styles.row]}>
-        <Pressable style={[styles.button, { backgroundColor: c.accent }]} onPress={() => run(linkBank)}>
-          <Text style={styles.buttonText}>Link bank</Text>
-        </Pressable>
-        <Pressable style={[styles.button, { backgroundColor: c.accent }]} onPress={() => run(syncAll)}>
-          <Text style={styles.buttonText}>Sync</Text>
-        </Pressable>
-        {busy && <ActivityIndicator />}
-      </View>
-      <FlatList
-        data={rows}
-        keyExtractor={(r) => r.transaction_id}
-        ListEmptyComponent={
-          <Text style={[styles.pad, { color: c.muted }]}>No transactions yet. Link a bank to start.</Text>
-        }
-        renderItem={({ item }) => (
-          <View style={[styles.txn, { borderColor: c.border }]}>
-            <View style={styles.fill}>
-              <Text style={{ color: c.text }} numberOfLines={1}>
-                {item.merchant ?? item.description}
-                {item.pending ? '  (pending)' : ''}
-              </Text>
-              <Text style={{ color: c.muted, fontSize: 12 }}>
-                {item.date} · {item.account_name}
-              </Text>
-            </View>
-            <Text style={{ color: item.amount_cents < 0 ? c.income : c.text }}>
-              {formatMoney(-item.amount_cents)}
-            </Text>
-          </View>
-        )}
-      />
+    <View style={[s.fill, { paddingTop: insets.top + 40, paddingHorizontal: 22, gap: 14 }]}>
+      <Logo />
+      <Text style={[s.h1, { marginTop: 10 }]}>Connect to your server</Text>
+      <P quiet>Paste the app token you set on your Foxrain server.</P>
+      <TextInput style={s.input} value={token} onChangeText={setToken} autoCapitalize="none" autoCorrect={false} secureTextEntry
+        placeholder="App token" placeholderTextColor={C.muted} accessibilityLabel="App token" />
+      <Btn kind="primary" label="Save" disabled={!token.trim()} onPress={async () => { await setAppToken(token); onDone(); }} />
     </View>
   );
 }
 
-type Palette = typeof colors.light;
-const colors = {
-  light: { bg: '#ffffff', text: '#1b1b1f', muted: '#6b6b76', border: '#e4e4ea', accent: '#d9541e', income: '#1f8a4c' },
-  dark: { bg: '#121214', text: '#f2f2f5', muted: '#9a9aa6', border: '#2a2a30', accent: '#e8693a', income: '#4cc07f' },
-};
+const NAV: { id: Page; label: string; icon: IconName }[] = [
+  { id: 'ledger', label: 'Ledger', icon: 'ledger' },
+  { id: 'review', label: 'Review', icon: 'review' },
+  { id: 'reports', label: 'Reports', icon: 'reports' },
+  { id: 'rules', label: 'Rules', icon: 'rules' },
+  { id: 'banks', label: 'Banks', icon: 'banks' },
+];
 
-const styles = StyleSheet.create({
-  fill: { flex: 1 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
-  pad: { padding: 16 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  title: { fontSize: 24, fontWeight: '600', marginBottom: 8 },
-  button: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8 },
-  buttonText: { color: '#fff', fontWeight: '600' },
-  input: { borderWidth: 1, borderRadius: 8, padding: 12, marginBottom: 12 },
-  txn: {
-    flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth, gap: 12,
-  },
-});
+type Toast = { text: string; undo?: () => Promise<void> };
+
+function Shell() {
+  const insets = useSafeAreaInsets();
+  const [page, setPage] = useState<Page>('ledger');
+  const [scope, setScope] = useState<LedgerScope>({});
+  const [periodId, setPeriodId] = useState(isoDate(new Date()).slice(0, 7));
+  const [months, setMonths] = useState<string[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [review, setReview] = useState({ uncategorized: 0, duplicates: 0, total: 0 });
+  const [lastSync, setLastSync] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+  const [busy, setBusy] = useState('');
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [openRow, setOpenRow] = useState<TxnRow | null>(null);
+  const [prefs, setPrefs] = useState(false);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const period = useMemo(() => periodFor(periodId), [periodId]);
+
+  const showToast = useCallback((t: Toast | string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    const v = typeof t === 'string' ? { text: t } : t;
+    setToast(v);
+    toastTimer.current = setTimeout(() => setToast(null), v.undo ? 6000 : 3500);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const [m, c, r, l] = await Promise.all([books.months(), books.categories(), books.reviewCounts(period.from, period.to), books.lastSynced()]);
+    setMonths(m);
+    setCategories(c);
+    setReview(r);
+    setLastSync(l);
+    setVersion((v) => v + 1);
+  }, [period.from, period.to]);
+
+  useEffect(() => { refresh().catch((e) => showToast(errorText(e))); }, [refresh, showToast]);
+
+  const run = useCallback(async (label: string, fn: () => Promise<void>) => {
+    setBusy(label || 'Working');
+    try {
+      await fn();
+      await refresh();
+    } catch (e) {
+      Alert.alert('Something went wrong', errorText(e));
+    } finally {
+      setBusy('');
+    }
+  }, [refresh]);
+
+  const sync = useCallback(() => run('Syncing', async () => {
+    const r = await books.syncAll();
+    if (r.failed.length) showToast(`${r.failed.map((f) => f.institution_name ?? 'A bank').join(', ')} failed to sync. See Banks.`);
+    else showToast(r.changes ? `${r.changes} new or changed` : 'Up to date');
+  }), [run, showToast]);
+
+  const link = useCallback(() => run('Linking', async () => {
+    if (await linkBank()) showToast('Bank linked');
+  }), [run, showToast]);
+
+  const periodIds = useMemo(() => {
+    const ids = months.includes(periodId) || !/^\d{4}-\d{2}$/.test(periodId) ? months : [periodId, ...months];
+    return [
+      ...ids.map((m) => ({ id: m, label: monthLabel(m) })),
+      { id: 'this-year', label: 'This year' },
+      { id: 'last-year', label: 'Last year' },
+      { id: 'all', label: 'All time' },
+    ];
+  }, [months, periodId]);
+
+  const ctx: Ctx = {
+    period, periodIds, setPeriod: setPeriodId, categories, version, review, lastSync, refresh,
+    toast: showToast, open: setOpenRow, scope, setScope,
+    go: (p, sc) => { if (sc) setScope(sc); setPage(p); },
+    busy, run, sync, linkBank: link,
+  };
+
+  const Screen = { ledger: LedgerPage, review: ReviewPage, reports: ReportsPage, rules: RulesPage, banks: BanksPage }[page];
+  const appVersion = appConfig.version;
+
+  return (
+    <View style={[s.fill, { paddingTop: insets.top }]}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 19, paddingTop: 8 }}>
+        <Logo />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          {busy ? <ActivityIndicator style={{ width: 44 }} accessibilityLabel={busy} /> : <Btn kind="icon" icon="sync" a11y="Sync all banks" onPress={sync} style={{ borderWidth: 0 }} />}
+          <Pressable accessibilityRole="button" accessibilityLabel="Preferences" onPress={() => setPrefs(true)}
+            style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: '#304e43', alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: '#fff', fontWeight: '600', fontSize: 13 }}>KP</Text>
+            </View>
+          </Pressable>
+        </View>
+      </View>
+
+      <View style={{ flex: 1 }}>
+        <Screen ctx={ctx} />
+      </View>
+
+      {toast && (
+        <View style={{ position: 'absolute', left: 19, right: 19, bottom: insets.bottom + 76, backgroundColor: '#202c26', borderRadius: 12, paddingHorizontal: 18, paddingVertical: 13, flexDirection: 'row', alignItems: 'center', gap: 12 }}
+          accessibilityLiveRegion="polite">
+          <Text style={{ color: '#fff', flex: 1, fontSize: 14 }}>{toast.text}</Text>
+          {toast.undo && (
+            <Pressable accessibilityRole="button" hitSlop={10} onPress={() => { const u = toast.undo!; setToast(null); run('', u); }}>
+              <Text style={{ color: '#fff', textDecorationLine: 'underline', fontWeight: '600' }}>Undo</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+
+      <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.canvas, paddingBottom: Math.max(insets.bottom, 8), paddingTop: 6 }}
+        accessibilityRole="tablist">
+        {NAV.map((n) => {
+          const on = page === n.id;
+          const color = on ? C.rust : '#555950';
+          return (
+            <Pressable key={n.id} accessibilityRole="tab" accessibilityState={{ selected: on }}
+              accessibilityLabel={n.id === 'review' && review.total ? `${n.label}, ${review.total} to review` : n.label}
+              onPress={() => { if (n.id === 'ledger' && page === 'ledger') setScope({}); setPage(n.id); }}
+              style={{ flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 50, gap: 3 }}>
+              <View>
+                <Icon name={n.icon} size={22} color={color} />
+                {n.id === 'review' && review.total > 0 && (
+                  <View style={{ position: 'absolute', top: -6, right: -10, minWidth: 17, height: 17, borderRadius: 9, backgroundColor: '#b4441c', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 }}>
+                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{review.total > 99 ? '99+' : review.total}</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={{ fontSize: 11, fontWeight: on ? '600' : '500', color }}>{n.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <TxnSheet ctx={ctx} row={openRow} onClose={() => setOpenRow(null)} />
+      <PrefsSheet ctx={ctx} open={prefs} onClose={() => setPrefs(false)} version={appVersion} />
+    </View>
+  );
+}

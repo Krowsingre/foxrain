@@ -1,11 +1,15 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  formatMoney,
-  type BankRow, type Category, type CategoryKind, type Pnl, type Rule, type TxnRow, type TxnSort,
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type {
+  BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, TxnFilter, TxnRow, TxnSort,
 } from '../../../../shared/ledger';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
+import {
+  periodFor, SOURCE_LABEL, type Period,
+  Dialog, Icon, KIND_LABEL, Logo, Spark, accountLabel, categoryColor, errorText, isoDate, longDate, merchantName,
+  money, monthLabel, shortDate, signed, syncedAt, tileColor, type IconName,
+} from './ui';
 
 declare global {
   interface Window {
@@ -17,20 +21,17 @@ const fx = window.foxrain;
 
 export default function App() {
   const [configured, setConfigured] = useState<boolean | null>(null);
-
   useEffect(() => {
     fx.setupStatus().then((s) => setConfigured(s.configured));
   }, []);
-
   if (configured === null) return null;
-  return configured ? <Main /> : <Setup onDone={() => setConfigured(true)} />;
+  return configured ? <Shell /> : <Setup onDone={() => setConfigured(true)} />;
 }
 
 function Setup({ onDone }: { onDone: () => void }) {
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
-
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -38,14 +39,13 @@ function Setup({ onDone }: { onDone: () => void }) {
       await fx.saveSetup(url, token);
       onDone();
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     }
   };
-
   return (
     <form className="setup" onSubmit={save}>
-      <h1>Connect to your Foxrain server</h1>
-      <p className="muted">Use the Worker address and the app token you set on Cloudflare.</p>
+      <Logo />
+      <h1>Connect to your server</h1>
       <label>
         Server address
         <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://foxrain-server.you.workers.dev" required />
@@ -55,658 +55,1109 @@ function Setup({ onDone }: { onDone: () => void }) {
         <input type="password" value={token} onChange={(e) => setToken(e.target.value)} required />
       </label>
       {error && <p className="error">{error}</p>}
-      <button type="submit">Save</button>
+      <button className="btn primary wide" type="submit">Save</button>
     </form>
   );
 }
 
-// ---- main window ---------------------------------------------------------------
+// ---- periods -------------------------------------------------------------------
 
-type Tab = 'transactions' | 'report' | 'rules' | 'banks' | 'prefs';
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'transactions', label: 'Transactions' },
-  { id: 'report', label: 'Profit & loss' },
-  { id: 'rules', label: 'Rules & categories' },
-  { id: 'banks', label: 'Banks' },
-  { id: 'prefs', label: 'Preferences' },
+function PeriodPicker({ months, value, custom, onChange, onCustom }: {
+  months: string[];
+  value: string;
+  custom: [string, string];
+  onChange: (id: string) => void;
+  onCustom: (c: [string, string]) => void;
+}) {
+  return (
+    <>
+      <select aria-label="Period" value={value} onChange={(e) => onChange(e.target.value)}>
+        {months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}
+        <option value="this-year">This year</option>
+        <option value="last-year">Last year</option>
+        <option value="all">All time</option>
+        <option value="custom">Custom range</option>
+      </select>
+      {value === 'custom' && (
+        <>
+          <input type="date" aria-label="From" value={custom[0]} onChange={(e) => onCustom([e.target.value, custom[1]])} />
+          <input type="date" aria-label="To" value={custom[1]} onChange={(e) => onCustom([custom[0], e.target.value])} />
+        </>
+      )}
+    </>
+  );
+}
+
+// ---- shell -----------------------------------------------------------------------
+
+type Page = 'ledger' | 'review' | 'reports' | 'rules' | 'banks';
+const NAV: { id: Page; label: string; icon: IconName }[] = [
+  { id: 'ledger', label: 'Ledger', icon: 'ledger' },
+  { id: 'review', label: 'Review', icon: 'review' },
+  { id: 'reports', label: 'Reports', icon: 'reports' },
+  { id: 'rules', label: 'Rules', icon: 'rules' },
+  { id: 'banks', label: 'Banks', icon: 'banks' },
 ];
 
-function Main() {
-  const [tab, setTab] = useState<Tab>('transactions');
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('');
+/** What the ledger is narrowed to, beyond the period. */
+type LedgerScope = { category?: number | 'none' | null; accountId?: string | null; itemId?: string | null; reportOnly?: boolean; search?: string };
+
+type Toast = { text: string; undo?: () => Promise<void> };
+
+export type Ctx = {
+  period: Period;
+  periodValid: boolean;
+  categories: Category[];
+  version: number;
+  review: { uncategorized: number; duplicates: number; total: number };
+  refresh: () => Promise<void>;
+  toast: (t: Toast | string) => void;
+  open: (r: TxnRow) => void;
+  go: (p: Page, scope?: LedgerScope) => void;
+  busy: string;
+  run: (label: string, fn: () => Promise<void>) => Promise<void>;
+  sync: () => Promise<void>;
+  linkBank: () => Promise<void>;
+  header: (title: string, sub: React.ReactNode, actions?: React.ReactNode) => React.ReactNode;
+};
+
+function Shell() {
+  const [page, setPage] = useState<Page>('ledger');
+  const [scope, setScope] = useState<LedgerScope>({});
+  const [months, setMonths] = useState<string[]>([]);
+  const [periodId, setPeriodId] = useState('');
+  const [custom, setCustom] = useState<[string, string]>(() => {
+    const t = isoDate(new Date());
+    return [t.slice(0, 8) + '01', t];
+  });
   const [categories, setCategories] = useState<Category[]>([]);
-  const [version, setVersion] = useState(0); // bump to make tabs reload
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [version, setVersion] = useState(0);
+  const [review, setReview] = useState({ uncategorized: 0, duplicates: 0, total: 0 });
+  const [toastState, setToast] = useState<Toast | null>(null);
+  const [editing, setEditing] = useState<TxnRow | null>(null);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [update, setUpdate] = useState<UpdateState>({ state: 'idle' });
+
+  const period = useMemo(() => periodFor(periodId || 'all', custom), [periodId, custom]);
+  const periodValid = period.from <= period.to;
+
+  const toast = useCallback((t: Toast | string) => setToast(typeof t === 'string' ? { text: t } : t), []);
+  useEffect(() => {
+    if (!toastState) return;
+    const timer = setTimeout(() => setToast(null), toastState.undo ? 7000 : 3200);
+    return () => clearTimeout(timer);
+  }, [toastState]);
 
   const refresh = useCallback(async () => {
-    setCategories(await fx.categories());
+    const [cats, ms] = await Promise.all([fx.categories(), fx.months()]);
+    setCategories(cats);
+    const current = isoDate(new Date()).slice(0, 7);
+    setMonths(ms.length ? ms : [current]);
+    setPeriodId((p) => p || ms[0] || current);
     setVersion((v) => v + 1);
   }, []);
   useEffect(() => {
     refresh();
   }, [refresh]);
 
-  const autoSort = () =>
-    run('Sorting…', fx.autoSort, (n) => `${n} transaction${n === 1 ? '' : 's'} sorted`);
-
-  const run = async (label: string, fn: () => Promise<number | null>, done?: (n: number) => string) => {
-    setBusy(true);
-    setStatus(label);
-    try {
-      const n = await fn();
-      await refresh();
-      setStatus(n == null ? '' : done ? done(n) : `${n} change${n === 1 ? '' : 's'} saved`);
-    } catch (err) {
-      setStatus(message(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const linkBank = () =>
-    run('Opening bank login…', async () => {
-      const result = await openPlaidLink(await fx.linkToken());
-      if (!result) return null;
-      setStatus('Saving transactions…');
-      return fx.bankLinked(result.publicToken, result.institution);
-    });
-
-  return (
-    <div className="main">
-      <header>
-        <h1>Foxrain</h1>
-        <button disabled={busy} onClick={linkBank}>Link bank</button>
-        <button disabled={busy} onClick={() => run('Syncing…', fx.syncAll)}>Sync</button>
-        <button disabled={busy} onClick={autoSort}>Auto sort</button>
-        <span className="muted">{status}</span>
-        <UpdateControl />
-      </header>
-      <nav className="tabs">
-        {TABS.map((t) => (
-          <button key={t.id} className={tab === t.id ? 'tab active' : 'tab'} onClick={() => setTab(t.id)}>
-            {t.label}
-          </button>
-        ))}
-      </nav>
-      <main>
-        {tab === 'transactions' && (
-          <Transactions
-            categories={categories}
-            version={version}
-            categoryFilter={categoryFilter}
-            setCategoryFilter={setCategoryFilter}
-          />
-        )}
-        {tab === 'report' && (
-          <Report
-            version={version}
-            busy={busy}
-            onAutoSort={autoSort}
-            onReviewUncategorized={() => {
-              setCategoryFilter('none');
-              setTab('transactions');
-            }}
-          />
-        )}
-        {tab === 'rules' && <Rules categories={categories} version={version} onChanged={refresh} />}
-        {tab === 'banks' && <Banks version={version} onChanged={refresh} />}
-        {tab === 'prefs' && <Preferences />}
-      </main>
-    </div>
-  );
-}
-
-// ---- updates -------------------------------------------------------------------
-
-function UpdateControl() {
-  const [version, setVersion] = useState('');
-  const [u, setU] = useState<UpdateState>({ state: 'idle' });
+  useEffect(() => {
+    if (periodValid) fx.reviewCounts(period.from, period.to).then(setReview);
+  }, [period, periodValid, version]);
 
   useEffect(() => {
-    fx.appVersion().then(setVersion);
-    fx.updateState().then(setU);
-    return fx.onUpdateState(setU);
+    fx.updateState().then((s) => {
+      setUpdate(s);
+      if (s.state === 'updated') toast(`Updated to ${s.version}`);
+    });
+    return fx.onUpdateState(setUpdate);
+  }, [toast]);
+
+  const run = useCallback(async (label: string, fn: () => Promise<void>) => {
+    setBusy(label);
+    try {
+      await fn();
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setBusy('');
+      await refresh();
+    }
+  }, [refresh, toast]);
+
+  const sync = useCallback(() => run('Syncing…', async () => {
+    const r = await fx.syncAll();
+    if (r.failed.length) {
+      const names = r.failed.map((f) => f.institution_name ?? 'A bank').join(', ');
+      toast(`${names} couldn’t sync: ${r.failed[0].message}. Other banks updated.`);
+    } else toast(`Bank feed updated on this device · ${r.changes} change${r.changes === 1 ? '' : 's'}`);
+  }), [run, toast]);
+
+  const linkBank = useCallback(() => run('Opening bank login…', async () => {
+    const result = await openPlaidLink(await fx.linkToken());
+    if (!result) return;
+    setBusy('Saving transactions…');
+    const n = await fx.bankLinked(result.publicToken, result.institution);
+    toast(`${result.institution ?? 'Bank'} linked · ${n} transactions`);
+  }), [run, toast]);
+
+  const go = useCallback((p: Page, s: LedgerScope = {}) => {
+    setPage(p);
+    setScope(s);
+    window.scrollTo(0, 0);
   }, []);
 
-  let body: React.ReactNode;
-  switch (u.state) {
-    case 'checking':
-      body = <span className="muted">Checking for updates…</span>;
-      break;
-    case 'available':
-      body = <button onClick={() => fx.installUpdate()}>Update to {u.version}</button>;
-      break;
-    case 'updating':
-      body = null;
-      break;
-    case 'updated':
-      body = <button className="link" onClick={() => fx.checkForUpdate()}>Updated to {u.version}</button>;
-      break;
-    case 'none':
-      body = <button className="link" onClick={() => fx.checkForUpdate()}>Up to date · check again</button>;
-      break;
-    case 'error':
-      body = (
-        <button className="link" title={u.message} onClick={() => fx.checkForUpdate()}>
-          Couldn’t check for updates ({u.message}) · try again
-        </button>
-      );
-      break;
-    case 'unsupported':
-      body = <span className="muted">Updates work in the installed app</span>;
-      break;
-    default:
-      body = <button className="link" onClick={() => fx.checkForUpdate()}>Check for updates</button>;
-  }
+  const header = (title: string, sub: React.ReactNode, actions?: React.ReactNode) => (
+    <header>
+      <div>
+        <h1>{title}</h1>
+        <small>{sub}</small>
+      </div>
+      <div className="actions">{actions}</div>
+    </header>
+  );
+
+  const ctx: Ctx = {
+    period, periodValid, categories, version, review, refresh, toast, open: setEditing, go, busy, run, sync, linkBank, header,
+  };
+  const picker = (
+    <PeriodPicker months={months} value={period.id} custom={custom} onChange={setPeriodId} onCustom={setCustom} />
+  );
 
   return (
-    <div className="update">
-      {u.state === 'updating' && (
-        <div className="updating">
-          <div>Updating to {u.version}… {u.percent}%</div>
-          <div className="bar"><div style={{ width: `${u.percent}%` }} /></div>
+    <>
+      <aside>
+        <Logo />
+        <nav className="nav">
+          {NAV.map((n) => (
+            <button key={n.id} className={page === n.id ? 'on' : ''} aria-current={page === n.id ? 'page' : undefined} onClick={() => go(n.id)}>
+              <Icon name={n.icon} />
+              {n.label}
+              {n.id === 'review' && <span className="badge" aria-label={`${review.total} to review`}>{review.total}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="bottom">
+          {update.state === 'available' && (
+            <button className="btn primary update-btn" onClick={() => fx.installUpdate()}>Update to {update.version}</button>
+          )}
+          <button onClick={() => setPrefsOpen(true)}>
+            <Icon name="settings" />
+            Preferences
+          </button>
+          <div className="workspace">
+            <div className="avatar" aria-hidden="true">KP</div>
+            <div>
+              Krowsingre Publishing
+              <small>Developer</small>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <main>
+        {page === 'ledger' && <LedgerPage ctx={ctx} picker={picker} scope={scope} setScope={setScope} />}
+        {page === 'review' && <ReviewPage ctx={ctx} picker={picker} />}
+        {page === 'reports' && <ReportsPage ctx={ctx} picker={picker} />}
+        {page === 'rules' && <RulesPage ctx={ctx} />}
+        {page === 'banks' && <BanksPage ctx={ctx} />}
+        <footer className="quiet">
+          Books saved on this device ·{' '}
+          <button className="link" onClick={() => setPrefsOpen(true)}>Preferences</button>
+        </footer>
+      </main>
+      {editing && <TxnDialog ctx={ctx} row={editing} onClose={() => setEditing(null)} />}
+      {prefsOpen && <PrefsDialog ctx={ctx} update={update} onClose={() => setPrefsOpen(false)} />}
+      {toastState && (
+        <div id="msg" role="status">
+          {toastState.text}
+          {toastState.undo && (
+            <button
+              className="link light"
+              onClick={async () => {
+                const u = toastState.undo!;
+                setToast(null);
+                await u();
+                await refresh();
+              }}
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
-      {body}
-      <span className="muted small">v{version}</span>
-    </div>
-  );
-}
-
-function Preferences() {
-  const [prefs, setPrefs] = useState<{ checkUpdatesOnLaunch: boolean } | null>(null);
-  const [version, setVersion] = useState('');
-
-  useEffect(() => {
-    fx.prefs().then(setPrefs);
-    fx.appVersion().then(setVersion);
-  }, []);
-
-  if (!prefs) return null;
-  return (
-    <div className="prefs">
-      <section>
-        <h2>Updates</h2>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={prefs.checkUpdatesOnLaunch}
-            onChange={async (e) => setPrefs(await fx.setPrefs({ checkUpdatesOnLaunch: e.target.checked }))}
-          />
-          Update on launch
-        </label>
-        <div className="toolbar flush">
-          <button className="quiet" onClick={() => fx.checkForUpdate()}>Check for updates</button>
-          <span className="muted">Current version: {version}</span>
+      {update.state === 'updating' && (
+        <div className="updating" role="alert">
+          <div>Updating to {update.version}… {update.percent}%</div>
+          <div className="bar"><div style={{ width: `${update.percent}%` }} /></div>
         </div>
-      </section>
-    </div>
+      )}
+    </>
   );
 }
 
-// ---- transactions --------------------------------------------------------------
+// ---- summary -----------------------------------------------------------------------
 
-function CategorySelect({ categories, value, onChange }: {
-  categories: Category[];
-  value: number | null;
-  onChange: (id: number | null) => void;
-}) {
-  const groups: { kind: CategoryKind; label: string }[] = [
-    { kind: 'income', label: 'Income' },
-    { kind: 'expense', label: 'Expenses' },
-    { kind: 'transfer', label: 'Not income or expense' },
+function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotals[] }) {
+  const { from, to, label } = ctx.period;
+  const provisional = ctx.review.total > 0;
+  const stats = [
+    { name: 'Net profit', value: pnl?.net_cents ?? 0, color: '#327360', pick: (d: DayTotals) => d.income_cents - d.expense_cents },
+    { name: 'Income', value: pnl?.income_cents ?? 0, color: '#388475', pick: (d: DayTotals) => d.income_cents },
+    { name: 'Expenses', value: pnl?.expense_cents ?? 0, color: '#c3693e', pick: (d: DayTotals) => d.expense_cents },
   ];
   return (
-    <select className={value == null ? 'unset' : ''} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
+    <section className="summary">
+      {stats.map((s, i) => (
+        <button key={s.name} className="stat" onClick={() => ctx.go('reports')}>
+          <span>
+            <i className="dot" style={{ color: s.color }} />
+            {s.name}
+            {i === 0 && provisional && <em className="prov">Provisional</em>}
+          </span>
+          <b>{money(s.value)}</b>
+          <Spark days={days} from={from} to={to} pick={s.pick} color={s.color} id={String(i)} label={`${s.name} running total, ${label}`} />
+        </button>
+      ))}
+    </section>
+  );
+}
+
+function usePnl(ctx: Ctx) {
+  const [pnl, setPnl] = useState<Pnl | null>(null);
+  const [days, setDays] = useState<DayTotals[]>([]);
+  useEffect(() => {
+    if (!ctx.periodValid) return;
+    fx.pnl(ctx.period.from, ctx.period.to).then(setPnl);
+    fx.daily(ctx.period.from, ctx.period.to).then(setDays);
+  }, [ctx.period, ctx.periodValid, ctx.version]);
+  return { pnl, days };
+}
+
+function InvalidRange() {
+  return <div className="empty">The start date is after the end date.</div>;
+}
+
+// ---- transaction table --------------------------------------------------------------
+
+const PAGE = 300;
+
+function useRows(filter: TxnFilter, deps: unknown[]) {
+  const [rows, setRows] = useState<TxnRow[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [limit, setLimit] = useState(PAGE);
+  const key = JSON.stringify(filter);
+  useEffect(() => setLimit(PAGE), [key]);
+  useEffect(() => {
+    let live = true;
+    Promise.all([fx.transactions({ ...filter, limit }), fx.count(filter)]).then(([r, n]) => {
+      if (!live) return;
+      setRows(r);
+      setTotal(n);
+    });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, limit, ...deps]);
+  return { rows, total, more: () => setLimit((l) => l + PAGE) };
+}
+
+function TxnTable({ ctx, rows, total, more, sort, setSort, emptyText }: {
+  ctx: Ctx;
+  rows: TxnRow[] | null;
+  total: number;
+  more: () => void;
+  sort: { by: TxnSort; descending: boolean };
+  setSort: (s: { by: TxnSort; descending: boolean }) => void;
+  emptyText: React.ReactNode;
+}) {
+  const cats = useMemo(() => new Map(ctx.categories.map((c) => [c.id, c])), [ctx.categories]);
+  const multiYear = ctx.period.from.slice(0, 4) !== ctx.period.to.slice(0, 4);
+  const head: { by: TxnSort; label: string; className?: string }[] = [
+    { by: 'date', label: 'Date' },
+    { by: 'description', label: 'Description' },
+    { by: 'category', label: 'Category' },
+    { by: 'account', label: 'Account', className: 'account' },
+    { by: 'amount', label: 'Amount' },
+  ];
+  if (rows === null) return <div className="empty quiet">Loading…</div>;
+  return (
+    <div className="table" role="table" aria-label="Transactions">
+      <div className="row head" role="row">
+        {head.map((h) => (
+          <button
+            key={h.by}
+            role="columnheader"
+            className={h.className}
+            aria-sort={sort.by === h.by ? (sort.descending ? 'descending' : 'ascending') : 'none'}
+            onClick={() => setSort(sort.by === h.by ? { by: h.by, descending: !sort.descending } : { by: h.by, descending: h.by === 'date' || h.by === 'amount' })}
+          >
+            {h.label}
+            {sort.by === h.by ? (sort.descending ? ' ↓' : ' ↑') : ''}
+          </button>
+        ))}
+      </div>
+      {rows.map((r) => {
+        const name = merchantName(r);
+        const color = tileColor(name);
+        const c = r.category_id == null ? null : cats.get(r.category_id);
+        const v = -r.amount_cents;
+        return (
+          <button key={r.transaction_id} className="row" role="row" onClick={() => ctx.open(r)}>
+            <span className="date">{shortDate(r.date, multiYear)}</span>
+            <span className="flex">
+              <span className="tile" style={{ background: `${color}15`, color }} aria-hidden="true">{name[0]?.toUpperCase()}</span>
+              <strong>
+                {name}
+                {r.pending ? <small>Pending</small> : !r.is_business ? <small>Personal</small> : null}
+              </strong>
+            </span>
+            <span className="tag">
+              {r.duplicate_of ? (
+                <span className="warn">{r.duplicate_confirmed ? 'Duplicate' : 'Possible duplicate'}</span>
+              ) : c ? (
+                <>
+                  <i className="dot" style={{ color: categoryColor(c) }} />
+                  {c.name}
+                </>
+              ) : (
+                <span className="warn">Uncategorized</span>
+              )}
+            </span>
+            <span className="account">{accountLabel(r)}</span>
+            <span className={`am ${v > 0 ? 'plus' : ''}`}>{signed(r.amount_cents)}</span>
+          </button>
+        );
+      })}
+      {rows.length === 0 && <div className="empty">{emptyText}</div>}
+      {rows.length < total && (
+        <div className="more">
+          <span className="quiet">Showing {rows.length} of {total}</span>
+          <button className="btn" onClick={more}>Show more</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---- ledger ---------------------------------------------------------------------------
+
+function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.ReactNode; scope: LedgerScope; setScope: (s: LedgerScope) => void }) {
+  const { pnl, days } = usePnl(ctx);
+  const [use, setUse] = useState<'business' | 'personal' | null>(null);
+  const [search, setSearch] = useState(scope.search ?? '');
+  const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [synced, setSynced] = useState<string | null>(null);
+  const [bankCount, setBankCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    fx.lastSynced().then(setSynced);
+    fx.banks().then((b) => setBankCount(b.length));
+  }, [ctx.version]);
+
+  const filter: TxnFilter = {
+    from: ctx.period.from, to: ctx.period.to, use, search,
+    category: scope.category ?? null, accountId: scope.accountId ?? null, itemId: scope.itemId ?? null, reportOnly: scope.reportOnly,
+    sort: sort.by, descending: sort.descending,
+  };
+  const { rows, total, more } = useRows(filter, [ctx.version]);
+  const narrowed = scope.category != null || !!scope.accountId || !!scope.itemId || !!scope.reportOnly || !!search;
+  const catName = scope.category === 'none' ? 'Uncategorized' : ctx.categories.find((c) => c.id === scope.category)?.name;
+
+  return (
+    <>
+      {ctx.header(
+        'Transactions',
+        <>All accounts · {synced ? `Synced ${syncedAt(synced)} on this device` : 'Not synced yet'}</>,
+        <>
+          {picker}
+          <button className="btn primary" disabled={!!ctx.busy} onClick={ctx.sync}>
+            <Icon name="sync" />
+            {ctx.busy === 'Syncing…' ? 'Syncing…' : 'Sync'}
+          </button>
+        </>,
+      )}
+      {!ctx.periodValid ? <InvalidRange /> : (
+        <>
+          <Summary ctx={ctx} pnl={pnl} days={days} />
+          <div className="tools">
+            <div className="tabs" role="tablist">
+              {([[null, 'All'], ['business', 'Business'], ['personal', 'Personal']] as const).map(([v, label]) => (
+                <button key={label} role="tab" aria-selected={use === v} className={use === v ? 'on' : ''} onClick={() => setUse(v)}>{label}</button>
+              ))}
+            </div>
+            <div className="actions">
+              <label className="search">
+                <Icon name="search" />
+                <input type="search" aria-label="Search transactions" placeholder="Search transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
+              </label>
+              <button className={`btn ${scope.category != null || scope.accountId || scope.itemId || scope.reportOnly ? 'hot' : ''}`} onClick={() => setFiltersOpen(true)}>
+                <Icon name="filter" />
+                Filters
+              </button>
+              <button className="btn" aria-label="Export CSV" onClick={() => setExportOpen(true)}>
+                <Icon name="export" />
+              </button>
+            </div>
+          </div>
+          {narrowed && (
+            <div className="chips">
+              {catName && <span className="chip">{catName}</span>}
+              {scope.reportOnly && <span className="chip">In profit & loss</span>}
+              {(scope.accountId || scope.itemId) && rows?.[0] && <span className="chip">{scope.accountId ? accountLabel(rows[0]) : rows[0].institution_name ?? 'Bank'}</span>}
+              <button className="link" onClick={() => { setScope({}); setSearch(''); }}>Clear filters ×</button>
+            </div>
+          )}
+          <TxnTable
+            ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort}
+            emptyText={bankCount === 0 ? (
+              <>
+                <p>No banks linked yet.</p>
+                <button className="btn primary" onClick={ctx.linkBank}>Link bank</button>
+              </>
+            ) : 'No matching transactions'}
+          />
+          {filtersOpen && (
+            <FiltersDialog
+              ctx={ctx} scope={scope} sort={sort}
+              onClose={() => setFiltersOpen(false)}
+              onApply={(s, so) => {
+                setScope(s);
+                setSort(so);
+                setFiltersOpen(false);
+              }}
+            />
+          )}
+          {exportOpen && <ExportDialog ctx={ctx} listFilter={filter} listLabel="Current filtered list" onClose={() => setExportOpen(false)} />}
+        </>
+      )}
+    </>
+  );
+}
+
+function FiltersDialog({ ctx, scope, sort, onClose, onApply }: {
+  ctx: Ctx;
+  scope: LedgerScope;
+  sort: { by: TxnSort; descending: boolean };
+  onClose: () => void;
+  onApply: (s: LedgerScope, sort: { by: TxnSort; descending: boolean }) => void;
+}) {
+  const [banks, setBanks] = useState<BankRow[]>([]);
+  const [account, setAccount] = useState(scope.accountId ?? (scope.itemId ? `bank:${scope.itemId}` : ''));
+  const [category, setCategory] = useState(scope.category == null ? '' : String(scope.category));
+  const [by, setBy] = useState<TxnSort>(sort.by);
+  useEffect(() => {
+    fx.banks().then(setBanks);
+  }, []);
+  return (
+    <Dialog title="Find transactions" onClose={onClose}>
+      <label htmlFor="f-acct">Account</label>
+      <select id="f-acct" value={account} onChange={(e) => setAccount(e.target.value)}>
+        <option value="">All accounts</option>
+        {banks.map((b) => (
+          <optgroup key={b.item_id} label={b.institution_name ?? 'Bank'}>
+            <option value={`bank:${b.item_id}`}>All {b.institution_name ?? 'bank'} accounts</option>
+            {b.account_list.map((a) => <option key={a.account_id} value={a.account_id}>{a.mask ? `${a.name} · ${a.mask}` : a.name}</option>)}
+          </optgroup>
+        ))}
+      </select>
+      <label htmlFor="f-cat">Category</label>
+      <select id="f-cat" value={category} onChange={(e) => setCategory(e.target.value)}>
+        <option value="">All categories</option>
+        <option value="none">Uncategorized</option>
+        {ctx.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+      </select>
+      <label htmlFor="f-sort">Sort by</label>
+      <select id="f-sort" value={by} onChange={(e) => setBy(e.target.value as TxnSort)}>
+        <option value="date">Date</option>
+        <option value="description">Description</option>
+        <option value="category">Category</option>
+        <option value="account">Account</option>
+        <option value="amount">Amount</option>
+      </select>
+      <button
+        className="btn primary wide"
+        onClick={() => onApply(
+          {
+            category: category === '' ? null : category === 'none' ? 'none' : Number(category),
+            accountId: account && !account.startsWith('bank:') ? account : null,
+            itemId: account.startsWith('bank:') ? account.slice(5) : null,
+          },
+          { by, descending: by === 'date' || by === 'amount' },
+        )}
+      >
+        Show results
+      </button>
+      <button className="btn wide" onClick={() => onApply({}, { by: 'date', descending: true })}>Clear filters</button>
+    </Dialog>
+  );
+}
+
+function ExportDialog({ ctx, listFilter, listLabel, onClose }: { ctx: Ctx; listFilter: TxnFilter; listLabel: string; onClose: () => void }) {
+  const [counts, setCounts] = useState<[number, number] | null>(null);
+  const reportFilter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, reportOnly: true };
+  useEffect(() => {
+    Promise.all([fx.count(reportFilter), fx.count(listFilter)]).then(([a, b]) => setCounts([a, b]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const save = async (kind: 'report' | 'list') => {
+    try {
+      const label = `${kind === 'report' ? 'profit and loss' : 'transactions'} ${ctx.period.label}`;
+      const r = await fx.exportCsv(kind, kind === 'report' ? reportFilter : listFilter, label);
+      if (r) ctx.toast(`Saved ${r.count} rows to ${r.path}`);
+      onClose();
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <Dialog title="Export CSV" onClose={onClose}>
+      <p className="quiet">{ctx.period.label}{ctx.period.id !== 'all' && ` · ${longDate(ctx.period.from)} to ${longDate(ctx.period.to)}`}</p>
+      <button className="btn primary wide" onClick={() => save('report')}>Profit & loss entries{counts && ` (${counts[0]})`}</button>
+      <button className="btn wide" onClick={() => save('list')}>{listLabel}{counts && ` (${counts[1]})`}</button>
+      <p className="quiet sub">Profit & loss entries leave out personal, pending, uncategorized, transfers and duplicates, so they add up to the report.</p>
+    </Dialog>
+  );
+}
+
+// ---- transaction details ---------------------------------------------------------------
+
+function CategorySelect({ id, categories, value, onChange }: { id?: string; categories: Category[]; value: number | null; onChange: (v: number | null) => void }) {
+  return (
+    <select id={id} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
       <option value="">Uncategorized</option>
-      {groups.map((g) => (
-        <optgroup key={g.kind} label={g.label}>
-          {categories.filter((c) => c.kind === g.kind).map((c) => (
-            <option key={c.id} value={c.id}>{c.name}</option>
-          ))}
+      {(['income', 'expense', 'transfer'] as CategoryKind[]).map((k) => (
+        <optgroup key={k} label={KIND_LABEL[k]}>
+          {categories.filter((c) => c.kind === k).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </optgroup>
       ))}
     </select>
   );
 }
 
-type Suggestion = { text: string; categoryId: number; categoryName: string };
-
-type CategoryFilter = 'all' | 'none' | number;
-
-const SORTS: { id: TxnSort; label: string }[] = [
-  { id: 'date', label: 'Date' },
-  { id: 'description', label: 'Description' },
-  { id: 'category', label: 'Category' },
-];
-
-function Transactions({ categories, version, categoryFilter, setCategoryFilter }: {
-  categories: Category[];
-  version: number;
-  categoryFilter: CategoryFilter;
-  setCategoryFilter: (v: CategoryFilter) => void;
-}) {
-  const [rows, setRows] = useState<TxnRow[]>([]);
-  const [search, setSearch] = useState('');
-  const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
-  const [showDuplicates, setShowDuplicates] = useState(false);
-  const [duplicates, setDuplicates] = useState(0);
-  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
-  const [note, setNote] = useState('');
-
-  const reload = useCallback(async () => {
-    setRows(
-      await fx.transactions({
-        search,
-        category: categoryFilter === 'all' ? null : categoryFilter,
-        showDuplicates,
-        sort: sort.by,
-        descending: sort.descending,
-        limit: 2000,
-      }),
-    );
-    setDuplicates(await fx.duplicateCount());
-  }, [search, categoryFilter, showDuplicates, sort]);
+function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () => void }) {
+  const [category, setCategory] = useState<number | null>(row.category_id);
+  const [business, setBusiness] = useState(!!row.is_business);
+  const [note, setNote] = useState(row.note ?? '');
+  const [makeRule, setMakeRule] = useState(false);
+  const [kept, setKept] = useState<TxnRow | null>(null);
+  const name = merchantName(row);
+  const dup = !!row.duplicate_of;
   useEffect(() => {
-    reload();
-  }, [reload, version]);
+    if (row.duplicate_of) fx.transaction(row.duplicate_of).then(setKept);
+  }, [row.duplicate_of]);
+  const cats = new Map(ctx.categories.map((c) => [c.id, c.name]));
+  const changedCategory = category !== row.category_id && category != null;
 
-  const sortBy = (by: TxnSort) =>
-    setSort((s) => (s.by === by ? { by, descending: !s.descending } : { by, descending: by === 'date' || by === 'amount' }));
-
-  const header = (by: TxnSort, label: string, className = '') => (
-    <th className={`sortable ${sort.by === by ? 'sorted' : ''} ${className}`} onClick={() => sortBy(by)}>
-      {label}
-      {sort.by === by ? (sort.descending ? ' ▼' : ' ▲') : ''}
-    </th>
-  );
-
-  const changeCategory = async (r: TxnRow, id: number | null) => {
-    await fx.setCategory(r.transaction_id, id);
-    // Update in place so the row doesn't jump while categorizing a list.
-    setRows((rs) => rs.map((x) => (x.transaction_id === r.transaction_id ? { ...x, category_id: id } : x)));
-    const text = r.merchant ?? r.description;
-    const cat = categories.find((c) => c.id === id);
-    setNote('');
-    setSuggestion(text && cat ? { text, categoryId: cat.id, categoryName: cat.name } : null);
+  const saveFields = async () => {
+    if (category !== row.category_id) await fx.setCategory(row.transaction_id, category);
+    if (business !== !!row.is_business) await fx.setBusiness(row.transaction_id, business);
+    if (note !== (row.note ?? '')) await fx.setNote(row.transaction_id, note);
+    if (makeRule && changedCategory) {
+      const n = await fx.addRule(row.merchant || row.description || name, category!);
+      return n;
+    }
+    return null;
   };
 
-  const makeRule = async (s: Suggestion) => {
-    const n = await fx.addRule(s.text, s.categoryId);
-    setSuggestion(null);
-    setNote(`Rule added. ${n} more transaction${n === 1 ? '' : 's'} put in ${s.categoryName}.`);
-    await reload();
+  const save = async () => {
+    try {
+      const n = await saveFields();
+      onClose();
+      await ctx.refresh();
+      ctx.toast(n == null ? 'Changes saved' : `Changes saved · rule added, ${n} more categorized`);
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
   };
 
-  const toggleBusiness = async (r: TxnRow) => {
-    const next = !r.is_business;
-    await fx.setBusiness(r.transaction_id, next);
-    setRows((rs) => rs.map((x) => (x.transaction_id === r.transaction_id ? { ...x, is_business: next ? 1 : 0 } : x)));
+  const decide = async (d: 'keep' | 'confirm') => {
+    try {
+      await saveFields();
+      await fx.decideDuplicate(row.transaction_id, d);
+      onClose();
+      await ctx.refresh();
+      ctx.toast({
+        text: d === 'keep' ? 'Both charges included' : 'Duplicate excluded',
+        undo: () => fx.decideDuplicate(row.transaction_id, 'reopen'),
+      });
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
   };
 
-  const notDuplicate = async (r: TxnRow) => {
-    await fx.setNotDuplicate(r.transaction_id, true);
-    await reload();
-  };
+  const detail = (r: TxnRow) =>
+    `${longDate(r.date)} · ${accountLabel(r)}${r.institution_name ? ` · ${r.institution_name}` : ''} · ${r.pending ? 'Pending' : 'Posted'}`;
 
   return (
-    <>
-      <div className="toolbar">
-        <input className="search" placeholder="Search transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <select
-          value={String(categoryFilter)}
-          onChange={(e) => {
-            const v = e.target.value;
-            setCategoryFilter(v === 'all' || v === 'none' ? v : Number(v));
-          }}
-        >
-          <option value="all">All categories</option>
-          <option value="none">Uncategorized</option>
-          {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        {duplicates > 0 && (
-          <label className="check">
-            <input type="checkbox" checked={showDuplicates} onChange={(e) => setShowDuplicates(e.target.checked)} />
-            Show duplicates ({duplicates})
-          </label>
-        )}
-        <span className="muted">{rows.length} shown</span>
-      </div>
-      {suggestion && (
-        <div className="banner">
-          Always put “{suggestion.text}” in {suggestion.categoryName}?
-          <button onClick={() => makeRule(suggestion)}>Make a rule</button>
-          <button className="quiet" onClick={() => setSuggestion(null)}>No thanks</button>
-        </div>
+    <Dialog title={name} onClose={onClose} wide={dup}>
+      <h2 className={`amount ${-row.amount_cents > 0 ? 'plus' : ''}`}>{signed(row.amount_cents)}</h2>
+      <small>{detail(row)}</small>
+      {row.description && row.description !== name && <small>{row.description}</small>}
+      {dup && (
+        <>
+          <p className="quiet sub">
+            {row.duplicate_confirmed
+              ? 'You confirmed this is a copy. It stays out of profit and loss.'
+              : 'This looks like a copy of another charge. It stays out of profit and loss until you decide.'}
+          </p>
+          {kept && (
+            <div className="compare">
+              {[['This copy', row], ['Kept copy', kept]].map(([label, r]) => {
+                const t = r as TxnRow;
+                return (
+                  <div key={label as string}>
+                    <h3>{label as string}</h3>
+                    <small>{longDate(t.date)}</small>
+                    <small>{accountLabel(t)}{t.institution_name ? ` · ${t.institution_name}` : ''}</small>
+                    <small>{t.category_id == null ? 'Uncategorized' : cats.get(t.category_id)} · {t.is_business ? 'Business' : 'Personal'}</small>
+                    <small>{t.pending ? 'Pending' : 'Posted'} · {signed(t.amount_cents)}</small>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
-      {note && <div className="banner">{note}</div>}
-      {rows.length === 0 ? (
-        <p className="muted empty">
-          {categoryFilter === 'none' ? 'Everything is categorized.' : categoryFilter === 'all' ? 'No transactions yet. Link a bank to start.' : 'None.'}
-        </p>
+      <label htmlFor="d-cat">Category</label>
+      <CategorySelect id="d-cat" categories={ctx.categories} value={category} onChange={setCategory} />
+      {row.category_source && category === row.category_id && <small>{SOURCE_LABEL[row.category_source] ?? ''}</small>}
+      {changedCategory && (
+        <label className="check">
+          <input type="checkbox" checked={makeRule} onChange={(e) => setMakeRule(e.target.checked)} />
+          Always put “{row.merchant || name}” in {cats.get(category!)}
+        </label>
+      )}
+      <label htmlFor="d-use">Use</label>
+      <select id="d-use" value={business ? 'b' : 'p'} onChange={(e) => setBusiness(e.target.value === 'b')}>
+        <option value="b">Business</option>
+        <option value="p">Personal</option>
+      </select>
+      <label htmlFor="d-note">Note</label>
+      <input id="d-note" value={note} onChange={(e) => setNote(e.target.value)} />
+      {dup && !row.duplicate_confirmed ? (
+        <>
+          <button className="btn primary wide" onClick={() => decide('keep')}>Keep both charges</button>
+          <button className="btn wide" onClick={() => decide('confirm')}>Confirm duplicate</button>
+        </>
+      ) : dup ? (
+        <>
+          <button className="btn primary wide" onClick={save}>Save changes</button>
+          <button className="btn wide" onClick={() => decide('keep')}>Restore: keep both charges</button>
+        </>
       ) : (
-        <table>
-          <thead>
-            <tr>
-              {SORTS.map((h) => <Fragment key={h.id}>{header(h.id, h.label)}</Fragment>)}
-              <th>Business</th>
-              {header('amount', 'Amount', 'num')}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.transaction_id} className={r.duplicate_of ? 'duplicate' : r.is_business ? '' : 'personal'}>
-                <td className="nowrap">{r.date}</td>
-                <td>
-                  {r.merchant ?? r.description}
-                  {r.pending ? <span className="muted"> (pending)</span> : null}
-                  {r.duplicate_of ? (
-                    <>
-                      <span className="tag">Duplicate</span>
-                      <button className="link" onClick={() => notDuplicate(r)}>Not a duplicate</button>
-                    </>
-                  ) : null}
-                  <div className="sub">{r.account_name}</div>
-                </td>
-                <td>
-                  <CategorySelect categories={categories} value={r.category_id} onChange={(id) => changeCategory(r, id)} />
-                </td>
-                <td className="center">
-                  <input type="checkbox" checked={!!r.is_business} onChange={() => toggleBusiness(r)} aria-label="Business" />
-                </td>
-                <td className={`num nowrap ${r.amount_cents < 0 ? 'income' : ''}`}>{formatMoney(-r.amount_cents)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <button className="btn primary wide" onClick={save}>Save changes</button>
+      )}
+    </Dialog>
+  );
+}
+
+// ---- review ------------------------------------------------------------------------------
+
+function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
+  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates'>('all');
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
+  const filter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, review: view, search, sort: sort.by, descending: sort.descending };
+  const { rows, total, more } = useRows(filter, [ctx.version]);
+  const n = ctx.review.total;
+  return (
+    <>
+      {ctx.header(
+        'Review',
+        `${n} item${n === 1 ? '' : 's'} to review`,
+        <>
+          {picker}
+          <button
+            className="btn primary"
+            disabled={!!ctx.busy}
+            onClick={() => ctx.run('Sorting…', async () => {
+              const s = await fx.autoSort();
+              ctx.toast(`${s} transaction${s === 1 ? '' : 's'} sorted`);
+            })}
+          >
+            {ctx.busy === 'Sorting…' ? 'Sorting…' : 'Auto sort'}
+          </button>
+        </>,
+      )}
+      {!ctx.periodValid ? <InvalidRange /> : (
+        <>
+          <div className="tools">
+            <div className="tabs" role="tablist">
+              {([['all', 'All', n], ['uncategorized', 'Uncategorized', ctx.review.uncategorized], ['duplicates', 'Duplicates', ctx.review.duplicates]] as const).map(([v, label, count]) => (
+                <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
+                  {label}
+                  {count > 0 && <i>{count}</i>}
+                </button>
+              ))}
+            </div>
+            <label className="search">
+              <Icon name="search" />
+              <input type="search" aria-label="Search review" placeholder="Search transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
+            </label>
+          </div>
+          <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to review" />
+        </>
       )}
     </>
   );
 }
 
-// ---- profit & loss -------------------------------------------------------------
+// ---- reports -------------------------------------------------------------------------------
 
-const iso = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-type RangeId = 'this-month' | 'last-month' | 'this-year' | 'last-year' | 'last-12' | 'all' | 'custom';
-const RANGES: { id: RangeId; label: string }[] = [
-  { id: 'this-month', label: 'This month' },
-  { id: 'last-month', label: 'Last month' },
-  { id: 'this-year', label: 'This year' },
-  { id: 'last-year', label: 'Last year' },
-  { id: 'last-12', label: 'Last 12 months' },
-  { id: 'all', label: 'All time' },
-  { id: 'custom', label: 'Custom…' },
-];
-
-function rangeDates(id: RangeId): [string, string] {
-  const now = new Date();
-  const y = now.getFullYear(), m = now.getMonth();
-  switch (id) {
-    case 'this-month': return [iso(new Date(y, m, 1)), iso(new Date(y, m + 1, 0))];
-    case 'last-month': return [iso(new Date(y, m - 1, 1)), iso(new Date(y, m, 0))];
-    case 'this-year': return [`${y}-01-01`, `${y}-12-31`];
-    case 'last-year': return [`${y - 1}-01-01`, `${y - 1}-12-31`];
-    case 'last-12': return [iso(new Date(y, m - 11, 1)), iso(new Date(y, m + 1, 0))];
-    default: return ['1900-01-01', '2999-12-31'];
-  }
-}
-
-const usd = (cents: number) =>
-  `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-function Report({ version, busy, onAutoSort, onReviewUncategorized }: {
-  version: number;
-  busy: boolean;
-  onAutoSort: () => void;
-  onReviewUncategorized: () => void;
-}) {
-  const [range, setRange] = useState<RangeId>('this-year');
-  const [custom, setCustom] = useState<[string, string]>(() => rangeDates('this-month'));
-  const [pnl, setPnl] = useState<Pnl | null>(null);
-  const [note, setNote] = useState('');
-  const [from, to] = useMemo(() => (range === 'custom' ? custom : rangeDates(range)), [range, custom]);
-
-  useEffect(() => {
-    if (from && to) fx.pnl(from, to).then(setPnl);
-  }, [from, to, version]);
-
-  const exportCsv = async () => {
-    try {
-      const path = await fx.exportCsv(from, to);
-      setNote(path ? `Saved ${path}` : '');
-    } catch (err) {
-      setNote(message(err));
-    }
-  };
-
+function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
+  const { pnl, days } = usePnl(ctx);
+  const [exportOpen, setExportOpen] = useState(false);
+  const n = ctx.review.total;
+  const x = pnl?.excluded;
   return (
-    <div className="report">
-      <div className="toolbar">
-        <select value={range} onChange={(e) => setRange(e.target.value as RangeId)}>
-          {RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
-        </select>
-        {range === 'custom' && (
-          <>
-            <input type="date" value={custom[0]} onChange={(e) => setCustom([e.target.value, custom[1]])} />
-            <span className="muted">to</span>
-            <input type="date" value={custom[1]} onChange={(e) => setCustom([custom[0], e.target.value])} />
-          </>
-        )}
-        <button className="quiet" onClick={exportCsv}>Export CSV</button>
-        <span className="muted">{note}</span>
-      </div>
-      {pnl && (
-        <div className="pnl">
-          {pnl.uncategorized.count > 0 && (
-            <div className="banner warn">
-              {pnl.uncategorized.count} business transaction{pnl.uncategorized.count === 1 ? ' isn’t' : 's aren’t'} categorized
-              yet ({usd(pnl.uncategorized.money_in_cents)} in, {usd(pnl.uncategorized.money_out_cents)} out) and
-              {pnl.uncategorized.count === 1 ? ' is' : ' are'} not in these totals.
-              <div className="toolbar flush">
-                <button disabled={busy} onClick={onAutoSort}>Auto sort</button>
-                <button className="quiet" onClick={onReviewUncategorized}>Sort manually</button>
-              </div>
-            </div>
+    <>
+      {ctx.header(
+        'Profit & loss',
+        'Posted business activity',
+        <>
+          {picker}
+          <button className="btn primary" onClick={() => setExportOpen(true)}>
+            <Icon name="export" />
+            CSV
+          </button>
+        </>,
+      )}
+      {!ctx.periodValid ? <InvalidRange /> : (
+        <>
+          <Summary ctx={ctx} pnl={pnl} days={days} />
+          {n > 0 && (
+            <button className="btn wide review-link" onClick={() => ctx.go('review')}>
+              Review {n} unresolved item{n === 1 ? '' : 's'} ›
+            </button>
           )}
-          <Section title="Income" lines={pnl.income} total={pnl.income_cents} />
-          <Section title="Expenses" lines={pnl.expenses} total={pnl.expense_cents} />
-          <div className={`net ${pnl.net_cents < 0 ? 'loss' : ''}`}>
-            <span>{pnl.net_cents < 0 ? 'Net loss' : 'Net profit'}</span>
-            <span>{usd(pnl.net_cents)}</span>
-          </div>
-          <p className="muted small">
-            Counts business transactions that have posted (pending ones are left out). Transfers and card payments
-            are not income or expenses. This is a bookkeeping summary, not tax advice.
-          </p>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Section({ title, lines, total }: { title: string; lines: Pnl['income']; total: number }) {
-  return (
-    <section>
-      <h2>{title}</h2>
-      {lines.length === 0 ? (
-        <p className="muted small">None in this period.</p>
-      ) : (
-        <table>
-          <tbody>
-            {lines.map((l) => (
-              <tr key={l.category_id ?? l.name}>
-                <td>{l.name} <span className="muted small">({l.count})</span></td>
-                <td className="num">{usd(l.total_cents)}</td>
-              </tr>
+          <div className="grid">
+            {pnl && ([['Income', pnl.income], ['Expenses', pnl.expenses]] as const).map(([title, lines]) => (
+              <section key={title} className="box">
+                <h3>{title}</h3>
+                {lines.map((l) => (
+                  <button key={l.category_id} className="line" onClick={() => ctx.go('ledger', { category: l.category_id, reportOnly: true })}>
+                    <span>{l.name}<small>{l.count} transaction{l.count === 1 ? '' : 's'}</small></span>
+                    <strong>{money(l.total_cents)}</strong>
+                  </button>
+                ))}
+                {lines.length === 0 && <div className="line"><span className="quiet">None in this period</span></div>}
+              </section>
             ))}
-          </tbody>
-        </table>
+          </div>
+          {pnl && x && (
+            <p className="quiet">
+              Excludes personal ({x.personal}), pending ({x.pending}), uncategorized ({pnl.uncategorized.count}
+              {pnl.uncategorized.count > 0 && `: ${money(pnl.uncategorized.money_in_cents)} in, ${money(pnl.uncategorized.money_out_cents)} out`}),
+              transfers ({x.transfers}) and duplicates ({x.duplicates}). Select a category to see its transactions.
+            </p>
+          )}
+          {exportOpen && (
+            <ExportDialog
+              ctx={ctx}
+              listFilter={{ from: ctx.period.from, to: ctx.period.to }}
+              listLabel="All ledger entries"
+              onClose={() => setExportOpen(false)}
+            />
+          )}
+        </>
       )}
-      <div className="total"><span>Total {title.toLowerCase()}</span><span>{usd(total)}</span></div>
-    </section>
+    </>
   );
 }
 
-// ---- rules & categories --------------------------------------------------------
+// ---- rules ---------------------------------------------------------------------------------
 
-function Rules({ categories, version, onChanged }: { categories: Category[]; version: number; onChanged: () => Promise<void> }) {
+function RulesPage({ ctx }: { ctx: Ctx }) {
   const [rules, setRules] = useState<Rule[]>([]);
-  const [text, setText] = useState('');
-  const [categoryId, setCategoryId] = useState<number | null>(null);
-  const [catName, setCatName] = useState('');
-  const [catKind, setCatKind] = useState<CategoryKind>('expense');
-  const [note, setNote] = useState('');
-
+  const [ruleOpen, setRuleOpen] = useState(false);
+  const [catOpen, setCatOpen] = useState(false);
   useEffect(() => {
     fx.rules().then(setRules);
-  }, [version]);
-
-  const add = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!text.trim() || categoryId == null) return;
-    try {
-      const n = await fx.addRule(text, categoryId);
-      setNote(`Rule added. It categorized ${n} transaction${n === 1 ? '' : 's'}.`);
-      setText('');
-      await onChanged();
-    } catch (err) {
-      setNote(message(err));
-    }
-  };
-
-  const addCategory = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await fx.addCategory(catName, catKind);
-      setNote(`Added category ${catName.trim()}.`);
-      setCatName('');
-      await onChanged();
-    } catch (err) {
-      setNote(message(err).includes('UNIQUE') ? 'That category already exists.' : message(err));
-    }
-  };
-
+  }, [ctx.version]);
   return (
-    <div className="rules">
-      <section>
-        <h2>Auto-categorize rules</h2>
-        <p className="muted small">
-          When a transaction’s merchant or description contains the text, it goes in the category. Rules never change a
-          category you picked yourself, and they run on every sync.
-        </p>
-        <form className="toolbar" onSubmit={add}>
-          <input placeholder="Text, e.g. Uber" value={text} onChange={(e) => setText(e.target.value)} />
-          <CategorySelect categories={categories} value={categoryId} onChange={setCategoryId} />
-          <button type="submit" disabled={!text.trim() || categoryId == null}>Add rule</button>
-        </form>
-        {note && <div className="banner">{note}</div>}
-        {rules.length === 0 ? (
-          <p className="muted small">No rules yet. You can also make one from the Transactions tab after picking a category.</p>
-        ) : (
-          <table>
-            <tbody>
-              {rules.map((r) => (
-                <tr key={r.id}>
-                  <td>Contains “{r.match_text}”</td>
-                  <td>{r.category_name}</td>
-                  <td className="num">
-                    <button className="quiet" onClick={async () => { await fx.deleteRule(r.id); await onChanged(); }}>Delete</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
-      <section>
+    <>
+      {ctx.header(
+        'Rules',
+        'Fill blank categories',
+        <>
+          <button
+            className="btn"
+            disabled={!!ctx.busy}
+            onClick={() => ctx.run('Sorting…', async () => {
+              const s = await fx.autoSort();
+              ctx.toast(`${s} transaction${s === 1 ? '' : 's'} sorted`);
+            })}
+          >
+            {ctx.busy === 'Sorting…' ? 'Sorting…' : 'Auto sort'}
+          </button>
+          <button className="btn primary" onClick={() => setRuleOpen(true)}>
+            <Icon name="add" />
+            New rule
+          </button>
+        </>,
+      )}
+      <div className="box">
+        {rules.map((r) => (
+          <div key={r.id} className="line">
+            <div>
+              “{r.match_text}”
+              <small>{r.category_name}</small>
+            </div>
+            <button
+              className="btn"
+              onClick={async () => {
+                await fx.deleteRule(r.id);
+                await ctx.refresh();
+                ctx.toast('Rule removed');
+              }}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        <div className="line">
+          <p className="quiet">Rules fill empty categories only. Removing a rule keeps the categories already assigned.</p>
+        </div>
+      </div>
+      <div className="section-head">
         <h2>Categories</h2>
-        <form className="toolbar" onSubmit={addCategory}>
-          <input placeholder="New category name" value={catName} onChange={(e) => setCatName(e.target.value)} />
-          <select value={catKind} onChange={(e) => setCatKind(e.target.value as CategoryKind)}>
-            <option value="expense">Expense</option>
-            <option value="income">Income</option>
-            <option value="transfer">Not income or expense</option>
-          </select>
-          <button type="submit" disabled={!catName.trim()}>Add category</button>
-        </form>
-        <table>
-          <tbody>
-            {categories.map((c) => (
-              <tr key={c.id}>
-                <td>{c.name}</td>
-                <td className="muted">{c.kind === 'transfer' ? 'Not income or expense' : c.kind === 'income' ? 'Income' : 'Expense'}</td>
-                <td className="muted">{c.tax_line ? `Schedule C ${c.tax_line}` : ''}</td>
-              </tr>
+        <button className="btn" onClick={() => setCatOpen(true)}>
+          <Icon name="add" />
+          New category
+        </button>
+      </div>
+      <div className="grid three">
+        {(['income', 'expense', 'transfer'] as CategoryKind[]).map((k) => (
+          <section key={k} className="box">
+            <h3>{KIND_LABEL[k]}</h3>
+            {ctx.categories.filter((c) => c.kind === k).map((c) => (
+              <div key={c.id} className="line compact">
+                <span className="tag"><i className="dot" style={{ color: categoryColor(c) }} />{c.name}</span>
+                {c.tax_line && <small>Schedule C {c.tax_line}</small>}
+              </div>
             ))}
-          </tbody>
-        </table>
-      </section>
-    </div>
+          </section>
+        ))}
+      </div>
+      {ruleOpen && <RuleDialog ctx={ctx} onClose={() => setRuleOpen(false)} />}
+      {catOpen && <CategoryDialog ctx={ctx} onClose={() => setCatOpen(false)} />}
+    </>
   );
 }
 
-// ---- banks ---------------------------------------------------------------------
+function RuleDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
+  const [text, setText] = useState('');
+  const [category, setCategory] = useState<number | null>(null);
+  const [preview, setPreview] = useState(0);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => fx.rulePreview(text).then(setPreview), 150);
+    return () => clearTimeout(t);
+  }, [text]);
+  const add = async () => {
+    if (!text.trim() || category == null) return setError('Enter a merchant and pick a category.');
+    try {
+      const n = await fx.addRule(text, category);
+      onClose();
+      await ctx.refresh();
+      ctx.toast(`${n} entr${n === 1 ? 'y' : 'ies'} categorized`);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  return (
+    <Dialog title="New rule" onClose={onClose}>
+      <label htmlFor="r-text">Merchant contains</label>
+      <input id="r-text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Merchant name" autoFocus />
+      <label htmlFor="r-cat">Assign category</label>
+      <CategorySelect id="r-cat" categories={ctx.categories} value={category} onChange={setCategory} />
+      {error && <p className="error">{error}</p>}
+      <button className="btn primary wide" onClick={add}>
+        Apply to {preview} uncategorized entr{preview === 1 ? 'y' : 'ies'}
+      </button>
+    </Dialog>
+  );
+}
 
-function Banks({ version, onChanged }: { version: number; onChanged: () => Promise<void> }) {
-  const [banks, setBanks] = useState<BankRow[]>([]);
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const [note, setNote] = useState('');
+function CategoryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<CategoryKind>('expense');
+  const [error, setError] = useState('');
+  const add = async () => {
+    try {
+      await fx.addCategory(name, kind);
+      onClose();
+      await ctx.refresh();
+      ctx.toast(`Added ${name.trim()}`);
+    } catch (e) {
+      setError(errorText(e).includes('UNIQUE') ? 'That category already exists.' : errorText(e));
+    }
+  };
+  return (
+    <Dialog title="New category" onClose={onClose}>
+      <label htmlFor="c-name">Name</label>
+      <input id="c-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+      <label htmlFor="c-kind">Type</label>
+      <select id="c-kind" value={kind} onChange={(e) => setKind(e.target.value as CategoryKind)}>
+        <option value="income">Income</option>
+        <option value="expense">Expense</option>
+        <option value="transfer">Not income or expense</option>
+      </select>
+      {error && <p className="error">{error}</p>}
+      <button className="btn primary wide" onClick={add} disabled={!name.trim()}>Add category</button>
+    </Dialog>
+  );
+}
 
+// ---- banks ---------------------------------------------------------------------------------
+
+function BanksPage({ ctx }: { ctx: Ctx }) {
+  const [banks, setBanks] = useState<BankRow[] | null>(null);
+  const [removing, setRemoving] = useState<BankRow | null>(null);
   useEffect(() => {
     fx.banks().then(setBanks);
-  }, [version]);
-
-  const remove = async (b: BankRow) => {
-    setNote('Removing…');
-    try {
-      await fx.removeBank(b.item_id);
-      setConfirming(null);
-      setNote(`Removed ${b.institution_name ?? 'the bank'}.`);
-      await onChanged();
-    } catch (err) {
-      setNote(message(err));
-    }
-  };
-
+  }, [ctx.version]);
+  const syncOne = (b: BankRow) => ctx.run('Syncing…', async () => {
+    const n = await fx.syncBank(b.item_id);
+    ctx.toast(`${b.institution_name ?? 'Bank'} updated · ${n} change${n === 1 ? '' : 's'}`);
+  });
   return (
-    <div className="banks">
-      {note && <div className="banner">{note}</div>}
-      {banks.length === 0 ? (
-        <p className="muted empty">No banks linked. Use Link bank above.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr><th>Bank</th><th>Linked</th><th className="num">Accounts</th><th className="num">Transactions</th><th /></tr>
-          </thead>
-          <tbody>
-            {banks.map((b) => (
-              <tr key={b.item_id}>
-                <td>{b.institution_name ?? 'Bank'}</td>
-                <td className="muted">{b.linked_at.slice(0, 10)}</td>
-                <td className="num">{b.accounts}</td>
-                <td className="num">{b.transactions}</td>
-                <td className="num">
-                  {confirming === b.item_id ? (
-                    <span className="confirm">
-                      Disconnect and delete its {b.transactions} transactions from Foxrain?
-                      <button className="danger" onClick={() => remove(b)}>Yes, remove</button>
-                      <button className="quiet" onClick={() => setConfirming(null)}>Cancel</button>
-                    </span>
-                  ) : (
-                    <button className="quiet" onClick={() => setConfirming(b.item_id)}>Remove</button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <>
+      {ctx.header(
+        'Banks',
+        'Bank feed updated on this device',
+        <>
+          {!!banks?.length && (
+            <button className="btn" disabled={!!ctx.busy} onClick={ctx.sync}>
+              <Icon name="sync" />
+              {ctx.busy === 'Syncing…' ? 'Syncing…' : banks.length > 1 ? 'Sync all banks' : 'Sync'}
+            </button>
+          )}
+          <button className="btn primary" disabled={!!ctx.busy} onClick={ctx.linkBank}>
+            <Icon name="add" />
+            Link bank
+          </button>
+        </>,
       )}
-    </div>
+      {banks && (
+        <div className="box">
+          {banks.map((b) => (
+            <div key={b.item_id} className="line">
+              <div>
+                <strong>{b.institution_name ?? 'Bank'}</strong>
+                <small>{b.account_list.map((a) => (a.mask ? `${a.name} · ${a.mask}` : a.name)).join(', ') || 'No accounts yet'} · {b.transactions} transactions</small>
+                {b.last_error ? (
+                  <small className="bad">Last sync failed: {b.last_error}</small>
+                ) : (
+                  <small>{b.last_sync_at ? `Synced ${syncedAt(b.last_sync_at)}` : 'Not synced yet'}</small>
+                )}
+              </div>
+              <div className="actions">
+                <button className="btn" disabled={!!ctx.busy} onClick={() => syncOne(b)}>{b.last_error ? 'Retry' : 'Sync'}</button>
+                <button className="btn" onClick={() => ctx.go('ledger', { itemId: b.item_id })}>View ledger</button>
+                <button className="btn" onClick={() => setRemoving(b)}>Remove</button>
+              </div>
+            </div>
+          ))}
+          {banks.length === 0 && <div className="line"><p className="quiet">No banks linked yet.</p></div>}
+        </div>
+      )}
+      <p className="quiet sub">Each device keeps its own books. Changes made here don’t reach your iPhone.</p>
+      {removing && (
+        <Dialog title={`Remove ${removing.institution_name ?? 'bank'}?`} onClose={() => setRemoving(null)}>
+          <p className="quiet">
+            Disconnects {removing.institution_name ?? 'this bank'} and deletes its {removing.transactions} transactions,
+            their categories and notes from this device. This can’t be undone.
+          </p>
+          <button
+            className="btn danger wide"
+            onClick={() => {
+              const b = removing;
+              setRemoving(null);
+              ctx.run('Removing…', async () => {
+                await fx.removeBank(b.item_id);
+                ctx.toast(`Removed ${b.institution_name ?? 'the bank'}`);
+              });
+            }}
+          >
+            Remove and delete {removing.transactions} transactions
+          </button>
+          <button className="btn wide" onClick={() => setRemoving(null)}>Cancel</button>
+        </Dialog>
+      )}
+    </>
   );
 }
 
-const message = (e: unknown) =>
-  e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e);
+// ---- preferences ------------------------------------------------------------------------------
+
+function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; onClose: () => void }) {
+  const [prefs, setPrefs] = useState<{ checkUpdatesOnLaunch: boolean } | null>(null);
+  const [version, setVersion] = useState('');
+  const [confirmed, setConfirmed] = useState<TxnRow[]>([]);
+  const [server, setServer] = useState('');
+  const load = useCallback(() => fx.confirmedDuplicates().then(setConfirmed), []);
+  useEffect(() => {
+    fx.prefs().then(setPrefs);
+    fx.appVersion().then(setVersion);
+    fx.setupStatus().then((s) => setServer(s.serverUrl));
+    load();
+  }, [load]);
+
+  const status = (() => {
+    switch (update.state) {
+      case 'checking': return 'Checking for updates…';
+      case 'none': return 'Up to date';
+      case 'updated': return `Updated to ${update.version}`;
+      case 'available': return `Version ${update.version} is available`;
+      case 'error': return `Couldn’t check for updates: ${update.message}`;
+      case 'unsupported': return 'Updates work in the installed app';
+      default: return '';
+    }
+  })();
+
+  return (
+    <Dialog title="Preferences" onClose={onClose}>
+      <h3>Updates</h3>
+      {prefs && (
+        <label className="check">
+          <input type="checkbox" checked={prefs.checkUpdatesOnLaunch} onChange={async (e) => setPrefs(await fx.setPrefs({ checkUpdatesOnLaunch: e.target.checked }))} />
+          Update on launch
+        </label>
+      )}
+      <div className="flex">
+        {update.state === 'available'
+          ? <button className="btn primary" onClick={() => fx.installUpdate()}>Update to {update.version}</button>
+          : <button className="btn" onClick={() => fx.checkForUpdate()}>Check for updates</button>}
+        <small>{status}</small>
+      </div>
+      <small>Current version: {version}</small>
+      {confirmed.length > 0 && (
+        <>
+          <h3 className="sub">Confirmed duplicates</h3>
+          {confirmed.map((r) => (
+            <button
+              key={r.transaction_id}
+              className="btn wide"
+              onClick={async () => {
+                await fx.decideDuplicate(r.transaction_id, 'keep');
+                await load();
+                await ctx.refresh();
+                ctx.toast('Both charges included');
+              }}
+            >
+              Restore {merchantName(r)} {signed(r.amount_cents)} · {shortDate(r.date)}
+            </button>
+          ))}
+        </>
+      )}
+      <h3 className="sub">Server</h3>
+      <small>{server}</small>
+      <h3 className="sub">About</h3>
+      <small>Foxrain {version} · Developed by Krowsingre Publishing</small>
+    </Dialog>
+  );
+}

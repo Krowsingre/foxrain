@@ -1,10 +1,12 @@
-// Linking banks (native Plaid Link) and syncing into the on-device ledger.
+// The phone's books: every ledger call the screens make, bound to the encrypted
+// on-device database and the Foxrain server. Bank links use native Plaid Link.
 import { createPlaidLinkSession, LinkSuccess } from 'react-native-plaid-link-sdk';
 import * as ledger from '../../shared/ledger';
+import type { CategoryKind, TxnFilter } from '../../shared/ledger';
 import { api } from './api';
 import { getDb } from './db';
 
-export async function linkBank(): Promise<void> {
+export async function linkBank(): Promise<boolean> {
   const { link_token } = await api.createLinkToken();
   const success = await new Promise<LinkSuccess | null>((resolve, reject) => {
     createPlaidLinkSession({
@@ -16,19 +18,40 @@ export async function linkBank(): Promise<void> {
       .then((session) => session.open())
       .catch(reject);
   });
-  if (!success) return; // user closed the bank login
+  if (!success) return false; // closed the bank login
 
   const institution = success.metadata.institution?.name ?? null;
   const { item_id } = await api.exchange(success.publicToken, institution);
   const db = await getDb();
   await ledger.saveLinkedItem(db, item_id, institution);
-  await ledger.syncItem(db, api, item_id);
+  await ledger.syncBank(db, api, item_id);
+  return true;
 }
 
-export async function syncAll(): Promise<number> {
-  return ledger.syncAll(await getDb(), api);
-}
-
-export async function recentTransactions() {
-  return ledger.recentTransactions(await getDb());
-}
+export const books = {
+  syncAll: async () => ledger.syncAll(await getDb(), api),
+  syncBank: async (item_id: string) => ledger.syncBank(await getDb(), api, item_id),
+  lastSynced: async () => ledger.lastSynced(await getDb()),
+  autoSort: async () => ledger.autoSort(await getDb(), api),
+  banks: async () => ledger.banks(await getDb()),
+  removeBank: async (item_id: string) => ledger.removeBank(await getDb(), api, item_id),
+  transactions: async (f: TxnFilter) => ledger.transactions(await getDb(), f),
+  count: async (f: TxnFilter) => ledger.transactionCount(await getDb(), f),
+  transaction: async (id: string) => ledger.transactionById(await getDb(), id),
+  months: async () => ledger.ledgerMonths(await getDb()),
+  reviewCounts: async (from: string, to: string) => ledger.reviewCounts(await getDb(), from, to),
+  decideDuplicate: async (id: string, d: 'keep' | 'confirm' | 'reopen') => ledger.decideDuplicate(await getDb(), id, d),
+  confirmedDuplicates: async () => ledger.confirmedDuplicates(await getDb()),
+  categories: async () => ledger.categories(await getDb()),
+  addCategory: async (name: string, kind: CategoryKind) => ledger.addCategory(await getDb(), name, kind),
+  setCategory: async (id: string, c: number | null) => ledger.setCategory(await getDb(), id, c),
+  setBusiness: async (id: string, b: boolean) => ledger.setBusiness(await getDb(), id, b),
+  setNote: async (id: string, note: string) => ledger.setNote(await getDb(), id, note),
+  rules: async () => ledger.rules(await getDb()),
+  addRule: async (text: string, c: number) => ledger.addRule(await getDb(), text, c),
+  deleteRule: async (id: number) => ledger.deleteRule(await getDb(), id),
+  rulePreview: async (text: string) => ledger.rulePreview(await getDb(), text),
+  pnl: async (from: string, to: string) => ledger.profitAndLoss(await getDb(), from, to),
+  daily: async (from: string, to: string) => ledger.dailyTotals(await getDb(), from, to),
+  reportCsv: async (from: string, to: string) => ledger.reportCsv(await getDb(), from, to),
+};
