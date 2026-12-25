@@ -113,7 +113,9 @@ CREATE TABLE IF NOT EXISTS transactions (
   is_business      INTEGER NOT NULL DEFAULT 1,
   note             TEXT,
   plaid_primary    TEXT,
-  plaid_detailed   TEXT
+  plaid_detailed   TEXT,
+  duplicate_of     TEXT,               -- set when this row repeats another one
+  not_duplicate    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(date);
 
@@ -153,11 +155,19 @@ export type TxnRow = {
   account_name: string;
   category_id: number | null;
   is_business: number;
+  duplicate_of: string | null;
 };
+
+export type TxnSort = 'date' | 'description' | 'category' | 'amount';
 
 export type TxnFilter = {
   search?: string;
   uncategorizedOnly?: boolean;
+  /** A category id, or 'none' for uncategorized. */
+  category?: number | 'none' | null;
+  showDuplicates?: boolean;
+  sort?: TxnSort;
+  descending?: boolean;
   from?: string; // YYYY-MM-DD, inclusive
   to?: string; // YYYY-MM-DD, inclusive
   limit?: number;
@@ -170,7 +180,12 @@ export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]>
     where.push("(COALESCE(t.merchant, '') || ' ' || COALESCE(t.description, '')) LIKE ?");
     params.push(`%${f.search.trim()}%`);
   }
-  if (f.uncategorizedOnly) where.push('t.category_id IS NULL');
+  if (f.uncategorizedOnly || f.category === 'none') where.push('t.category_id IS NULL');
+  else if (typeof f.category === 'number') {
+    where.push('t.category_id = ?');
+    params.push(f.category);
+  }
+  if (!f.showDuplicates) where.push('t.duplicate_of IS NULL');
   if (f.from) {
     where.push('t.date >= ?');
     params.push(f.from);
@@ -180,12 +195,21 @@ export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]>
     params.push(f.to);
   }
   params.push(f.limit ?? 1000);
+  const dir = (f.descending ?? f.sort === undefined) ? 'DESC' : 'ASC';
+  const order = {
+    date: `t.date ${dir}`,
+    description: `lower(COALESCE(t.merchant, t.description, '')) ${dir}, t.date DESC`,
+    // Uncategorized always last.
+    category: `c.name IS NULL, lower(c.name) ${dir}, t.date DESC`,
+    amount: `t.amount_cents ${dir === 'DESC' ? 'ASC' : 'DESC'}, t.date DESC`, // amount shown is money in, so flip
+  }[f.sort ?? 'date'];
   return db.all<TxnRow>(
     `SELECT t.transaction_id, t.date, t.amount_cents, t.merchant, t.description, t.pending,
-            t.category_id, t.is_business, a.name AS account_name
+            t.category_id, t.is_business, t.duplicate_of, a.name AS account_name
        FROM transactions t JOIN accounts a ON a.account_id = t.account_id
+       LEFT JOIN categories c ON c.id = t.category_id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-      ORDER BY t.date DESC, t.transaction_id LIMIT ?`,
+      ORDER BY ${order}, t.transaction_id LIMIT ?`,
     ...params,
   );
 }
@@ -282,6 +306,7 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
         changes += r.added.length + r.modified.length + r.removed.length;
       }
       await db.run('UPDATE bank_items SET sync_cursor = ? WHERE item_id = ?', cursor, item_id);
+      await markDuplicates(db);
       await applyRules(db);
       await applyPlaidCategories(db);
     });
@@ -332,6 +357,11 @@ export async function prepareLedger(db: LedgerDb) {
   const have = new Set(cols.map((c) => c.name));
   if (!have.has('plaid_primary')) await db.exec('ALTER TABLE transactions ADD COLUMN plaid_primary TEXT');
   if (!have.has('plaid_detailed')) await db.exec('ALTER TABLE transactions ADD COLUMN plaid_detailed TEXT');
+  if (!have.has('duplicate_of')) {
+    await db.exec('ALTER TABLE transactions ADD COLUMN duplicate_of TEXT');
+    await db.exec('ALTER TABLE transactions ADD COLUMN not_duplicate INTEGER NOT NULL DEFAULT 0');
+    await markDuplicates(db);
+  }
   await seedCategories(db);
 }
 
@@ -404,6 +434,52 @@ export async function applyRules(db: LedgerDb): Promise<number> {
   );
   const after = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
   return (before?.n ?? 0) - (after?.n ?? 0);
+}
+
+// ---- duplicates ----------------------------------------------------------------
+
+/**
+ * Marks rows that repeat another row: same bank, same account (by name and last 4
+ * digits, so linking a bank twice is caught too), same date, amount, merchant,
+ * description and pending state. The first copy is kept (one with a category
+ * wins); the others point at it. Rows you marked "Not a duplicate" are left alone.
+ * Duplicates are hidden from the list and left out of reports and CSV.
+ */
+export async function markDuplicates(db: LedgerDb): Promise<number> {
+  await db.run('UPDATE transactions SET duplicate_of = NULL WHERE not_duplicate = 0');
+  await db.run(
+    `WITH ranked AS (
+       SELECT t.transaction_id,
+              FIRST_VALUE(t.transaction_id) OVER w AS keep,
+              ROW_NUMBER() OVER w AS n
+         FROM transactions t
+         JOIN accounts a ON a.account_id = t.account_id
+         JOIN bank_items b ON b.item_id = a.item_id
+        WHERE t.not_duplicate = 0
+       WINDOW w AS (
+         PARTITION BY COALESCE(b.institution_name, b.item_id), a.name, COALESCE(a.mask, ''), t.date, t.amount_cents,
+                      COALESCE(t.merchant, ''), COALESCE(t.description, ''), t.pending
+         ORDER BY t.category_id IS NULL, t.transaction_id)
+     )
+     UPDATE transactions SET duplicate_of = (SELECT keep FROM ranked WHERE ranked.transaction_id = transactions.transaction_id)
+      WHERE transaction_id IN (SELECT transaction_id FROM ranked WHERE n > 1)`,
+  );
+  const r = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE duplicate_of IS NOT NULL');
+  return r?.n ?? 0;
+}
+
+export function duplicateCount(db: LedgerDb): Promise<number> {
+  return db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE duplicate_of IS NOT NULL').then((r) => r?.n ?? 0);
+}
+
+/** "Not a duplicate" puts the row back; false lets duplicate detection decide again. */
+export async function setNotDuplicate(db: LedgerDb, transaction_id: string, notDuplicate: boolean) {
+  await db.run(
+    'UPDATE transactions SET not_duplicate = ?, duplicate_of = NULL WHERE transaction_id = ?',
+    notDuplicate ? 1 : 0,
+    transaction_id,
+  );
+  if (!notDuplicate) await markDuplicates(db);
 }
 
 // ---- auto sort -----------------------------------------------------------------
@@ -498,7 +574,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string): Pro
   const lines = await db.all<{ category_id: number; name: string; kind: CategoryKind; out_cents: number; count: number }>(
     `SELECT c.id AS category_id, c.name, c.kind, SUM(t.amount_cents) AS out_cents, COUNT(*) AS count
        FROM transactions t JOIN categories c ON c.id = t.category_id
-      WHERE t.is_business = 1 AND t.pending = 0 AND t.date >= ? AND t.date <= ? AND c.kind IN ('income', 'expense')
+      WHERE t.is_business = 1 AND t.pending = 0 AND t.duplicate_of IS NULL AND t.date >= ? AND t.date <= ? AND c.kind IN ('income', 'expense')
       GROUP BY c.id ORDER BY c.name`,
     from,
     to,
@@ -511,7 +587,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string): Pro
             SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END) AS money_in,
             SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END) AS money_out
        FROM transactions
-      WHERE is_business = 1 AND pending = 0 AND category_id IS NULL AND date >= ? AND date <= ?`,
+      WHERE is_business = 1 AND pending = 0 AND duplicate_of IS NULL AND category_id IS NULL AND date >= ? AND date <= ?`,
     from,
     to,
   );
@@ -537,7 +613,7 @@ export async function transactionsCsv(db: LedgerDb, from: string, to: string): P
             c.name AS category, c.tax_line, t.is_business, t.pending
        FROM transactions t JOIN accounts a ON a.account_id = t.account_id
        LEFT JOIN categories c ON c.id = t.category_id
-      WHERE t.date >= ? AND t.date <= ?
+      WHERE t.date >= ? AND t.date <= ? AND t.duplicate_of IS NULL
       ORDER BY t.date, t.transaction_id`,
     from,
     to,

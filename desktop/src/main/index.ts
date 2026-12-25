@@ -147,6 +147,9 @@ function handlers() {
   ipcMain.handle('ledger:setCategory', async (_e, txnId: string, categoryId: number | null) =>
     ledger.setCategory(await getDb(), txnId, categoryId),
   );
+  ipcMain.handle('ledger:duplicateCount', async () => ledger.duplicateCount(await getDb()));
+  ipcMain.handle('ledger:setNotDuplicate', async (_e, txnId: string, notDuplicate: boolean) =>
+    ledger.setNotDuplicate(await getDb(), txnId, notDuplicate));
   ipcMain.handle('ledger:setBusiness', async (_e, txnId: string, isBusiness: boolean) =>
     ledger.setBusiness(await getDb(), txnId, isBusiness),
   );

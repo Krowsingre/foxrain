@@ -24,6 +24,8 @@ const foxrain = {
   addCategory: (name: string, kind: CategoryKind) => call<void>('ledger:addCategory', name, kind),
   setCategory: (txnId: string, categoryId: number | null) => call<void>('ledger:setCategory', txnId, categoryId),
   setBusiness: (txnId: string, isBusiness: boolean) => call<void>('ledger:setBusiness', txnId, isBusiness),
+  duplicateCount: () => call<number>('ledger:duplicateCount'),
+  setNotDuplicate: (txnId: string, notDuplicate: boolean) => call<void>('ledger:setNotDuplicate', txnId, notDuplicate),
 
   rules: () => call<Rule[]>('rules:list'),
   addRule: (text: string, categoryId: number) => call<number>('rules:add', text, categoryId),

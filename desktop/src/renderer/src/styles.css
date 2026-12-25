@@ -115,6 +115,11 @@ select.unset { color: var(--muted); }
 .center { text-align: center; }
 tr.personal td { opacity: 0.55; }
 tr.personal td:nth-child(4) { opacity: 1; }
+tr.duplicate td { opacity: 0.45; }
+tr.duplicate td:nth-child(2) { opacity: 1; }
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover, th.sorted { color: var(--text); }
+.tag { font-size: 11px; font-weight: 600; color: var(--muted); border: 1px solid var(--muted); border-radius: 4px; padding: 0 4px; margin-left: 6px; }
 
 .pnl, .rules, .banks { padding: 0 20px 24px; max-width: 760px; }
 .rules section, .pnl section { margin-bottom: 28px; }

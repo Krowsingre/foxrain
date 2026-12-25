@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   formatMoney,
-  type BankRow, type Category, type CategoryKind, type Pnl, type Rule, type TxnRow,
+  type BankRow, type Category, type CategoryKind, type Pnl, type Rule, type TxnRow, type TxnSort,
 } from '../../../../shared/ledger';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
@@ -77,7 +77,7 @@ function Main() {
   const [status, setStatus] = useState('');
   const [categories, setCategories] = useState<Category[]>([]);
   const [version, setVersion] = useState(0); // bump to make tabs reload
-  const [uncategorizedOnly, setUncategorizedOnly] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
 
   const refresh = useCallback(async () => {
     setCategories(await fx.categories());
@@ -134,8 +134,8 @@ function Main() {
           <Transactions
             categories={categories}
             version={version}
-            uncategorizedOnly={uncategorizedOnly}
-            setUncategorizedOnly={setUncategorizedOnly}
+            categoryFilter={categoryFilter}
+            setCategoryFilter={setCategoryFilter}
           />
         )}
         {tab === 'report' && (
@@ -144,7 +144,7 @@ function Main() {
             busy={busy}
             onAutoSort={autoSort}
             onReviewUncategorized={() => {
-              setUncategorizedOnly(true);
+              setCategoryFilter('none');
               setTab('transactions');
             }}
           />
@@ -267,23 +267,54 @@ function CategorySelect({ categories, value, onChange }: {
 
 type Suggestion = { text: string; categoryId: number; categoryName: string };
 
-function Transactions({ categories, version, uncategorizedOnly, setUncategorizedOnly }: {
+type CategoryFilter = 'all' | 'none' | number;
+
+const SORTS: { id: TxnSort; label: string }[] = [
+  { id: 'date', label: 'Date' },
+  { id: 'description', label: 'Description' },
+  { id: 'category', label: 'Category' },
+];
+
+function Transactions({ categories, version, categoryFilter, setCategoryFilter }: {
   categories: Category[];
   version: number;
-  uncategorizedOnly: boolean;
-  setUncategorizedOnly: (v: boolean) => void;
+  categoryFilter: CategoryFilter;
+  setCategoryFilter: (v: CategoryFilter) => void;
 }) {
   const [rows, setRows] = useState<TxnRow[]>([]);
   const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
+  const [showDuplicates, setShowDuplicates] = useState(false);
+  const [duplicates, setDuplicates] = useState(0);
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [note, setNote] = useState('');
 
   const reload = useCallback(async () => {
-    setRows(await fx.transactions({ search, uncategorizedOnly, limit: 2000 }));
-  }, [search, uncategorizedOnly]);
+    setRows(
+      await fx.transactions({
+        search,
+        category: categoryFilter === 'all' ? null : categoryFilter,
+        showDuplicates,
+        sort: sort.by,
+        descending: sort.descending,
+        limit: 2000,
+      }),
+    );
+    setDuplicates(await fx.duplicateCount());
+  }, [search, categoryFilter, showDuplicates, sort]);
   useEffect(() => {
     reload();
   }, [reload, version]);
+
+  const sortBy = (by: TxnSort) =>
+    setSort((s) => (s.by === by ? { by, descending: !s.descending } : { by, descending: by === 'date' || by === 'amount' }));
+
+  const header = (by: TxnSort, label: string, className = '') => (
+    <th className={`sortable ${sort.by === by ? 'sorted' : ''} ${className}`} onClick={() => sortBy(by)}>
+      {label}
+      {sort.by === by ? (sort.descending ? ' ▼' : ' ▲') : ''}
+    </th>
+  );
 
   const changeCategory = async (r: TxnRow, id: number | null) => {
     await fx.setCategory(r.transaction_id, id);
@@ -308,14 +339,32 @@ function Transactions({ categories, version, uncategorizedOnly, setUncategorized
     setRows((rs) => rs.map((x) => (x.transaction_id === r.transaction_id ? { ...x, is_business: next ? 1 : 0 } : x)));
   };
 
+  const notDuplicate = async (r: TxnRow) => {
+    await fx.setNotDuplicate(r.transaction_id, true);
+    await reload();
+  };
+
   return (
     <>
       <div className="toolbar">
         <input className="search" placeholder="Search transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <label className="check">
-          <input type="checkbox" checked={uncategorizedOnly} onChange={(e) => setUncategorizedOnly(e.target.checked)} />
-          Uncategorized only
-        </label>
+        <select
+          value={String(categoryFilter)}
+          onChange={(e) => {
+            const v = e.target.value;
+            setCategoryFilter(v === 'all' || v === 'none' ? v : Number(v));
+          }}
+        >
+          <option value="all">All categories</option>
+          <option value="none">Uncategorized</option>
+          {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        {duplicates > 0 && (
+          <label className="check">
+            <input type="checkbox" checked={showDuplicates} onChange={(e) => setShowDuplicates(e.target.checked)} />
+            Show duplicates ({duplicates})
+          </label>
+        )}
         <span className="muted">{rows.length} shown</span>
       </div>
       {suggestion && (
@@ -328,26 +377,30 @@ function Transactions({ categories, version, uncategorizedOnly, setUncategorized
       {note && <div className="banner">{note}</div>}
       {rows.length === 0 ? (
         <p className="muted empty">
-          {uncategorizedOnly ? 'Everything is categorized.' : 'No transactions yet. Link a bank to start.'}
+          {categoryFilter === 'none' ? 'Everything is categorized.' : categoryFilter === 'all' ? 'No transactions yet. Link a bank to start.' : 'None.'}
         </p>
       ) : (
         <table>
           <thead>
             <tr>
-              <th>Date</th>
-              <th>Description</th>
-              <th>Category</th>
-              <th title="Business transactions count in the profit & loss report">Business</th>
-              <th className="num">Amount</th>
+              {SORTS.map((h) => <Fragment key={h.id}>{header(h.id, h.label)}</Fragment>)}
+              <th>Business</th>
+              {header('amount', 'Amount', 'num')}
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.transaction_id} className={r.is_business ? '' : 'personal'}>
+              <tr key={r.transaction_id} className={r.duplicate_of ? 'duplicate' : r.is_business ? '' : 'personal'}>
                 <td className="nowrap">{r.date}</td>
                 <td>
                   {r.merchant ?? r.description}
                   {r.pending ? <span className="muted"> (pending)</span> : null}
+                  {r.duplicate_of ? (
+                    <>
+                      <span className="tag">Duplicate</span>
+                      <button className="link" onClick={() => notDuplicate(r)}>Not a duplicate</button>
+                    </>
+                  ) : null}
                   <div className="sub">{r.account_name}</div>
                 </td>
                 <td>
