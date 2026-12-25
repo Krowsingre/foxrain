@@ -9,11 +9,15 @@ asarUnpack:
   - "**/*.node"
 win:
   target: nsis
+  icon: build/icon.ico
   artifactName: Foxrain-Setup-${version}.exe
 nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
 # In-app updates: the app reads latest.yml from this repo's GitHub Releases.
 publish:
   provider: github

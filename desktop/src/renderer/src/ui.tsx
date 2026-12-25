@@ -2,7 +2,8 @@
 // colors, charts and the dialog wrapper. Matches design/approved (Krowsingre Publishing).
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { DayTotals } from '../../../../shared/ledger';
-import { ICON_PATHS, LOGO_PATHS, sparkPoints, type IconName } from '../../../../shared/format';
+import { ICON_PATHS, sparkPoints, type IconName } from '../../../../shared/format';
+import markUrl from './assets/foxrain-mark.png';
 export * from '../../../../shared/format';
 
 
@@ -16,11 +17,7 @@ export function Icon({ name }: { name: IconName }) {
 
 /** The Foxrain mark and name. With onToggle, the fox folds the menu away and back (Ctrl+\\). */
 export function Logo({ collapsed, onToggle }: { collapsed?: boolean; onToggle?: () => void } = {}) {
-  const mark = (
-    <svg viewBox="0 0 40 40" role="img" aria-label={onToggle ? undefined : 'Foxrain logo'} aria-hidden={onToggle ? true : undefined}>
-      {LOGO_PATHS.map((p) => <path key={p.d} fill={p.fill} d={p.d} />)}
-    </svg>
-  );
+  const mark = <img className="mark" src={markUrl} alt={onToggle ? '' : 'Foxrain logo'} draggable={false} />;
   return (
     <div className="brand">
       {onToggle ? (

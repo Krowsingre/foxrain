@@ -30,7 +30,16 @@
           "faceIDPermission": "Foxrain uses Face ID to keep your financial records private."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 160,
+          "resizeMode": "contain",
+          "backgroundColor": "#fffefa"
+        }
+      ]
     ]
   }
 }
