@@ -32,7 +32,7 @@ These apply to every release.
 | --- | --- |
 | Phase 0 | Revised here. Not built. |
 | 1A, 1B | Revised here. Not built. |
-| Duplicate reporting policy | **Needs your explicit approval** (see 1A.2). |
+| Duplicate reporting policy | **Approved 25 December 2026: option A** (see 1A.2). |
 | 2B, 2A | Revised here. Not built. |
 | 2C | Design document only. |
 | 3.1 to 3.5 | Direction only. Each needs its own specification before work starts. |
@@ -106,17 +106,17 @@ Every later release that changes stored data bumps `LEDGER_VERSION` and passes t
 - **Tests:** two institutions, same name and mask: separate. Same institution, same name and mask: suggestion only, no rows flagged until you choose Same account. Same `persistent_account_id`: same account. "Different accounts" is remembered through later syncs. Two accounts on one link with the same mask: never merged.
 - **Done when:** the assessment's two-institution $5 + $5 fixture reports $10 gross expenses, and no account is merged without `account_id`, `persistent_account_id` or your decision.
 
-### 1A.2 · Duplicate reporting policy (needs your approval)
+### 1A.2 · Duplicate reporting policy (approved: option A)
 
-The audit showed that counting suspected duplicates in P&L while the list filter still hid them would make P&L say $10 and the CSV $5. Rule 1 prevents that class of bug. The policy itself is your decision. Options:
+The audit showed that counting suspected duplicates in P&L while the list filter still hid them would make P&L say $10 and the CSV $5. Rule 1 prevents that class of bug. You approved option A on 25 December 2026. Options considered:
 
 | Option | Headline totals | Also shown |
 | --- | --- | --- |
-| **A. Exclude possible duplicates (recommended)** | Income and expenses without possible duplicates | Separately for income and expenses: possible duplicate amount, and the total including them. Report marked Provisional. |
+| **A. Exclude possible duplicates (approved)** | Income and expenses without possible duplicates | Separately for income and expenses: possible duplicate amount, and the total including them. Report marked Provisional. |
 | B. Include possible duplicates | Income and expenses including possible duplicates | The same two extra lines, and Provisional. |
 | C. Today's behavior | Excludes them | Only a count. |
 
-**Recommendation: A.** With 1A.1 in place, a row is only a possible duplicate if it repeats another row on the same account (or on an account you said is the same), with the same date, amount, merchant, description and pending state. That is much more likely a copy than a second real purchase. A keeps the headline closest to the truth in the common case, and the three lines the audit asked for make the uncertainty visible either way. The report CSV contains every row, with a Status column, so either total can be rebuilt from it.
+**Why A.** With 1A.1 in place, a row is only a possible duplicate if it repeats another row on the same account (or on an account you said is the same), with the same date, amount, merchant, description and pending state. That is much more likely a copy than a second real purchase. A keeps the headline closest to the truth in the common case, and the three lines the audit asked for make the uncertainty visible either way. The report CSV contains every row, with a Status column, so either total can be rebuilt from it.
 
 Whichever option you choose:
 
@@ -288,7 +288,7 @@ The 03E logo is in the Windows app and taskbar icon, installer, menu (open and f
 | --- | --- | --- | --- |
 | 1 | File-copy snapshot misses WAL; schema runs before `prepareLedger` | **Agree.** Snapshot moved before any schema write, uses `VACUUM INTO` (tested on Windows; the backup API fails with this driver), verified, restored on failure. Acceptance is logical content and integrity. iPhone blocked until its driver is verified. | Phase 0 |
 | 2 | Changing `ELIGIBLE` alone makes P&L and CSV disagree | **Agree.** The paused draft also changed the list filter, and its test showed matching totals, but the finding is right that this has to be one policy, not two edits. | Rule 1, 1A.2 |
-| 3 | Show totals with and without possible duplicates; separate income and expense uncertainty; Provisional | **Agree with the display.** Recommend the headline excludes possible duplicates (option A). Needs your approval. | 1A.2 |
+| 3 | Show totals with and without possible duplicates; separate income and expense uncertainty; Provisional | **Agree with the display.** You approved option A: the headline excludes possible duplicates. | 1A.2 |
 | 4 | Institution + name + mask is not proof of the same account | **Agree.** Now a suggestion that needs your confirmation; permanent account identity added. | 1A.1, 2A |
 | 5 | Confirmed decisions disappear when a row changes | **Agree, confirmed in code** (`markDuplicates` clears `duplicate_confirmed`). Decisions moved to their own table. | 1A.3 |
 | 6 | Manual blank lost when a pending row posts | **Agree, confirmed in code.** `carryOver` named as code to change, with the audit's test. | 1A.4 |
