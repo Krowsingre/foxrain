@@ -175,13 +175,13 @@ function UpdateControl() {
       body = <span className="muted">Checking for updates…</span>;
       break;
     case 'available':
-      body = <button onClick={() => fx.downloadUpdate()}>Update to {u.version}</button>;
+      body = <button onClick={() => fx.installUpdate()}>Update to {u.version}</button>;
       break;
-    case 'downloading':
-      body = <span className="muted">Downloading {u.version}… {u.percent}%</span>;
+    case 'updating':
+      body = null;
       break;
-    case 'downloaded':
-      body = <button onClick={() => fx.installUpdate()}>Restart to finish updating</button>;
+    case 'updated':
+      body = <button className="link" onClick={() => fx.checkForUpdate()}>Updated to {u.version}</button>;
       break;
     case 'none':
       body = <button className="link" onClick={() => fx.checkForUpdate()}>Up to date · check again</button>;
@@ -202,6 +202,12 @@ function UpdateControl() {
 
   return (
     <div className="update">
+      {u.state === 'updating' && (
+        <div className="updating">
+          <div>Updating to {u.version}… {u.percent}%</div>
+          <div className="bar"><div style={{ width: `${u.percent}%` }} /></div>
+        </div>
+      )}
       {body}
       <span className="muted small">v{version}</span>
     </div>
