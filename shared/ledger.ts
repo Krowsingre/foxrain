@@ -214,8 +214,9 @@ export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]>
   );
 }
 
+/** iPhone list. Shows duplicates until the iPhone app has a "Not a duplicate" control. */
 export function recentTransactions(db: LedgerDb, limit = 100): Promise<TxnRow[]> {
-  return transactions(db, { limit });
+  return transactions(db, { limit, showDuplicates: true });
 }
 
 /** Plaid amounts are positive for money out; show money in as positive. */
@@ -360,8 +361,8 @@ export async function prepareLedger(db: LedgerDb) {
   if (!have.has('duplicate_of')) {
     await db.exec('ALTER TABLE transactions ADD COLUMN duplicate_of TEXT');
     await db.exec('ALTER TABLE transactions ADD COLUMN not_duplicate INTEGER NOT NULL DEFAULT 0');
-    await markDuplicates(db);
   }
+  await markDuplicates(db);
   await seedCategories(db);
 }
 
@@ -441,12 +442,13 @@ export async function applyRules(db: LedgerDb): Promise<number> {
 /**
  * Marks rows that repeat another row: same bank, same account (by name and last 4
  * digits, so linking a bank twice is caught too), same date, amount, merchant,
- * description and pending state. The first copy is kept (one with a category
- * wins); the others point at it. Rows you marked "Not a duplicate" are left alone.
+ * description and pending state. One copy is kept (the one already kept, else
+ * one with a category); the others point at it. Rows you marked "Not a duplicate" are left alone.
  * Duplicates are hidden from the list and left out of reports and CSV.
  */
 export async function markDuplicates(db: LedgerDb): Promise<number> {
-  await db.run('UPDATE transactions SET duplicate_of = NULL WHERE not_duplicate = 0');
+  // Rows already kept stay kept, so a category or business/personal choice made
+  // on them is never handed to another copy.
   await db.run(
     `WITH ranked AS (
        SELECT t.transaction_id,
@@ -459,10 +461,11 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
        WINDOW w AS (
          PARTITION BY COALESCE(b.institution_name, b.item_id), a.name, COALESCE(a.mask, ''), t.date, t.amount_cents,
                       COALESCE(t.merchant, ''), COALESCE(t.description, ''), t.pending
-         ORDER BY t.category_id IS NULL, t.transaction_id)
+         ORDER BY t.duplicate_of IS NOT NULL, t.category_id IS NULL, t.transaction_id)
      )
-     UPDATE transactions SET duplicate_of = (SELECT keep FROM ranked WHERE ranked.transaction_id = transactions.transaction_id)
-      WHERE transaction_id IN (SELECT transaction_id FROM ranked WHERE n > 1)`,
+     UPDATE transactions
+        SET duplicate_of = (SELECT CASE WHEN n > 1 THEN keep END FROM ranked WHERE ranked.transaction_id = transactions.transaction_id)
+      WHERE not_duplicate = 0`,
   );
   const r = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE duplicate_of IS NOT NULL');
   return r?.n ?? 0;
@@ -671,6 +674,7 @@ export function removeBank(db: LedgerDb, api: Api, item_id: string): Promise<voi
       await db.run('DELETE FROM transactions WHERE account_id IN (SELECT account_id FROM accounts WHERE item_id = ?)', item_id);
       await db.run('DELETE FROM accounts WHERE item_id = ?', item_id);
       await db.run('DELETE FROM bank_items WHERE item_id = ?', item_id);
+      await markDuplicates(db); // a copy kept by the removed bank hands over to the survivor
     });
   });
 }
