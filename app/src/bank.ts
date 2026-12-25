@@ -23,7 +23,7 @@ export async function linkBank(): Promise<boolean> {
   const institution = success.metadata.institution?.name ?? null;
   const { item_id } = await api.exchange(success.publicToken, institution);
   const db = await getDb();
-  await ledger.saveLinkedItem(db, item_id, institution);
+  await ledger.saveLinkedItem(db, item_id, institution, success.metadata.institution?.id ?? null);
   await ledger.syncBank(db, api, item_id);
   return true;
 }
@@ -34,6 +34,7 @@ export const books = {
   lastSynced: async () => ledger.lastSynced(await getDb()),
   autoSort: async () => ledger.autoSort(await getDb(), api),
   banks: async () => ledger.banks(await getDb()),
+  linkedTwice: async () => ledger.linkedTwice(await getDb()),
   removeBank: async (item_id: string) => ledger.removeBank(await getDb(), api, item_id),
   transactions: async (f: TxnFilter) => ledger.transactions(await getDb(), f),
   count: async (f: TxnFilter) => ledger.transactionCount(await getDb(), f),

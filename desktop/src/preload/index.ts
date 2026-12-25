@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { UpdateState } from '../main';
 import type {
-  BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, SyncSummary, TxnFilter, TxnRow,
+  BankRow, LinkedTwice, Category, CategoryKind, DayTotals, Pnl, Rule, SyncSummary, TxnFilter, TxnRow,
 } from '../../../shared/ledger';
 
 const call = <T,>(channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args) as Promise<T>;
@@ -13,12 +13,14 @@ const foxrain = {
   saveSetup: (serverUrl: string, token: string) => call<void>('setup:save', serverUrl, token),
 
   linkToken: () => call<string>('bank:linkToken'),
-  bankLinked: (publicToken: string, institution: string | null) => call<number>('bank:linked', publicToken, institution),
+  bankLinked: (publicToken: string, institution: string | null, institutionId: string | null) =>
+    call<number>('bank:linked', publicToken, institution, institutionId),
   syncAll: () => call<SyncSummary>('bank:syncAll'),
   syncBank: (itemId: string) => call<number>('bank:sync', itemId),
   lastSynced: () => call<string | null>('bank:lastSynced'),
   autoSort: () => call<number>('ledger:autoSort'),
   banks: () => call<BankRow[]>('bank:list'),
+  linkedTwice: () => call<LinkedTwice[]>('bank:linkedTwice'),
   removeBank: (itemId: string) => call<void>('bank:remove', itemId),
 
   transactions: (filter: TxnFilter) => call<TxnRow[]>('ledger:transactions', filter),

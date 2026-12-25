@@ -210,3 +210,6 @@ dialog .flex { margin: 10px 0 6px; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+.warn-line { color: var(--warnText, #a14d17); background: #fcf0de; border-radius: 10px; padding: 10px 14px; font-size: 13px; line-height: 1.5; margin: 12px 0; }
+.warn-line .link { color: inherit; }

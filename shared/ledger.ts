@@ -11,6 +11,8 @@ export type PlaidAccount = {
   type: string;
   subtype: string | null;
   balances: { current: number | null };
+  /** Same value across relinks of one account, for banks that send it. */
+  persistent_account_id?: string | null;
 };
 
 export type PlaidTransaction = {
@@ -82,6 +84,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS bank_items (
   item_id          TEXT PRIMARY KEY,
   institution_name TEXT,
+  institution_id   TEXT,
   sync_cursor      TEXT,
   linked_at        TEXT NOT NULL DEFAULT (datetime('now')),
   last_sync_at     TEXT,
@@ -95,6 +98,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   type                   TEXT,
   subtype                TEXT,
   mask                   TEXT,
+  persistent_account_id  TEXT,
   current_balance_cents  INTEGER
 );
 
@@ -173,8 +177,10 @@ export type TxnRow = {
 
 export type TxnSort = 'date' | 'description' | 'category' | 'account' | 'amount';
 
-/** Counted in profit and loss: posted, business, not a duplicate, in an income or expense category. */
-const ELIGIBLE = "t.is_business = 1 AND t.pending = 0 AND t.duplicate_of IS NULL AND c.kind IN ('income', 'expense')";
+/** Not a copy you confirmed. Possible duplicates still count until you decide, flagged. */
+const COUNTED = '(t.duplicate_of IS NULL OR t.duplicate_confirmed = 0)';
+/** Counted in profit and loss: posted, business, not a confirmed copy, in an income or expense category. */
+const ELIGIBLE = `t.is_business = 1 AND t.pending = 0 AND ${COUNTED} AND c.kind IN ('income', 'expense')`;
 /** Waiting for you in Review. */
 const NEEDS_CATEGORY = 't.is_business = 1 AND t.category_id IS NULL AND t.duplicate_of IS NULL';
 const POSSIBLE_DUPLICATE = 't.duplicate_of IS NOT NULL AND t.duplicate_confirmed = 0';
@@ -191,7 +197,7 @@ export type TxnFilter = {
   reportOnly?: boolean;
   /** Review lists instead of the ledger. */
   review?: 'all' | 'uncategorized' | 'duplicates' | null;
-  /** Ledger only: include rows marked as duplicates. */
+  /** Ledger only: include copies you confirmed (possible duplicates are always shown). */
   showDuplicates?: boolean;
   sort?: TxnSort;
   descending?: boolean;
@@ -226,7 +232,7 @@ function filterSql(f: TxnFilter) {
   if (f.review === 'uncategorized') where.push(NEEDS_CATEGORY);
   else if (f.review === 'duplicates') where.push(POSSIBLE_DUPLICATE);
   else if (f.review === 'all') where.push(`((${NEEDS_CATEGORY}) OR (${POSSIBLE_DUPLICATE}))`);
-  else if (!f.showDuplicates) where.push('t.duplicate_of IS NULL');
+  else if (!f.showDuplicates) where.push(COUNTED);
   if (f.from) {
     where.push('t.date >= ?');
     params.push(f.from);
@@ -318,8 +324,11 @@ export function formatMoney(cents: number): string {
 
 // ---- bank linking and sync -------------------------------------------------
 
-export async function saveLinkedItem(db: LedgerDb, item_id: string, institution: string | null) {
-  await db.run('INSERT OR IGNORE INTO bank_items (item_id, institution_name) VALUES (?, ?)', item_id, institution);
+export async function saveLinkedItem(db: LedgerDb, item_id: string, institution: string | null, institution_id: string | null = null) {
+  await db.run(
+    'INSERT OR IGNORE INTO bank_items (item_id, institution_name, institution_id) VALUES (?, ?, ?)',
+    item_id, institution, institution_id,
+  );
 }
 
 // The app owns the sync cursor. All pages of an update are fetched first and
@@ -371,11 +380,12 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
       for (const r of pages) {
         for (const a of r.accounts) {
           await db.run(
-            `INSERT INTO accounts (account_id, item_id, name, type, subtype, mask, current_balance_cents)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO accounts (account_id, item_id, name, type, subtype, mask, persistent_account_id, current_balance_cents)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(account_id) DO UPDATE SET name = excluded.name,
+               persistent_account_id = COALESCE(excluded.persistent_account_id, accounts.persistent_account_id),
                current_balance_cents = excluded.current_balance_cents`,
-            a.account_id, item_id, a.name, a.type, a.subtype, a.mask,
+            a.account_id, item_id, a.name, a.type, a.subtype, a.mask, a.persistent_account_id ?? null,
             a.balances.current == null ? null : toCents(a.balances.current),
           );
         }
@@ -501,7 +511,22 @@ export const DEFAULT_CATEGORIES: Omit<Category, 'id'>[] = [
 ];
 
 /** Run after SCHEMA on every open: adds columns that older databases lack, then seeds categories. */
+/** Bumped whenever prepareLedger changes stored data. Apps snapshot the file before a bump. */
+export const LEDGER_VERSION = 2;
+
+export async function ledgerVersion(db: LedgerDb): Promise<number> {
+  return (await db.get<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
+}
+
+/**
+ * Brings an older ledger up to date. Runs in one transaction: if any step
+ * fails, nothing is changed and the error is thrown to the app.
+ */
 export async function prepareLedger(db: LedgerDb) {
+  await db.transaction(() => migrate(db));
+}
+
+async function migrate(db: LedgerDb) {
   const add = async (table: string, column: string, type: string) => {
     const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
     if (!cols.some((c) => c.name === column)) await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
@@ -514,8 +539,11 @@ export async function prepareLedger(db: LedgerDb) {
   await add('transactions', 'category_source', 'TEXT');
   await add('bank_items', 'last_sync_at', 'TEXT');
   await add('bank_items', 'last_error', 'TEXT');
+  await add('bank_items', 'institution_id', 'TEXT');
+  await add('accounts', 'persistent_account_id', 'TEXT');
   await markDuplicates(db);
   await seedCategories(db);
+  await db.exec(`PRAGMA user_version = ${LEDGER_VERSION}`);
 }
 
 export async function seedCategories(db: LedgerDb) {
@@ -604,7 +632,7 @@ export async function rulePreview(db: LedgerDb, match_text: string): Promise<num
   if (!text) return 0;
   const r = await db.get<{ n: number }>(
     `SELECT COUNT(*) AS n FROM transactions
-      WHERE category_id IS NULL AND duplicate_of IS NULL
+      WHERE category_id IS NULL
         AND instr(lower(COALESCE(merchant, '') || ' ' || COALESCE(description, '')), lower(?)) > 0`,
     text,
   );
@@ -614,12 +642,26 @@ export async function rulePreview(db: LedgerDb, match_text: string): Promise<num
 // ---- duplicates ----------------------------------------------------------------
 
 /**
- * Marks rows that repeat another row: same account (by name and last 4 digits,
- * whichever bank link it came from, so a bank linked twice is caught), same date,
- * amount, merchant, description and pending state. One copy is kept (the one
- * already kept, else the one imported first); the others point at it and wait
- * in Review. Rows you marked "Keep both" are left alone. Duplicates are hidden
- * from the ledger and left out of reports and CSV.
+ * Which account a row belongs to, for duplicate matching. Two links of one
+ * account match only with evidence they are the same account:
+ *  - the bank's persistent account id, when it sends one;
+ *  - else the same institution (Plaid id), account name and last 4 digits;
+ *  - links saved before Foxrain stored the institution id fall back to name and
+ *    last 4 digits, as before, so they stay flagged rather than silently counted twice.
+ * Accounts at two different institutions never match.
+ */
+const ACCOUNT_IDENTITY = `CASE
+    WHEN a.persistent_account_id IS NOT NULL THEN 'p:' || a.persistent_account_id
+    WHEN b.institution_id IS NOT NULL THEN 'i:' || b.institution_id || '|' || a.name || '|' || COALESCE(a.mask, '')
+    ELSE 'n:' || a.name || '|' || COALESCE(a.mask, '')
+  END`;
+
+/**
+ * Marks rows that repeat another row on the same account (see ACCOUNT_IDENTITY):
+ * same date, amount, merchant, description and pending state. One copy is kept
+ * (the one already kept, else the one imported first); the others point at it
+ * and wait in Review. They still count in totals, flagged, until you confirm
+ * them. Rows you marked "Keep both" are left alone.
  */
 export async function markDuplicates(db: LedgerDb): Promise<number> {
   // Rows already kept stay kept, so a category or business/personal choice made
@@ -631,9 +673,10 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
               ROW_NUMBER() OVER w AS n
          FROM transactions t
          JOIN accounts a ON a.account_id = t.account_id
+         JOIN bank_items b ON b.item_id = a.item_id
         WHERE t.not_duplicate = 0
        WINDOW w AS (
-         PARTITION BY a.name, COALESCE(a.mask, ''), t.date, t.amount_cents,
+         PARTITION BY ${ACCOUNT_IDENTITY}, t.date, t.amount_cents,
                       COALESCE(t.merchant, ''), COALESCE(t.description, ''), t.pending
          ORDER BY t.duplicate_of IS NOT NULL, t.rowid)
      )
@@ -773,8 +816,10 @@ export type Pnl = {
   net_cents: number;
   /** Business transactions not yet categorized (not in the totals above). */
   uncategorized: { count: number; money_in_cents: number; money_out_cents: number };
-  /** Other rows in the period left out of the totals, and why. */
+  /** Other rows in the period left out of the totals, and why. duplicates = copies you confirmed. */
   excluded: { personal: number; pending: number; duplicates: number; transfers: number };
+  /** Counted in the totals above but flagged as possible copies, with their net amount out. */
+  possible_duplicates: { count: number; money_out_cents: number };
 };
 
 /** Profit and loss for business transactions dated from..to (inclusive). Pending ones are left out. */
@@ -795,15 +840,17 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string): Pro
             SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END) AS money_in,
             SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END) AS money_out
        FROM transactions
-      WHERE is_business = 1 AND pending = 0 AND duplicate_of IS NULL AND category_id IS NULL AND date >= ? AND date <= ?`,
+      WHERE is_business = 1 AND pending = 0 AND (duplicate_of IS NULL OR duplicate_confirmed = 0) AND category_id IS NULL AND date >= ? AND date <= ?`,
     from,
     to,
   );
-  const x = await db.get<{ personal: number | null; pending: number | null; duplicates: number | null; transfers: number | null }>(
-    `SELECT SUM(CASE WHEN t.duplicate_of IS NULL AND t.is_business = 0 THEN 1 ELSE 0 END) AS personal,
-            SUM(CASE WHEN t.duplicate_of IS NULL AND t.is_business = 1 AND t.pending = 1 THEN 1 ELSE 0 END) AS pending,
-            SUM(CASE WHEN t.duplicate_of IS NOT NULL THEN 1 ELSE 0 END) AS duplicates,
-            SUM(CASE WHEN t.duplicate_of IS NULL AND t.is_business = 1 AND t.pending = 0 AND c.kind = 'transfer' THEN 1 ELSE 0 END) AS transfers
+  const x = await db.get<{ personal: number | null; pending: number | null; duplicates: number | null; transfers: number | null; possible: number | null; possible_out: number | null }>(
+    `SELECT SUM(CASE WHEN ${COUNTED} AND t.is_business = 0 THEN 1 ELSE 0 END) AS personal,
+            SUM(CASE WHEN ${COUNTED} AND t.is_business = 1 AND t.pending = 1 THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN t.duplicate_of IS NOT NULL AND t.duplicate_confirmed = 1 THEN 1 ELSE 0 END) AS duplicates,
+            SUM(CASE WHEN ${COUNTED} AND t.is_business = 1 AND t.pending = 0 AND c.kind = 'transfer' THEN 1 ELSE 0 END) AS transfers,
+            SUM(CASE WHEN ${POSSIBLE_DUPLICATE} AND t.is_business = 1 AND t.pending = 0 AND (c.kind IS NULL OR c.kind IN ('income', 'expense')) THEN 1 ELSE 0 END) AS possible,
+            SUM(CASE WHEN ${POSSIBLE_DUPLICATE} AND t.is_business = 1 AND t.pending = 0 AND (c.kind IS NULL OR c.kind IN ('income', 'expense')) THEN t.amount_cents ELSE 0 END) AS possible_out
        FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
       WHERE t.date >= ? AND t.date <= ?`,
     from,
@@ -819,6 +866,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string): Pro
     net_cents: income_cents - expense_cents,
     uncategorized: { count: u?.count ?? 0, money_in_cents: u?.money_in ?? 0, money_out_cents: u?.money_out ?? 0 },
     excluded: { personal: x?.personal ?? 0, pending: x?.pending ?? 0, duplicates: x?.duplicates ?? 0, transfers: x?.transfers ?? 0 },
+    possible_duplicates: { count: x?.possible ?? 0, money_out_cents: x?.possible_out ?? 0 },
   };
 }
 
@@ -888,6 +936,35 @@ export type BankRow = {
   transactions: number;
   account_list: BankAccount[];
 };
+
+/**
+ * Accounts that look like one account linked twice: same name and last 4 digits
+ * on two bank links that are the same institution, or where Foxrain doesn't know
+ * the institution. Shown on Banks so you can remove the extra link.
+ */
+export type LinkedTwice = { name: string; mask: string | null; links: { item_id: string; institution_name: string | null }[] };
+
+export async function linkedTwice(db: LedgerDb): Promise<LinkedTwice[]> {
+  const rows = await db.all<{ name: string; mask: string | null; item_id: string; institution_name: string | null; institution_id: string | null }>(
+    `SELECT a.name, a.mask, b.item_id, b.institution_name, b.institution_id
+       FROM accounts a JOIN bank_items b ON b.item_id = a.item_id
+      ORDER BY a.name, a.mask, b.linked_at`,
+  );
+  const groups = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const k = `${r.name}|${r.mask ?? ''}`;
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const out: LinkedTwice[] = [];
+  for (const g of groups.values()) {
+    const items = [...new Map(g.map((r) => [r.item_id, r])).values()];
+    if (items.length < 2) continue;
+    const ids = new Set(items.map((r) => r.institution_id).filter(Boolean));
+    if (ids.size > 1) continue; // two different known institutions: different accounts
+    out.push({ name: g[0].name, mask: g[0].mask, links: items.map((r) => ({ item_id: r.item_id, institution_name: r.institution_name })) });
+  }
+  return out;
+}
 
 export async function banks(db: LedgerDb): Promise<BankRow[]> {
   const rows = await db.all<Omit<BankRow, 'account_list'>>(

@@ -1,7 +1,7 @@
 {
   "name": "foxrain-desktop",
   "productName": "Foxrain",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Foxrain for Windows",
   "author": "Krowsingre",
   "private": true,
@@ -13,7 +13,7 @@
     "postinstall": "electron-builder install-app-deps",
     "dist:win": "electron-vite build && electron-builder --win --publish never",
     "release:win": "electron-vite build && electron-builder --win --publish always",
-    "test": "tsx --test test/ledger.test.ts"
+    "test": "tsx --test test/ledger.test.ts test/snapshot.test.ts"
   },
   "dependencies": {
     "better-sqlite3-multiple-ciphers": "^13.2.0",

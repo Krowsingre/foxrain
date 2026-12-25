@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { autoUpdater } from 'electron-updater';
 import * as ledger from '../../../shared/ledger';
+import { snapshotDatabase } from './snapshot';
 
 const dataDir = () => app.getPath('userData');
 const file = (name: string) => join(dataDir(), name);
@@ -61,8 +62,18 @@ let ready: Promise<ledger.LedgerDb> | null = null;
 /** The ledger, opened and seeded with the starter categories on first use. */
 function getDb(): Promise<ledger.LedgerDb> {
   ready ??= (async () => {
+    const existed = existsSync(file('foxrain.db'));
     const d = openDb();
-    await ledger.prepareLedger(d);
+    const from = await ledger.ledgerVersion(d);
+    let copy: string | null = null;
+    if (existed && from < ledger.LEDGER_VERSION) copy = snapshotDatabase(file('foxrain.db'), file('snapshots'), from);
+    try {
+      await ledger.prepareLedger(d);
+    } catch (e) {
+      ready = null;
+      const why = e instanceof Error ? e.message : String(e);
+      throw new Error(`Foxrain could not upgrade your books. Nothing was changed.${copy ? ` A copy is at ${copy}.` : ''} (${why})`);
+    }
     return d;
   })();
   return ready;
@@ -126,11 +137,11 @@ function handlers() {
 
   ipcMain.handle('bank:linkToken', async () => (await api().createLinkToken()).link_token);
 
-  ipcMain.handle('bank:linked', async (_e, publicToken: string, institution: string | null) => {
+  ipcMain.handle('bank:linked', async (_e, publicToken: string, institution: string | null, institutionId: string | null) => {
     const a = api();
     const d = await getDb();
     const { item_id } = await a.exchange(publicToken, institution);
-    await ledger.saveLinkedItem(d, item_id, institution);
+    await ledger.saveLinkedItem(d, item_id, institution, institutionId);
     return ledger.syncItem(d, a, item_id);
   });
 
@@ -139,6 +150,7 @@ function handlers() {
   ipcMain.handle('bank:lastSynced', async () => ledger.lastSynced(await getDb()));
   ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getDb(), api()));
   ipcMain.handle('bank:list', async () => ledger.banks(await getDb()));
+  ipcMain.handle('bank:linkedTwice', async () => ledger.linkedTwice(await getDb()));
   ipcMain.handle('bank:remove', async (_e, itemId: string) => ledger.removeBank(await getDb(), api(), itemId));
 
   ipcMain.handle('ledger:transactions', async (_e, filter: ledger.TxnFilter) => ledger.transactions(await getDb(), filter));

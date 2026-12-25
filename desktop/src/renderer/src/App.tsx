@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
-  BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, TxnFilter, TxnRow, TxnSort,
+  BankRow, Category, CategoryKind, DayTotals, LinkedTwice, Pnl, Rule, TxnFilter, TxnRow, TxnSort,
 } from '../../../../shared/ledger';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
@@ -212,7 +212,7 @@ function Shell() {
     const result = await openPlaidLink(await fx.linkToken());
     if (!result) return;
     setBusy('Saving transactions…');
-    const n = await fx.bankLinked(result.publicToken, result.institution);
+    const n = await fx.bankLinked(result.publicToken, result.institution, result.institutionId);
     toast(`${result.institution ?? 'Bank'} linked · ${n} transactions`);
   }), [run, toast]);
 
@@ -723,7 +723,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
           <p className="quiet sub">
             {row.duplicate_confirmed
               ? 'You confirmed this is a copy. It stays out of profit and loss.'
-              : 'This looks like a copy of another charge. It stays out of profit and loss until you decide.'}
+              : 'This looks like a copy of another charge. It counts in profit and loss until you confirm it is a copy.'}
           </p>
           {kept && (
             <div className="compare">
@@ -873,7 +873,14 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
             <p className="quiet">
               Excludes personal ({x.personal}), pending ({x.pending}), uncategorized ({pnl.uncategorized.count}
               {pnl.uncategorized.count > 0 && `: ${money(pnl.uncategorized.money_in_cents)} in, ${money(pnl.uncategorized.money_out_cents)} out`}),
-              transfers ({x.transfers}) and duplicates ({x.duplicates}). Select a category to see its transactions.
+              transfers ({x.transfers}) and confirmed duplicates ({x.duplicates}). Select a category to see its transactions.
+            </p>
+          )}
+          {pnl && pnl.possible_duplicates.count > 0 && (
+            <p className="warn-line">
+              Includes {pnl.possible_duplicates.count} possible duplicate{pnl.possible_duplicates.count === 1 ? '' : 's'} (
+              {money(Math.abs(pnl.possible_duplicates.money_out_cents))} {pnl.possible_duplicates.money_out_cents >= 0 ? 'out' : 'in'}).{' '}
+              <button className="link" onClick={() => ctx.go('review')}>Review them</button>
             </p>
           )}
           {exportOpen && (
@@ -1039,8 +1046,10 @@ function CategoryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 function BanksPage({ ctx }: { ctx: Ctx }) {
   const [banks, setBanks] = useState<BankRow[] | null>(null);
   const [removing, setRemoving] = useState<BankRow | null>(null);
+  const [twice, setTwice] = useState<LinkedTwice[]>([]);
   useEffect(() => {
     fx.banks().then(setBanks);
+    fx.linkedTwice().then(setTwice);
   }, [ctx.version]);
   const syncOne = (b: BankRow) => ctx.run('Syncing…', async () => {
     const n = await fx.syncBank(b.item_id);
@@ -1064,6 +1073,12 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
           </button>
         </>,
       )}
+      {twice.map((t) => (
+        <p key={`${t.name}|${t.mask}`} className="warn-line">
+          {t.mask ? `${t.name} · ${t.mask}` : t.name} is on {t.links.length} bank links ({t.links.map((l) => l.institution_name ?? 'Bank').join(', ')}).
+          If it's the same account linked twice, remove the extra link. Its copies are flagged as possible duplicates until then.
+        </p>
+      ))}
       {banks && (
         <div className="box">
           {banks.map((b) => (

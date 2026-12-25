@@ -171,3 +171,106 @@ test('an unfinished custom range is invalid instead of crashing', async () => {
   assert.equal(p.label, 'Custom range');
   assert.ok(p.from > p.to);
 });
+
+// ---- duplicate policy (next-phase plan, Phase 1A item 1) ----
+
+const DEC = ['2026-12-01', '2026-12-31'] as const;
+const twoLinks = async (db: L.LedgerDb, inst1: string | null, inst2: string | null, extra: Partial<ReturnType<typeof acct>> = {}) => {
+  await L.prepareLedger(db);
+  await L.saveLinkedItem(db, 'i1', 'Blue', inst1);
+  await L.saveLinkedItem(db, 'i2', 'Green', inst2);
+  const api = fakeApi({
+    i1: { accounts: [{ ...acct('a1'), ...extra }], added: [tx('t1')] },
+    i2: { accounts: [{ ...acct('a2'), ...extra }], added: [tx('t2', { account_id: 'a2' })] },
+  });
+  await L.syncAll(db, api);
+  const supplies = await catId(db, 'Supplies');
+  await L.setCategory(db, 't1', supplies);
+  await L.setCategory(db, 't2', supplies);
+  return api;
+};
+
+test('assessment fixture: the same purchase at two different institutions counts twice', async () => {
+  const { db, close } = openLedger();
+  await twoLinks(db, 'ins_blue', 'ins_green');
+  const p = await L.profitAndLoss(db, ...DEC);
+  assert.equal(p.expense_cents, 1000, 'hand-computed: $5 + $5');
+  assert.equal(p.possible_duplicates.count, 0);
+  assert.equal((await L.reviewCounts(db, ...DEC)).duplicates, 0);
+  assert.deepEqual(await L.linkedTwice(db), [], 'two known different institutions are different accounts');
+  close();
+});
+
+test('one account linked twice at the same institution: flagged, counted until confirmed', async () => {
+  const { db, close } = openLedger();
+  await twoLinks(db, 'ins_blue', 'ins_blue');
+  let p = await L.profitAndLoss(db, ...DEC);
+  assert.equal(p.expense_cents, 1000, 'possible duplicate still counts');
+  assert.deepEqual(p.possible_duplicates, { count: 1, money_out_cents: 500 });
+  assert.equal((await L.reportCsv(db, ...DEC)).count, 2, 'CSV has the same rows as the report');
+  assert.equal((await L.linkedTwice(db)).length, 1);
+  await L.decideDuplicate(db, 't2', 'confirm');
+  p = await L.profitAndLoss(db, ...DEC);
+  assert.equal(p.expense_cents, 500, 'a confirmed copy is excluded once');
+  assert.equal(p.excluded.duplicates, 1);
+  assert.equal(p.possible_duplicates.count, 0);
+  assert.equal((await L.reportCsv(db, ...DEC)).count, 1);
+  await L.decideDuplicate(db, 't2', 'reopen');
+  p = await L.profitAndLoss(db, ...DEC);
+  assert.equal(p.expense_cents, 1000, 'reopening counts it again');
+  assert.equal((await L.reportCsv(db, ...DEC)).count, 2);
+  close();
+});
+
+test('links saved before institution ids were stored stay flagged, not silently merged or dropped', async () => {
+  const { db, close } = openLedger();
+  await twoLinks(db, null, null);
+  const p = await L.profitAndLoss(db, ...DEC);
+  assert.equal(p.expense_cents, 1000);
+  assert.equal(p.possible_duplicates.count, 1);
+  assert.equal((await L.linkedTwice(db)).length, 1);
+  close();
+});
+
+test('the bank\'s persistent account id matches relinks even without an institution id', async () => {
+  const { db, close } = openLedger();
+  await twoLinks(db, 'ins_blue', 'ins_other', { persistent_account_id: 'pers-1' } as never);
+  assert.equal((await L.reviewCounts(db, ...DEC)).duplicates, 1);
+  close();
+});
+
+test('two identical purchases on one account can both be kept', async () => {
+  const { db, close } = openLedger();
+  await L.prepareLedger(db);
+  await L.saveLinkedItem(db, 'i1', 'Blue', 'ins_blue');
+  await L.syncAll(db, fakeApi({ i1: { added: [tx('t1'), tx('t2')] } }));
+  const supplies = await catId(db, 'Supplies');
+  await L.setCategory(db, 't1', supplies);
+  await L.setCategory(db, 't2', supplies);
+  await L.decideDuplicate(db, 't2', 'keep');
+  await L.syncAll(db, fakeApi({ i1: { added: [] } }));
+  const p = await L.profitAndLoss(db, ...DEC);
+  assert.equal(p.expense_cents, 1000);
+  assert.equal(p.possible_duplicates.count, 0);
+  close();
+});
+
+test('rule preview counts the same rows a rule then fills, possible duplicates included', async () => {
+  const { db, close } = openLedger();
+  await L.prepareLedger(db);
+  await L.saveLinkedItem(db, 'i1', 'Blue');
+  await L.syncAll(db, fakeApi({ i1: { added: [tx('t1'), tx('t2')] } }));
+  const preview = await L.rulePreview(db, 'cafe');
+  const filled = await L.addRule(db, 'cafe', await catId(db, 'Supplies'));
+  assert.equal(preview, 2);
+  assert.equal(filled, preview);
+  close();
+});
+
+test('the ledger records its version, and an old ledger is upgraded in one step', async () => {
+  const { db, close } = openLedger();
+  assert.equal(await L.ledgerVersion(db), 0);
+  await L.prepareLedger(db);
+  assert.equal(await L.ledgerVersion(db), L.LEDGER_VERSION);
+  close();
+});

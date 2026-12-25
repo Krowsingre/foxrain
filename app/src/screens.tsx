@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import {
   ActivityIndicator, Alert, FlatList, Pressable, ScrollView, Share, Switch, Text, TextInput, View,
 } from 'react-native';
-import type { BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, TxnFilter, TxnRow } from '../../shared/ledger';
+import type { BankRow, Category, CategoryKind, DayTotals, LinkedTwice, Pnl, Rule, TxnFilter, TxnRow } from '../../shared/ledger';
 import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, errorText, longDate, merchantName, money, monthLabel,
   shortDate, signed, syncedAt, type Period,
@@ -281,8 +281,8 @@ function FiltersSheet({ ctx, open, onClose, showDuplicates, setShowDuplicates }:
       <Choice label="Account" value={ctx.scope.accountId ?? ''} options={accountOptions}
         onChange={(v) => ctx.setScope({ ...ctx.scope, search, accountId: v || null, itemId: null })} />
       <View style={[s.line, { marginTop: 10 }]}>
-        <P>Show duplicates</P>
-        <Switch value={showDuplicates} onValueChange={setShowDuplicates} accessibilityLabel="Show duplicates" />
+        <P>Show confirmed duplicates</P>
+        <Switch value={showDuplicates} onValueChange={setShowDuplicates} accessibilityLabel="Show confirmed duplicates" />
       </View>
       <Btn kind="primary" label="Done" style={{ marginTop: 18 }} onPress={() => { ctx.setScope({ ...ctx.scope, search }); onClose(); }} />
       <Btn label="Clear filters" style={{ marginTop: 10 }} onPress={() => { ctx.setScope({}); setShowDuplicates(false); onClose(); }} />
@@ -338,7 +338,7 @@ export function ReportsPage({ ctx }: { ctx: Ctx }) {
     ex.pending && `pending (${ex.pending})`,
     pnl.uncategorized.count && `uncategorized (${pnl.uncategorized.count})`,
     ex.transfers && `transfers (${ex.transfers})`,
-    ex.duplicates && `duplicates (${ex.duplicates})`,
+    ex.duplicates && `confirmed duplicates (${ex.duplicates})`,
   ].filter(Boolean) : [];
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
@@ -365,6 +365,13 @@ export function ReportsPage({ ctx }: { ctx: Ctx }) {
         </View>
       ))}
       {parts.length > 0 && <P quiet style={{ marginTop: 18 }}>Excludes {parts.join(', ')}. Tap a category to see its transactions.</P>}
+      {pnl && pnl.possible_duplicates.count > 0 && (
+        <Pressable accessibilityRole="button" onPress={() => ctx.go('review')} style={{ marginTop: 12, backgroundColor: C.warnBg, borderRadius: 10, padding: 12 }}>
+          <Text style={{ color: C.warnText, fontSize: 13, lineHeight: 19 }}>
+            Includes {pnl.possible_duplicates.count} possible duplicate{pnl.possible_duplicates.count === 1 ? '' : 's'} ({money(Math.abs(pnl.possible_duplicates.money_out_cents))} {pnl.possible_duplicates.money_out_cents >= 0 ? 'out' : 'in'}). Tap to review them.
+          </Text>
+        </Pressable>
+      )}
       <P small style={{ marginTop: 14 }}>Books saved on this device</P>
     </ScrollView>
   );
@@ -482,7 +489,11 @@ function NewCategorySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onC
 
 export function BanksPage({ ctx }: { ctx: Ctx }) {
   const [banks, setBanks] = useState<BankRow[] | null>(null);
-  useEffect(() => { books.banks().then(setBanks).catch(() => setBanks([])); }, [ctx.version]);
+  const [twice, setTwice] = useState<LinkedTwice[]>([]);
+  useEffect(() => {
+    books.banks().then(setBanks).catch(() => setBanks([]));
+    books.linkedTwice().then(setTwice).catch(() => setTwice([]));
+  }, [ctx.version]);
   const remove = (b: BankRow) => {
     const name = b.institution_name ?? 'this bank';
     Alert.alert(`Remove ${name}?`, `This disconnects the bank and deletes its ${b.transactions.toLocaleString()} transactions from this iPhone. Your bank account is not affected.`, [
@@ -497,6 +508,13 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
         <Btn kind="primary" icon="add" label="Link bank" onPress={ctx.linkBank} style={{ flex: 1 }} />
         <Btn icon="sync" label="Sync all" onPress={ctx.sync} disabled={!banks?.length} style={{ flex: 1 }} />
       </View>
+      {twice.map((t) => (
+        <View key={`${t.name}|${t.mask}`} style={{ marginTop: 14, backgroundColor: C.warnBg, borderRadius: 10, padding: 12 }}>
+          <Text style={{ color: C.warnText, fontSize: 13, lineHeight: 19 }}>
+            {accountLabel({ account_name: t.name, account_mask: t.mask })} is on {t.links.length} bank links ({t.links.map((l) => l.institution_name ?? 'Bank').join(', ')}). If it's the same account linked twice, remove the extra link. Its copies are flagged as possible duplicates until then.
+          </Text>
+        </View>
+      ))}
       {banks == null ? <ActivityIndicator style={{ marginTop: 30 }} /> : banks.length === 0 ? (
         <P quiet style={{ marginTop: 24 }}>No banks linked yet.</P>
       ) : (
@@ -586,8 +604,8 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
             {row.duplicate_confirmed
               ? 'You confirmed this is a copy. It stays out of profit and loss.'
               : kept
-                ? `Another ${merchantName(kept)} charge for ${money(Math.abs(kept.amount_cents))} on ${accountLabel(kept)} was posted ${shortDate(kept.date)}. This copy is excluded from profit and loss until you decide.`
-                : 'This looks like a copy of another charge. It stays out of profit and loss until you decide.'}
+                ? `Another ${merchantName(kept)} charge for ${money(Math.abs(kept.amount_cents))} on ${accountLabel(kept)} was posted ${shortDate(kept.date)}. This copy counts in profit and loss until you decide.`
+                : 'This looks like a copy of another charge. It counts in profit and loss until you confirm it is a copy.'}
           </P>
           {kept && kept.category_id !== row.category_id && (
             <P small style={{ marginTop: 6 }}>Kept copy: {kept.category_id == null ? 'Uncategorized' : cats.get(kept.category_id)} · {kept.is_business ? 'Business' : 'Personal'}</P>
