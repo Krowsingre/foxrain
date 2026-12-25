@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { UpdateState } from '../main';
 import type {
-  BankRow, Category, CategoryKind, Pnl, Rule, TxnFilter, TxnRow,
+  BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, SyncSummary, TxnFilter, TxnRow,
 } from '../../../shared/ledger';
 
 const call = <T,>(channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args) as Promise<T>;
@@ -14,12 +14,21 @@ const foxrain = {
 
   linkToken: () => call<string>('bank:linkToken'),
   bankLinked: (publicToken: string, institution: string | null) => call<number>('bank:linked', publicToken, institution),
-  syncAll: () => call<number>('bank:syncAll'),
+  syncAll: () => call<SyncSummary>('bank:syncAll'),
+  syncBank: (itemId: string) => call<number>('bank:sync', itemId),
+  lastSynced: () => call<string | null>('bank:lastSynced'),
   autoSort: () => call<number>('ledger:autoSort'),
   banks: () => call<BankRow[]>('bank:list'),
   removeBank: (itemId: string) => call<void>('bank:remove', itemId),
 
   transactions: (filter: TxnFilter) => call<TxnRow[]>('ledger:transactions', filter),
+  count: (filter: TxnFilter) => call<number>('ledger:count', filter),
+  transaction: (id: string) => call<TxnRow | null>('ledger:transaction', id),
+  months: () => call<string[]>('ledger:months'),
+  reviewCounts: (from: string, to: string) => call<{ uncategorized: number; duplicates: number; total: number }>('ledger:reviewCounts', from, to),
+  decideDuplicate: (id: string, d: 'keep' | 'confirm' | 'reopen') => call<void>('ledger:decideDuplicate', id, d),
+  confirmedDuplicates: () => call<TxnRow[]>('ledger:confirmedDuplicates'),
+  setNote: (id: string, note: string) => call<void>('ledger:setNote', id, note),
   categories: () => call<Category[]>('ledger:categories'),
   addCategory: (name: string, kind: CategoryKind) => call<void>('ledger:addCategory', name, kind),
   setCategory: (txnId: string, categoryId: number | null) => call<void>('ledger:setCategory', txnId, categoryId),
@@ -30,9 +39,12 @@ const foxrain = {
   rules: () => call<Rule[]>('rules:list'),
   addRule: (text: string, categoryId: number) => call<number>('rules:add', text, categoryId),
   deleteRule: (id: number) => call<void>('rules:delete', id),
+  rulePreview: (text: string) => call<number>('rules:preview', text),
 
   pnl: (from: string, to: string) => call<Pnl>('report:pnl', from, to),
-  exportCsv: (from: string, to: string) => call<string | null>('export:csv', from, to),
+  daily: (from: string, to: string) => call<DayTotals[]>('report:daily', from, to),
+  exportCsv: (kind: 'report' | 'list', filter: TxnFilter, label: string) =>
+    call<{ path: string; count: number } | null>('export:csv', kind, filter, label),
 
   appVersion: () => call<string>('app:version'),
   prefs: () => call<{ checkUpdatesOnLaunch: boolean }>('prefs:get'),

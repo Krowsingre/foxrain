@@ -1,0 +1,134 @@
+// Formatting, colors, icon paths and chart math shared by the Windows and iPhone
+// apps. Matches design/approved (Krowsingre Publishing). No UI framework code here.
+import type { Category, CategoryKind, DayTotals, TxnRow } from './ledger';
+
+export const ICON_PATHS = {
+  ledger: 'M4 4h16v16H4zM4 9h16M9 9v11M12 13h5m-5 3h5',
+  review: 'M9 12l2 2 4-5 M20 12a8 8 0 1 1-8-8h5l3 3z',
+  reports: 'M4 19V9m7 10V4m7 15v-6',
+  rules: 'M4 6h4m4 0h8M4 18h9m4 0h3M8 4h4v4H8zM13 16h4v4h-4z',
+  banks: 'M3 9l9-6 9 6H3zm2 3v6m7-6v6m7-6v6M3 21h18',
+  settings: 'M5 5a10 10 0 1 0 14 0A10 10 0 0 0 5 5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
+  sync: 'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5M4 14a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
+  search: 'M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0m-2 5 6 6',
+  filter: 'M3 7h6m4 0h8M3 17h11m4 0h3M9 5h4v4H9zM14 15h4v4h-4z',
+  export: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+  close: 'M6 6l12 12M18 6 6 18',
+  add: 'M5 12h14M12 5v14',
+} as const;
+export type IconName = keyof typeof ICON_PATHS;
+
+/** The Foxrain fox, 40x40 viewBox. */
+export const LOGO_PATHS = [
+  { fill: '#d35d2c', d: 'M1 3 17 12H23L39 3 35 24 20 38 5 24Z' },
+  { fill: '#f09b59', d: 'M1 3 20 19 39 3 23 12H17Z' },
+  { fill: '#fff9ea', d: 'M4 18 15 24 20 35 25 24 36 18 35 26 20 38 5 26Z' },
+  { fill: '#292b27', d: 'M16 33h8l-4 5ZM8 19l7 2-1 3ZM32 19l-7 2 1 3Z' },
+] as const;
+
+export const COLORS = {
+  canvas: '#fffefa', rail: '#f6f5ef', ink: '#242824', muted: '#696c65', line: '#e8e7e0',
+  rust: '#ae471f', green: '#167056', warnText: '#a14d17', warnBg: '#fcf0de', hot: '#f9e6d9', hotText: '#9f3d19',
+} as const;
+
+/** Cents to "$1,234.56" with a real minus sign for negatives. */
+export const money = (cents: number) =>
+  `${cents < 0 ? '−' : ''}$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** A transaction amount as money in (+) or out (−). Plaid amounts are positive for money out. */
+export const signed = (amount_cents: number) => {
+  const v = -amount_cents;
+  return `${v > 0 ? '+' : ''}${money(v)}`;
+};
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const parse = (iso: string) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return { y, m, d };
+};
+export const shortDate = (iso: string, withYear = false) => {
+  const { y, m, d } = parse(iso);
+  return `${MONTHS[m - 1].slice(0, 3)} ${d}${withYear ? `, ${y}` : ''}`;
+};
+export const longDate = (iso: string) => {
+  const { y, m, d } = parse(iso);
+  return `${MONTHS[m - 1]} ${d}, ${y}`;
+};
+export const monthLabel = (ym: string) => {
+  const [y, m] = ym.split('-').map(Number);
+  return `${MONTHS[m - 1]} ${y}`;
+};
+export const isoDate = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** "10:24 AM" today, otherwise "Dec 24, 10:24 AM". Input is SQLite UTC "YYYY-MM-DD HH:MM:SS". */
+export function syncedAt(sqliteUtc: string | null) {
+  if (!sqliteUtc) return null;
+  const t = new Date(sqliteUtc.replace(' ', 'T') + 'Z');
+  const time = t.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  return t.toDateString() === new Date().toDateString() ? time : `${shortDate(isoDate(t))}, ${time}`;
+}
+
+export const accountLabel = (r: Pick<TxnRow, 'account_name' | 'account_mask'>) =>
+  r.account_mask ? `${r.account_name} · ${r.account_mask}` : r.account_name;
+
+export const merchantName = (r: Pick<TxnRow, 'merchant' | 'description'>) => r.merchant || r.description || 'Unknown';
+
+const hash = (s: string) => [...s].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
+
+const TILE_COLORS = ['#6458d8', '#cd4337', '#a47748', '#a4427c', '#315c54', '#2e3030', '#647e44', '#bf5239', '#53728f', '#595f61', '#30534f', '#4772b4', '#446c8b', '#784583', '#466e48', '#b5754f', '#7c5843'];
+export const tileColor = (name: string) => TILE_COLORS[hash(name.toLowerCase()) % TILE_COLORS.length];
+
+const CATEGORY_COLORS: Record<string, string> = {
+  'Sales / revenue': '#3d8a76',
+  'Other income': '#218577',
+  'Software & subscriptions': '#8881bd',
+  Supplies: '#638ab5',
+  Meals: '#c47d53',
+  Travel: '#9a8241',
+  'Office expense': '#668c99',
+  Advertising: '#ba6983',
+  'Transfer between accounts': '#929594',
+  'Credit card payment': '#929594',
+};
+const OTHER_COLORS = ['#6f8f6a', '#b07a4f', '#5f7fa8', '#9b6b9e', '#a08a3e', '#5d8f8a', '#b0655e'];
+export const categoryColor = (c: Pick<Category, 'name' | 'kind'>) =>
+  CATEGORY_COLORS[c.name] ?? (c.kind === 'transfer' ? '#929594' : OTHER_COLORS[hash(c.name) % OTHER_COLORS.length]);
+
+export const KIND_LABEL: Record<CategoryKind, string> = { income: 'Income', expense: 'Expenses', transfer: 'Not income or expense' };
+
+/** Where a category came from, as shown under the category picker. */
+export const SOURCE_LABEL: Record<string, string> = { you: 'Set by you', rule: 'Set by a rule', plaid: 'Set by auto sort' };
+
+export type Period = { id: string; label: string; from: string; to: string };
+
+/** A period id is a month "YYYY-MM", "this-year", "last-year", "custom" or "all". */
+export function periodFor(id: string, custom: [string, string] = ['', '']): Period {
+  const y = new Date().getFullYear();
+  if (/^\d{4}-\d{2}$/.test(id)) {
+    const [yy, mm] = id.split('-').map(Number);
+    return { id, label: monthLabel(id), from: `${id}-01`, to: isoDate(new Date(yy, mm, 0)) };
+  }
+  if (id === 'this-year') return { id, label: `${y}`, from: `${y}-01-01`, to: `${y}-12-31` };
+  if (id === 'last-year') return { id, label: `${y - 1}`, from: `${y - 1}-01-01`, to: `${y - 1}-12-31` };
+  if (id === 'custom') return { id, label: `${shortDate(custom[0], true)} to ${shortDate(custom[1], true)}`, from: custom[0], to: custom[1] };
+  return { id: 'all', label: 'All time', from: '1900-01-01', to: '2999-12-31' };
+}
+
+/** Running-total polyline points for a 120x44 sparkline, or null when there is too little data. */
+export function sparkPoints(days: DayTotals[], from: string, to: string, pick: (d: DayTotals) => number): string | null {
+  const today = isoDate(new Date());
+  const end = to < today ? to : today;
+  const dates = days.filter((d) => d.date >= from && d.date <= end);
+  if (dates.length < 2) return null;
+  const v = [0];
+  for (const d of dates) v.push(v[v.length - 1] + pick(d));
+  const lo = Math.min(...v);
+  const h = Math.max(...v) - lo || 1;
+  const step = 120 / (v.length - 1);
+  const pts = v.map((x, i) => `${(i * step).toFixed(1)},${(38 - ((x - lo) / h) * 34).toFixed(1)}`).join(' ');
+  return pts;
+}
+
+export const errorText = (e: unknown) =>
+  e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e);

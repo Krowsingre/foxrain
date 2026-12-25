@@ -135,11 +135,22 @@ function handlers() {
   });
 
   ipcMain.handle('bank:syncAll', async () => ledger.syncAll(await getDb(), api()));
+  ipcMain.handle('bank:sync', async (_e, itemId: string) => ledger.syncBank(await getDb(), api(), itemId));
+  ipcMain.handle('bank:lastSynced', async () => ledger.lastSynced(await getDb()));
   ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getDb(), api()));
   ipcMain.handle('bank:list', async () => ledger.banks(await getDb()));
   ipcMain.handle('bank:remove', async (_e, itemId: string) => ledger.removeBank(await getDb(), api(), itemId));
 
   ipcMain.handle('ledger:transactions', async (_e, filter: ledger.TxnFilter) => ledger.transactions(await getDb(), filter));
+  ipcMain.handle('ledger:count', async (_e, filter: ledger.TxnFilter) => ledger.transactionCount(await getDb(), filter));
+  ipcMain.handle('ledger:transaction', async (_e, id: string) => ledger.transactionById(await getDb(), id));
+  ipcMain.handle('ledger:months', async () => ledger.ledgerMonths(await getDb()));
+  ipcMain.handle('ledger:reviewCounts', async (_e, from: string, to: string) => ledger.reviewCounts(await getDb(), from, to));
+  ipcMain.handle('ledger:decideDuplicate', async (_e, id: string, d: 'keep' | 'confirm' | 'reopen') =>
+    ledger.decideDuplicate(await getDb(), id, d));
+  ipcMain.handle('ledger:confirmedDuplicates', async () => ledger.confirmedDuplicates(await getDb()));
+  ipcMain.handle('ledger:setNote', async (_e, id: string, note: string) =>
+    ledger.setNote(await getDb(), id, note));
   ipcMain.handle('ledger:categories', async () => ledger.categories(await getDb()));
   ipcMain.handle('ledger:addCategory', async (_e, name: string, kind: ledger.CategoryKind) =>
     ledger.addCategory(await getDb(), name, kind),
@@ -157,21 +168,29 @@ function handlers() {
   ipcMain.handle('rules:list', async () => ledger.rules(await getDb()));
   ipcMain.handle('rules:add', async (_e, text: string, categoryId: number) => ledger.addRule(await getDb(), text, categoryId));
   ipcMain.handle('rules:delete', async (_e, id: number) => ledger.deleteRule(await getDb(), id));
+  ipcMain.handle('rules:preview', async (_e, text: string) => ledger.rulePreview(await getDb(), text));
 
   ipcMain.handle('report:pnl', async (_e, from: string, to: string) => ledger.profitAndLoss(await getDb(), from, to));
+  ipcMain.handle('report:daily', async (_e, from: string, to: string) => ledger.dailyTotals(await getDb(), from, to));
 
-  ipcMain.handle('export:csv', async (e, from: string, to: string) => {
+  // kind 'report': exactly the profit and loss rows. kind 'list': the rows the current filter shows.
+  ipcMain.handle('export:csv', async (e, kind: 'report' | 'list', filter: ledger.TxnFilter, label: string) => {
+    const d = await getDb();
+    const out = kind === 'report'
+      ? await ledger.reportCsv(d, filter.from ?? '1900-01-01', filter.to ?? '2999-12-31')
+      : await ledger.filteredCsv(d, filter);
     const win = BrowserWindow.fromWebContents(e.sender);
+    const safe = label.replace(/[\\/:*?"<>|]/g, '-');
     const options = {
-      title: 'Export transactions',
-      defaultPath: join(app.getPath('documents'), `Foxrain ${from} to ${to}.csv`),
+      title: 'Export CSV',
+      defaultPath: join(app.getPath('documents'), `Foxrain ${safe}.csv`),
       filters: [{ name: 'CSV (Excel)', extensions: ['csv'] }],
     };
     const r = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
     if (r.canceled || !r.filePath) return null;
     // BOM so Excel reads it as UTF-8
-    writeFileSync(r.filePath, '\ufeff' + (await ledger.transactionsCsv(await getDb(), from, to)), 'utf8');
-    return r.filePath;
+    writeFileSync(r.filePath, '\ufeff' + out.csv, 'utf8');
+    return { path: r.filePath, count: out.count };
   });
 }
 
@@ -284,8 +303,11 @@ function friendlyError(e: unknown): string {
 
 function createWindow() {
   const win = new BrowserWindow({
-    width: 1000,
-    height: 720,
+    width: 1360,
+    height: 900,
+    minWidth: 900,
+    minHeight: 600,
+    backgroundColor: '#fffefa',
     title: 'Foxrain',
     autoHideMenuBar: true,
     webPreferences: {

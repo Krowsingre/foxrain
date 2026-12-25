@@ -75,6 +75,13 @@ production these banks need three extra settings. Sandbox works without them.
 3. In `app/app.json`, replace `YOUR-SUBDOMAIN` in `associatedDomains` with
    your Workers subdomain, then rebuild the app.
 
+## Design
+
+Both apps follow the approved design on the `design/approved-ui` branch
+(`design/approved/`). Shared formatting, colors, icons and the logo are in
+`shared/format.ts`; ledger rules are in `shared/ledger.ts` and covered by
+`npm test` in `desktop/`.
+
 ## Windows app (test this first)
 
 The easiest way to get it: download `Foxrain-Setup-<version>.exe` from the
@@ -133,7 +140,7 @@ Developer account (`npx eas-cli build --platform ios` then
 
 ## Not built yet
 
-- Categories, rules and reports on iPhone (done on Windows; logic is in `shared/ledger.ts`)
+- Syncing books between devices (each device keeps its own)
 - iCloud backup and sync of the ledger
 - Receipt capture
 - Plaid webhooks for push notifications of new transactions

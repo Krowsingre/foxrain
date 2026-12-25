@@ -557,6 +557,10 @@ export async function setBusiness(db: LedgerDb, transaction_id: string, isBusine
 // A rule matches when its text appears (case ignored) in the transaction's
 // merchant or description. match_field is stored for later use; today both
 // fields are always searched. Higher priority wins, then the newest rule.
+export async function setNote(db: LedgerDb, transaction_id: string, note: string) {
+  await db.run('UPDATE transactions SET note = ? WHERE transaction_id = ?', note.trim() || null, transaction_id);
+}
+
 export type Rule = { id: number; match_text: string; category_id: number; category_name: string; priority: number };
 
 export function rules(db: LedgerDb): Promise<Rule[]> {
