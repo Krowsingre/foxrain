@@ -1,10 +1,10 @@
-# Foxrain next-phase plan (revision 2)
+# Foxrain next-phase plan (revision 3)
 
 25 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-Revision 2 answers the [plan audit of 25 December 2026](#audit-response) on top of the [0.7.1 assessment](../audits/2026-12-25-foxrain-assessment.md). **Nothing in Phases 0 to 3 is built or released.** A draft of the duplicate change was started and is paused, unmerged, on `claude/project-thread-ii37ys`. It will be redone against this revision.
+Revision 3 answers the [re-audit of revision 2](#re-audit-response-revision-3) (12 findings, F01 to F12). Revision 2 answered the [first plan audit](#first-audit-response-revision-2) (14 findings), on top of the [0.7.1 assessment](../audits/2026-12-25-foxrain-assessment.md). **Nothing in Phases 0 to 3 is built or released.** A draft of the duplicate change is paused, unmerged, at `114be2f` on `claude/project-thread-ii37ys`. It stays separate and will be redone against this revision; nothing from it is merged until it meets this specification.
 
-The audit accepted the phase order: Phase 0 first, Phase 1 split into 1A and 1B, backup (2B) before disconnect (2A), 2C as design only, and Phase 3 needing its own specifications.
+Both audits accepted the phase order: Phase 0 first, Phase 1 split into 1A and 1B, backup (2B) before disconnect (2A), 2C as design only, and Phase 3 needing its own specifications.
 
 ## Release template
 
@@ -25,6 +25,9 @@ These apply to every release.
 2. **Decisions are records, not side effects.** Anything you decide (category, use, duplicate verdict, transfer pairing, refund link, manual blank) is stored as your decision with its own provenance. Automatic matching can propose and can ask you to reconsider, but never clears a decision.
 3. **Provenance values.** `you`, `rule`, `plaid` (auto sort), `refund` (refund suggestion), `transfer` (pairing suggestion), `account` (account default). A suggestion never pretends to be a rule or a manual choice.
 4. **Nothing destructive before 2A.** Until nondestructive disconnect exists, no new screen offers removal or deletion as a fix.
+5. **No silent inference of past intent.** Where the existing database can't say whether you made a choice, the migrated record is marked `legacy`, kept exactly as it is, and only changes with a preview and your confirmation.
+6. **History never becomes inaccessible.** No migration may make past totals unavailable without a recovery workflow and the last reported values kept as labelled reference figures.
+7. **A clean report must be a correct report.** Any condition that could make a total wrong (possible or orphaned duplicates, unverified currency, undecided use, unpaired possible transfers, stale banks, unfinished upgrades) marks the report Provisional with its amount at risk. This is the highest priority of every phase.
 
 ## Status
 
@@ -32,10 +35,11 @@ These apply to every release.
 | --- | --- |
 | Phase 0 | Revised here. Not built. |
 | 1A, 1B | Revised here. Not built. |
-| Duplicate reporting policy | **Approved 25 December 2026: option A** (see 1A.2). |
-| 2B, 2A | Revised here. Not built. |
-| 2C | Design document only. |
-| 3.1 to 3.5 | Direction only. Each needs its own specification before work starts. |
+| Duplicate reporting policy | **Approved 25 December 2026: option A** (see 1A.2). The re-audit agreed. |
+| 2B | Blocked on a working portable-restore proof (see 2B.0). Not built. |
+| 2A | Revised here. Not built. |
+| 2C | Research only. Needs its own specification and randomized failure tests before approval. |
+| 3.1 to 3.5 | Preliminary. Reassessed after Phase 2; each needs its own specification. |
 | 4 · 03E logo | Released in 0.7.2. Installed app, installer, taskbar and iPhone home screen still to be checked by eye. |
 
 ---
@@ -44,17 +48,45 @@ These apply to every release.
 
 ### Scope
 
-Before an update changes stored data, Foxrain takes a consistent, encrypted copy of the ledger, upgrades in one transaction, checks the result, and puts the copy back if anything fails.
+Before an update changes stored data, Foxrain takes a consistent, encrypted copy of the ledger, upgrades and verifies in one transaction, and restores the copy if anything fails. Nothing else can write to the ledger from the moment the upgrade starts until it has finished or been undone (F01). A crash at any point leaves Foxrain able to tell, on the next launch, whether the upgrade finished and was verified (F02).
+
+### Write gate (F01)
+
+All ledger access on Windows already goes through one connection in Electron's main process, and on iPhone through one connection in the app. Phase 0 makes that a guarantee:
+
+- **One instance:** Windows calls `app.requestSingleInstanceLock()` before opening the ledger. A second launch focuses the first window and exits. (Today there is no such lock.) iPhone runs one instance by design.
+- **Gate:** the ledger module holds an `upgrading` flag. While it's set, every IPC handler that writes (sync, categorize, rules, decisions, bank links) refuses with "Foxrain is upgrading your books" and the window shows only the upgrade screen. Sync on launch and update-on-launch wait for the gate.
+- **SQLite lock:** the upgrade connection holds `PRAGMA locking_mode = EXCLUSIVE` from step 2 to step 9, so even a process outside Foxrain can't write between the snapshot and the migration. `VACUUM INTO` runs under that lock.
 
 ### Order of operations at launch
 
-1. Open the database with its key. **Do not run the schema yet.** Today both apps run `SCHEMA` before `prepareLedger` (`desktop/src/main/index.ts` `openDb`, `app/src/db.ts` `getDb`). That moves into the upgrade step, so nothing is written before the copy.
-2. Read `PRAGMA user_version`. If it equals `LEDGER_VERSION`, skip to step 7.
-3. Take an exclusive lock (`BEGIN EXCLUSIVE`, released before step 4) so no write is in progress, and check free disk space is at least twice the database size.
-4. **Snapshot** with `VACUUM INTO '<snapshots>/foxrain-v<old>-<time>.db'`. This reads a consistent view that includes anything still in the WAL, which a plain file copy can miss.
-5. **Verify the snapshot:** open it with the same key, run `PRAGMA integrity_check`, and compare row counts and a checksum of transactions, categories, rules and decisions against the live database.
-6. **Upgrade** in one `BEGIN EXCLUSIVE` transaction: schema, new columns, data moves, `user_version`. Then run `integrity_check` and the same counts and checksum rules (expected changes are listed per release).
-7. Keep the newest 3 snapshots.
+1. Take the single-instance lock. Open the database with its key. **Do not run the schema.** (Today both apps run `SCHEMA` before `prepareLedger`; that moves into step 6.)
+2. Set the write gate and `locking_mode = EXCLUSIVE`.
+3. **Recover first:** if an upgrade marker exists (see below), go to *Recovering an unfinished upgrade* before anything else.
+4. Read `PRAGMA user_version`.
+   - Equal to `LEDGER_VERSION`: release the gate, done.
+   - **Newer than this app supports:** don't touch the file. Show "These books were saved by a newer version of Foxrain. Update Foxrain to open them." Offer Check for updates. Nothing else runs.
+   - Older: continue.
+5. Check free disk space is at least twice the database size. Write the **upgrade marker** (`foxrain-upgrade.json` next to the ledger: from version, to version, snapshot path, started time, stage `snapshot`), flushed to disk.
+6. **Snapshot** with `VACUUM INTO`, then verify it: open with the same key, `PRAGMA integrity_check`, row counts and a checksum of transactions, categories, rules and decisions compared with the live database. Update the marker to stage `migrate`.
+7. **Migrate and verify inside one transaction** (`BEGIN IMMEDIATE`, under the exclusive lock): schema, columns, data moves, then every check that can run in SQL: `integrity_check`, `foreign_key_check`, row counts, expected changes per release (for example "every `not_duplicate = 1` row has a `legacy` decision"), decision checksums. Set `user_version` as the last statement. Any failed check rolls back. Commit.
+8. Update the marker to stage `verified`, after running the checks that need a committed database (reopening the file with the key, running the release's own read-path smoke test).
+9. Delete the marker. Release the exclusive lock and the gate. Keep the newest 3 snapshots.
+
+### Recovering an unfinished upgrade (F02)
+
+On launch, a marker means the last upgrade didn't finish. Normal use waits until this is resolved.
+
+| Marker stage | What it means | What Foxrain does |
+| --- | --- | --- |
+| `snapshot` | Crashed before or during the snapshot. The live ledger was not changed. | Delete the partial snapshot, delete the marker, start the upgrade again from step 4. |
+| `migrate` and `user_version` is still the old version | The transaction never committed. SQLite rolled it back. | Verify the live ledger against the snapshot (counts and checksums). If it matches, delete the marker and start again. If not, restore the snapshot. |
+| `migrate` and `user_version` is the new version | Committed but the post-commit checks never ran. | Run step 8's checks now. Pass: continue to step 9. Fail: restore the snapshot. |
+| `verified` | Only cleanup was left. | Step 9. |
+
+If the snapshot named in the marker is missing or doesn't verify, Foxrain doesn't guess: it opens read-only and says "Foxrain could not confirm your last upgrade. Your books are read-only until this is fixed," with the paths to the ledger and snapshots.
+
+Restoring a snapshot replaces the ledger file by rename after closing the connection, so a crash during restore leaves either the old file or the snapshot, never a mix. The marker records stage `restoring` with both paths, and the next launch finishes the rename.
 
 ### Driver check (done for Windows)
 
@@ -65,30 +97,34 @@ On `better-sqlite3-multiple-ciphers` (Windows), tested 25 December 2026 with a k
 | `VACUUM INTO` | Works. The copy is encrypted, opens with the same key, refuses to open without it, and includes WAL content. |
 | Online backup API (`db.backup`) to a new file | Fails: "incompatible source and target databases". |
 | Online backup API to a pre-keyed file | Fails the same way. |
+| `locking_mode = EXCLUSIVE` held, then a second connection writes | Refused: "database is locked". Reads are refused too. |
+| `VACUUM INTO` while holding that exclusive lock | Works; the copy has every row. |
 
-So Windows uses `VACUUM INTO`. **iPhone (expo-sqlite with SQLCipher, WAL mode by default) is not verified.** Before Phase 0 ships on iPhone, a development build must show that either `VACUUM INTO` or SQLCipher's `ATTACH ... KEY` plus `sqlcipher_export` produces an encrypted copy that opens with the same key and includes WAL content. Until that's shown, iPhone upgrades that change stored data are blocked.
+Windows uses `VACUUM INTO`. **iPhone (expo-sqlite with SQLCipher, WAL by default) is not verified.** Before Phase 0 ships on iPhone, a development build must show that `VACUUM INTO`, or `ATTACH ... KEY` plus `sqlcipher_export`, produces an encrypted copy that opens with the same key and includes WAL content, under `locking_mode = EXCLUSIVE`. Until then, iPhone releases that change stored data are blocked.
 
-### Failure recovery
+### Other failures
 
 | Failure | What happens |
 | --- | --- |
-| Not enough disk space | No snapshot, no upgrade. Foxrain opens read-only on the old version's data and says how much space is needed. |
-| Snapshot fails or doesn't verify | Snapshot file deleted. No upgrade. Same read-only message. |
-| Upgrade throws | Transaction rolls back. Integrity and checksum are checked against the snapshot. If they don't match, the snapshot is restored (close, replace file, reopen). Foxrain says "Foxrain could not upgrade your books. Nothing was changed." and shows the snapshot's location. |
-| App closed or crashes mid-upgrade | SQLite rolls back the open transaction on next open. The next launch starts at step 2 again and finds the old version. |
-| Post-upgrade check fails | Restore the snapshot as above. |
+| Not enough disk space | No marker, no snapshot, no upgrade. Read-only, with the space needed. |
+| Snapshot fails or doesn't verify | Snapshot deleted, marker deleted, no upgrade. Read-only with the reason. |
+| A check inside the migration fails | Rolled back. Marker deleted after the live ledger is verified against the snapshot. "Foxrain could not upgrade your books. Nothing was changed." |
 
 ### Acceptance
 
-Logical content and integrity, not byte equality: after a failed upgrade, `integrity_check` passes and every row and decision matches the snapshot.
+Logical content and integrity, not byte equality: after any failed or interrupted upgrade, `integrity_check` passes and every row and decision matches the snapshot, or the upgrade is complete and verified. Never a third state used as normal.
 
 ### Tests
 
-Snapshot includes rows committed to the WAL and not yet checkpointed. Snapshot opens with the key and not without it. A migration that throws leaves content identical to the snapshot. A simulated crash between steps 4 and 6 recovers on next open. Low disk space blocks the upgrade. A failing snapshot blocks the upgrade. Restoring a snapshot after a bad post-check gives the original content. Only 3 snapshots are kept.
+- Snapshot includes WAL rows not yet checkpointed; opens with the key and not without it.
+- **Concurrent write (F01):** a second connection tries to write between snapshot verification and migration: it gets `SQLITE_BUSY`, and after a forced restore no committed write is lost. An IPC write during the upgrade is refused. A second app instance can't open the ledger.
+- **Forced termination at every stage (F02):** kill the process (a test hook throws and exits) after marker write, during and after `VACUUM INTO`, after snapshot verification, mid-transaction, after commit before post-checks, after post-checks before marker delete, and during a restore rename. Each next launch ends in either the old verified ledger or the new verified ledger, and normal use is never allowed with an unverified upgrade.
+- A newer `user_version` opens nothing and changes nothing.
+- Low disk space and a failing snapshot both block the upgrade. Only 3 snapshots are kept.
 
 ### Done when
 
-Every later release that changes stored data bumps `LEDGER_VERSION` and passes through this path, on Windows. iPhone follows once its driver check passes.
+All of the above pass in CI on Windows, and every later release that changes stored data bumps `LEDGER_VERSION` and runs through this path. iPhone follows its driver check.
 
 ---
 
@@ -116,7 +152,7 @@ The audit showed that counting suspected duplicates in P&L while the list filter
 | B. Include possible duplicates | Income and expenses including possible duplicates | The same two extra lines, and Provisional. |
 | C. Today's behavior | Excludes them | Only a count. |
 
-**Why A.** With 1A.1 in place, a row is only a possible duplicate if it repeats another row on the same account (or on an account you said is the same), with the same date, amount, merchant, description and pending state. That is much more likely a copy than a second real purchase. A keeps the headline closest to the truth in the common case, and the three lines the audit asked for make the uncertainty visible either way. The report CSV contains every row, with a Status column, so either total can be rebuilt from it.
+**Why A.** With 1A.1 in place, a row is only a possible duplicate if it repeats another row on the same account (or on an account you said is the same), with the same date, amount, merchant, description and pending state. That is much more likely a copy than a second real purchase. A keeps the headline closest to the truth in the common case, and the three lines the audit asked for make the uncertainty visible either way.
 
 Whichever option you choose:
 
@@ -124,15 +160,53 @@ Whichever option you choose:
 - The report and summary say **Provisional** while any possible duplicate, uncategorized row or Ask row is unresolved in the period.
 - Every path in rule 1 uses the chosen policy. A test checks P&L, daily totals, summary metrics, CSV totals, counts and drill-downs on one fixture.
 
+### 1A.2a · Report CSV columns (F10)
+
+The report CSV holds every row in the period, counted or not, with these columns as well as date, account, description, amount and category. They're defined once next to the reporting policy (rule 1), so the CSV and the report can't drift.
+
+| Column | Values |
+| --- | --- |
+| `report_included` | `yes` / `no`: counts in the headline total. |
+| `exclusion_reason` | Empty when included; otherwise one of `possible_duplicate`, `confirmed_duplicate`, `orphaned_duplicate`, `personal`, `undecided_use`, `transfer`, `pending`, `currency_unverified`, `currency_foreign`. |
+| `income_contribution` | Exact signed cents added to income (0 when excluded). |
+| `expense_contribution` | Exact signed cents added to expenses (0 when excluded; a refund is negative). |
+| `currency_code`, `currency_state` | From 1B.5. |
+| `classification_source` | Category and use provenance (`you`, `rule`, `plaid`, `refund`, `transfer`, `account`, `legacy`). |
+| `duplicate_status` | `none`, `possible`, `confirmed_copy`, `both_real`, `legacy_both_real`, `orphaned`. |
+| `review_required` | `yes` / `no`. |
+| `at_risk_income`, `at_risk_expense` | The row's amount when it's in the "possible" or "orphaned" lines of the report, else 0. |
+
+A header block at the top repeats the headline income, expenses and net, the totals including possible duplicates, and Provisional `yes`/`no`.
+
+- **Tests:** a test reads only the exported CSV and rebuilds the headline income, expenses, net, the possible-duplicate amounts and the Provisional flag, and they must equal the report computed independently from the fixture. Covers every exclusion reason, a refund, a transfer, an undecided row, a foreign row.
+- **Done when:** that test passes for the 1A fixture now and is extended with each later release.
+
 ### 1A.3 · Duplicate decisions are kept
 
-- **Scope:** your verdict (copy or both real) is stored separately from the matcher's current grouping. Today `markDuplicates` clears `duplicate_confirmed` when a row stops matching, for example when the bank edits its description. That stops.
-  - If a decided row no longer matches, the decision stands and the row gets "This changed since you decided. Check again?" in Review.
-  - If the kept copy is removed by the bank, the decision stands and the row is flagged the same way.
-- **Data model:** `duplicate_decisions (transaction_id, other_transaction_id, verdict, decided_at, decided_amount_cents, decided_description)`. `duplicate_of` stays as the matcher's current suggestion only.
-- **Migration:** every row with `duplicate_confirmed = 1` becomes a `copy` decision. Every row with `not_duplicate = 1` becomes a `both_real` decision. Counted before and after in the Phase 0 check.
-- **Tests:** the audit's sequence (import two, confirm the second, change its description, re-run detection): decision kept and flagged for reconsideration. Removing the kept copy keeps the decision. Reopen deletes the decision explicitly.
-- **Done when:** no code path other than your action removes a duplicate decision.
+- **Scope:** your verdict is stored separately from the matcher's current grouping. Today `markDuplicates` clears `duplicate_confirmed` when a row stops matching, for example when the bank edits its description. That stops.
+  - If a decided row no longer matches its counterpart, the decision stands and the row gets "This changed since you decided. Check again?" in Review.
+- **Data model:** `duplicate_decisions (id, transaction_id, other_transaction_id NULL, verdict, state, decided_at, decided_amount_cents, decided_description, source)`.
+  - `verdict`: `copy` (this row is a copy of `other_transaction_id`) or `both_real`.
+  - `state`: `active`, `needs_review` (a side changed), `orphaned` (see 1A.3a).
+  - `source`: `you` or `legacy`.
+  - `duplicate_of` stays as the matcher's current suggestion only.
+- **Legacy decisions (F03):** "Keep both" in 0.5 to 0.7.2 runs `setNotDuplicate`, which sets `not_duplicate = 1` and clears `duplicate_of`, so the counterpart was never kept. The migration doesn't invent one:
+  - `not_duplicate = 1` becomes a `both_real` decision with `other_transaction_id = NULL` and `source = 'legacy'`. It means "you said this row is real" and keeps the row counted and out of duplicate matching, exactly as today.
+  - `duplicate_confirmed = 1` with `duplicate_of` set becomes a `copy` decision with that counterpart and `source = 'legacy'` (the pair is known).
+  - Review shows legacy decisions in a separate, optional list: "Decisions from before 0.8. Confirm each to attach it to a specific pair." Confirming shows the current possible counterparts and turns the decision into a pair decision with `source = 'you'`. Not confirming changes nothing.
+- **Migration check:** the number of `not_duplicate = 1` rows equals the number of legacy `both_real` decisions, and the number of `duplicate_confirmed = 1` rows equals the number of legacy `copy` decisions. Checked inside the migration transaction (Phase 0 step 7).
+- **Tests:** the re-audit's reproduction (two rows, Keep both, check database state): migrated to a legacy `both_real` with no counterpart, row still counted, never re-flagged. The first audit's sequence (confirm, bank changes description, re-run detection): decision kept, `needs_review`. Confirming a legacy decision attaches it to the chosen pair. Reopen deletes the decision explicitly.
+- **Done when:** no code path other than your action removes or rewrites a duplicate decision, and every pre-0.8 decision survives the upgrade with the same report effect.
+
+### 1A.3a · Orphaned duplicates (F04)
+
+- **Problem:** you confirmed B as a copy of A; the bank later removes A. Keeping the decision would make a real $50 expense disappear from the report.
+- **Scope:** when the counterpart of an active `copy` decision is removed by the bank (Plaid `removed`, or gone after a full re-sync), the decision moves to `state = 'orphaned'`. It's kept, never deleted.
+  - An orphaned copy is still excluded from the headline (your last decision stands), but its amount is shown on the "at risk" lines for income or expenses, the period is Provisional, and Review shows "The transaction you kept was removed by the bank. Count this one instead?" with **Count this one** and **Keep excluded**.
+  - Either answer is a new decision with `source = 'you'`; the old one is kept in history.
+- **CSV:** `duplicate_status = orphaned`, `exclusion_reason = orphaned_duplicate`, amount in `at_risk_*`.
+- **Tests:** the re-audit's table: A $50 counted, B confirmed copy, bank removes A: headline expense $0, at-risk expense $50, Provisional; "Count this one" gives $50 headline and clears Provisional. A pending A that posts under a new id (carry-over) is not treated as removed.
+- **Done when:** no confirmed duplicate can hide an amount without that amount being shown as at risk.
 
 ### 1A.4 · A manual blank stays blank
 
@@ -143,11 +217,13 @@ Whichever option you choose:
 - **Tests:** the assessment's scenario (assign, add rule, clear, sync twice: stays blank). The audit's scenario (manual blank on a pending row, then it posts: source is still `you`). "Let rules choose" lets the rule fill it on the next sync.
 - **Done when:** both reproductions are permanent tests and pass.
 
-### 1A.5 · One target for rules and auto sort
+### 1A.5 · Preview and apply run the same code (F11)
 
-- **Scope:** one SQL condition decides which rows rules and auto sort may fill: blank, not a manual blank, not a confirmed copy. Preview and apply share it.
-- **Tests:** on unchanged data, preview returns the exact transaction IDs that apply changes, across possible duplicates, confirmed copies and manual blanks. (Assessment finding 3.)
-- **Done when:** that test passes.
+- **Problem:** `addRule` inserts the rule and runs the whole rules engine (`applyRules`, highest priority wins), while `rulePreview` only counts rows that contain the new pattern. With overlapping rules they disagree.
+- **Scope:** one function, `planRules(db, { extraRule? })`, returns the list of `{ transaction_id, winning_rule_id, category_id }` that the rules engine would set, using the same eligibility condition (blank, not a manual blank, not a confirmed copy) and the same priority order. Preview calls it with the proposed rule added in memory; apply calls it with the saved rules and writes exactly that list in one transaction. Auto sort uses the same eligibility condition.
+- **Preview shows:** how many rows the new rule wins, and how many rows it matches that a higher-priority rule wins instead.
+- **Tests:** competing rules with different priorities; two rules matching the same row; a new rule that loses every row to an existing one (preview 0, apply 0); existing uncategorized rows; possible duplicates, confirmed copies and manual blanks. In every case preview's transaction ids, winning rules and categories equal what apply writes.
+- **Done when:** that parity test passes and `rulePreview`'s separate query is gone.
 
 ### 1A.6 · Per-bank freshness
 
@@ -165,11 +241,11 @@ Whichever option you choose:
 
 ### 1B.1 · Use: Business, Personal, or Needs a decision
 
-- **Scope:** a transaction's use has three states. **Business** counts. **Personal** is excluded. **Needs a decision** is excluded, listed in Review, and makes the period Provisional. Each account has a default: Business, Personal or Ask. Ask gives new rows "Needs a decision". New links default to Ask.
-- **Historical review:** Banks offers "Review past transactions for this account", which moves that account's rows you haven't set yourself to "Needs a decision" for a date range you pick. Optional, previewed with counts and amounts first, undoable.
-- **Data model:** `transactions.use` (`business` | `personal` | `undecided`) replaces `is_business`; `transactions.use_source` (`you` | `account`); `accounts.default_use` (`business` | `personal` | `ask`). The state survives sync, backup, restore and export (CSV column Use).
-- **Migration:** `is_business = 1` becomes `business`, `0` becomes `personal`. Source is `you` where you changed it, otherwise `account`. Today Foxrain doesn't record whether you or the default set `is_business`, so only rows marked Personal (which only you can set) are known to be yours; Business rows get `account`. Existing accounts get default `business`, so reports don't change on upgrade.
-- **Tests:** undecided rows are excluded, listed and flagged; personal rows are excluded and not flagged; changing an account default only changes rows with source `account`; historical review preview matches what it changes; undo restores.
+- **Scope:** a transaction's use has three states. **Business** counts. **Personal** is excluded. **Needs a decision** is excluded, listed in Review, and makes the period Provisional. Each account has a default: Business, Personal or Ask. **An account default applies only to transactions that arrive after it's set.** New links default to Ask.
+- **Historical review:** Banks offers "Review past transactions for this account" for a date range you pick, with two choices: set the rows to Needs a decision, or set them to Business or Personal. It shows counts and amounts per current state and source first, changes nothing until you confirm, and is undoable. Rows with `use_source = 'you'` are listed but left alone unless you tick "include ones I set myself".
+- **Data model:** `transactions.use` (`business` | `personal` | `undecided`) replaces `is_business`; `transactions.use_source` (`you` | `account` | `legacy`); `transactions.use_decided_at`; `accounts.default_use` (`business` | `personal` | `ask`). The state survives sync, backup, restore and export (CSV `classification_source`).
+- **Migration (F09):** `is_business = 1` becomes `business`, `0` becomes `personal`, both with `use_source = 'legacy'`, because today's database can't tell your choice from the default. Nothing reads `legacy` as `account`, so changing an account default never touches them. Existing accounts get default `business`, so reports don't change on upgrade. Legacy rows change only through the historical review above.
+- **Tests:** undecided rows are excluded, listed and flagged; personal rows are excluded and not flagged; changing an account default changes no existing row (legacy, you or account); historical review leaves `you` rows alone unless ticked; its preview lists exactly the rows it changes; undo restores; legacy rows report the same totals before and after upgrade.
 - **Done when:** a mixed-use card can be linked without its personal purchases entering the P&L unreviewed, and old accounts can be reviewed on request.
 
 ### 1B.2 · Transfer pairing (suggestions only)
@@ -178,12 +254,15 @@ Whichever option you choose:
   - **Candidates:** opposite amounts, equal to the cent, within 5 days, between two different accounts you own.
   - **Supporting evidence (at least one required):** Plaid classifies either side as a transfer or card payment; the description mentions the other account or its last 4 digits; one side is a credit card account and the other a payment to it.
   - **Unique:** a row with more than one candidate is never auto-suggested as paired. It goes to Review as "Possible transfer" with all candidates listed.
-  - A row can be in at most one pair.
+  - A row can be in at most one **confirmed** pair, on one side only.
   - Confirmed pairs move both rows to "Transfer between accounts" with source `transfer`. Rejected pairs are remembered and not suggested again.
   - If the bank changes or removes either row, the pair goes back to Review.
-- **Data model:** `transfer_pairs (out_id, in_id, status, decided_at)` with unique constraints on both ids.
+- **Data model (F08):** `transfer_links (id, out_id, in_id, status, evidence, decided_at, source)` with `status` in `suggested`, `confirmed`, `rejected`, `needs_review`.
+  - A row can appear in any number of suggested and rejected links, so A–B rejected and A–C suggested can both exist.
+  - Exclusivity applies only to confirmed links: partial unique indexes `ON transfer_links(out_id) WHERE status = 'confirmed'` and `ON transfer_links(in_id) WHERE status = 'confirmed'`, plus a trigger that refuses confirming a link when either row is already in a confirmed link on either side.
+  - A rejected pair is unique per `(out_id, in_id)` so it's never suggested again.
 - **Migration:** a one-time pass creates suggestions only. Rows you categorized yourself are never changed.
-- **Tests:** the audit's example ($500 contractor payment out of checking, $500 client deposit into savings, no supporting evidence): not paired, gross income and gross expenses both still $500. A card payment with Plaid's card payment classification: suggested, and after confirming, gross income and expenses both exclude it. Two equal candidates: Review, not paired. A rejected pair is not suggested again. A modified row unpairs and returns to Review.
+- **Tests:** A matches B and C: reject A–B, A–C is still suggested and can be confirmed; confirming A–C when C is already the out side of another confirmed link is refused; A can't be in two confirmed links. The first audit's example ($500 contractor payment out of checking, $500 client deposit into savings, no supporting evidence): not paired, gross income and gross expenses both still $500. A card payment with Plaid's card payment classification: suggested, and after confirming, gross income and expenses both exclude it. Two equal candidates: Review, not paired. A rejected pair is not suggested again. A modified row unpairs and returns to Review.
 - **Done when:** those tests pass, checking gross figures and not only net.
 
 ### 1B.3 · Refund suggestions
@@ -203,15 +282,18 @@ Whichever option you choose:
 - **Tests:** each kind appears with the right amounts; a clean period shows none.
 - **Done when:** no total can be shown or exported without its open items next to it.
 
-### 1B.5 · Currency
+### 1B.5 · Currency (F07)
 
-- **Scope and states:** `confirmed_usd`, `confirmed_foreign` (with code), `unknown`, `backfill_pending`. Only `confirmed_usd` rows count in totals. Unknown and pending rows are excluded, listed in Review, and make the period Provisional. An unknown currency never becomes USD by assumption.
-- **Backfill:** Plaid sends `iso_currency_code` (or `unofficial_currency_code`) on every transaction. Foxrain re-downloads each bank's history from the start (the same full re-sync auto sort already uses), fills currency on matching transaction ids, and leaves anything Plaid no longer returns as `unknown`.
-- **Data model:** `transactions.currency_code`, `transactions.currency_state`.
-- **Migration:** all existing rows become `backfill_pending`. Totals for history therefore become Provisional until the backfill runs, which happens on the first sync after upgrade. Release notes say so.
-- **Failure recovery:** a bank whose backfill fails stays `backfill_pending` and retries on the next sync. Its rows stay excluded and listed, never assumed USD.
-- **Tests:** backfill sets `confirmed_usd`; a row Plaid no longer returns becomes `unknown`; a foreign row is excluded and listed; a failed backfill keeps rows pending.
-- **Done when:** no row counts in a total without a confirmed USD currency.
+- **States:** `confirmed_usd`, `confirmed_foreign` (with code), `unknown` (Plaid no longer returns the row, or never sent a code), `backfill_pending` (not checked yet), `backfill_failed` (the bank's re-sync failed this time; retried), plus `currency_source` (`plaid` or `you`), `currency_confirmed_at`.
+- **Counting:** `confirmed_usd` counts. `confirmed_foreign` is excluded and listed. `unknown`, `backfill_pending` and `backfill_failed` are excluded from the headline but shown as **at risk** amounts, and make the period Provisional. An unknown currency never becomes USD by assumption.
+- **Before upgrading:** the 1B release notes and the upgrade screen show what's affected: rows and totals by year and bank that will be pending until checked, and whether each bank is still linked.
+- **Reference figures:** inside the migration, Foxrain stores the last reported income, expenses and net per month and per year as `report_reference` rows ("as reported by Foxrain 0.7.x on <date>"). While a period has unverified rows, Reports shows its reference figures next to the provisional ones, clearly labelled. So history is never shown as $0 with no explanation.
+- **Backfill:** on the first sync after upgrade, Foxrain re-downloads each linked bank's history from the start (the same full re-sync auto sort uses) and sets `confirmed_usd` or `confirmed_foreign` from `iso_currency_code` / `unofficial_currency_code` on matching ids. Rows Plaid doesn't return become `unknown`. A bank whose re-sync fails sets its rows to `backfill_failed`, distinct from `unknown`, and retries next sync.
+- **Manual confirmation:** Review has "Confirm currency": pick an account (including archived or unlinked ones) and a date range, see the count and amounts by current state, and confirm them as USD or another currency. Recorded with `currency_source = 'you'` and the time. It's the path for banks that are disconnected or no longer return old history.
+- **Data model:** `transactions.currency_code`, `currency_state`, `currency_source`, `currency_confirmed_at`; `report_reference (period, income_cents, expense_cents, net_cents, app_version, captured_at)`.
+- **Migration:** existing rows become `backfill_pending`; reference figures captured in the same transaction; checked by counts in Phase 0 step 7.
+- **Tests:** backfill sets confirmed states; a row Plaid no longer returns becomes `unknown`; a failed re-sync gives `backfill_failed`, not `unknown`, and recovers next sync; a foreign row is excluded and listed; reference figures equal the 0.7.2 report for the fixture; manual confirmation by account and range changes exactly the previewed rows and records source and time; a bank removed before upgrade can be fully resolved by manual confirmation.
+- **Done when:** no row counts in a total without a confirmed USD currency, and every past period shows either verified totals or its reference figures with the amount at risk.
 
 **1B is done when** a seeded month with a refund, a card payment, a non-transfer equal-amount pair, a personal purchase on an Ask account and a foreign-currency row produces the hand-computed gross income, gross expenses and net profit.
 
@@ -219,54 +301,78 @@ Whichever option you choose:
 
 ## Phase 2B · Encrypted backup and verified restore (first in Phase 2)
 
+### 2B.0 · Portable format, proven before any interface (F05)
+
+The re-audit is right: revision 2 wrapped a `VACUUM INTO` copy, which is still encrypted with the originating device's key, so another computer could remove the password layer and still not open it.
+
+Revision 3 makes the backup a **logical export**, not a database file:
+
+- Foxrain reads every ledger table through its open connection (inside one read transaction, under the Phase 0 write gate, so it's one consistent state) and writes a versioned stream: a header, then each table's schema version and rows as JSON lines.
+- The stream is compressed and encrypted in memory with AES-256-GCM under a key derived from the backup password (scrypt, with the salt and parameters in the header), then written as `.foxrain-backup`.
+- **Nothing in the file depends on the device:** no DPAPI or Keychain key, no SQLCipher page encryption. The backup password alone opens it on any device.
+- **Restore** decrypts in memory, checks the format and ledger version, creates a new database encrypted with the restoring device's own key, inserts the rows in one transaction, upgrades through Phase 0 if the backup is older, and verifies counts and checksums against the header.
+- No unencrypted database or stream is written to disk at any point.
+
+**Proof required before the interface is built:** a test that exports on Windows under one user profile and restores under a different Windows user (different DPAPI key) with only the password, plus Windows-to-iPhone and iPhone-to-Windows round trips, all with identical gross income, gross expenses, rules and decisions. The interface starts only after these pass.
+
+### 2B.1 · Backup and restore
+
 - **Scope:** Preferences: "Back up books" and "Restore from backup". You choose where the file goes and a backup password.
-- **What's in a backup:** the ledger (all tables, including decisions, archived accounts once 2A exists, transfer and refund decisions, rules, notes) and attachments once 3.3 exists. **Not included:** Plaid access tokens (they live only on the server), the app token, the DPAPI or Keychain database key. After a restore, bank links keep working only if the same server and app token are used. Otherwise banks show as needing reconnect, with history kept.
-- **Creating a backup:**
-  1. `VACUUM INTO` an encrypted temporary copy (same method as Phase 0), so the copy is consistent.
-  2. Read that copy, encrypt it with AES-256-GCM under a key derived from your password (scrypt), and write the `.foxrain-backup` file with a header (format version, app version, ledger version, created time, row counts, SHA-256 of the plaintext).
-  3. Verify against **the same temporary copy**: decrypt the new file in memory and compare hash, row counts and decision checksums.
-  4. Delete the temporary copy. No unencrypted database is ever written to disk: the temporary copy is encrypted with the device key, and decrypted backup content exists only in memory.
+- **What's in a backup:** every ledger table, including decisions (with legacy ones), archived accounts once 2A exists, transfer and refund links, currency confirmations, reference figures, rules, notes, and attachments once 3.3 exists. **Not included:** Plaid access tokens (they live only on the server), the app token and the device database key. After a restore, bank links keep working only with the same server and app token; otherwise banks show as needing reconnect, with history kept.
+- **Creating:** export, encrypt, write to a temporary name, then decrypt it again in memory and compare with the header's row counts and SHA-256 of the stream; rename to the final name only if they match.
 - **Restoring:**
   1. Pick the file and enter the password.
   2. **Preview:** date range, banks and accounts, transaction count, rule count, last change, compared with the current books.
-  3. On confirm, snapshot the current books (Phase 0), decrypt into a new database encrypted with this device's key, run integrity and version checks, and upgrade through Phase 0 if older.
-  4. Swap files with a rename, so a crash leaves either the old or the new ledger whole, never a mix. A marker file records an unfinished swap, and the next launch finishes or undoes it.
-- **Lost password:** there's no recovery. Preferences says so when you set it, and suggests keeping it in a password manager. Your books on the device are unaffected.
-- **Tests:** round trip into a clean Windows profile; restore on a **different Windows user account** (DPAPI differs) in CI; wrong password; truncated file; newer-than-app backup refused; crash during swap recovers; no plaintext database files left in temp directories; archived accounts, manual blanks, duplicate decisions, transfer and refund decisions survive.
-- **Portability:** Windows-to-iPhone and iPhone-to-Windows restores must pass before Foxrain describes backups as portable. Until then the iPhone feature is off.
-- **Done when:** a backup made on one Windows PC restores on another with identical gross income, gross expenses, rules and decisions.
+  3. On confirm, snapshot the current books (Phase 0), build the new database next to the old one, verify it, then swap by rename. A marker records an unfinished swap, and the next launch finishes or undoes it.
+- **Lost password:** no recovery. Preferences says so when you set it and suggests a password manager. The books on the device are unaffected.
+- **Tests:** export and restore under a different Windows user with only the password; Windows-to-iPhone and iPhone-to-Windows; wrong password; truncated or altered file (GCM fails); newer-than-app backup refused; crash during swap recovers; no plaintext files in temp directories; legacy decisions, orphaned duplicates, archived accounts, manual blanks, transfer and refund links, currency confirmations and reference figures survive.
+- **Done when:** a backup made on one Windows PC restores on another, and across Windows and iPhone, with identical gross income, gross expenses, rules and decisions.
 
 ## Phase 2A · Disconnect, archive, reconnect
 
-- **Scope:** Banks gets **Disconnect** (stop syncing, remove the link at Plaid, keep history, shown as Archived), **Reconnect** (new link mapped to archived accounts by `persistent_account_id`, or by your confirmation from a suggested match as in 1A.1, keeping history and decisions without duplicate rows) and **Delete history** (separate, typed confirmation, only for archived banks, snapshot first). Remove as it works today is retired.
+- **Scope:** Banks gets **Disconnect** (stop syncing, remove the link at Plaid, keep history, shown as Archived), **Reconnect** (new link mapped to archived accounts by `persistent_account_id`, or by your confirmation from a suggested match as in 1A.1) and **Delete history** (separate, typed confirmation, only for archived banks, snapshot first). Remove as it works today is retired.
 - **Data model:**
   - On `bank_items`: `status` (`active` | `disconnected`), `disconnected_at`, `remote_removal` (`not_requested` | `pending` | `done` | `failed`), `remote_error`, `replaced_by_item_id`.
-  - `ledger_accounts` (from 1A.1) is the permanent identity. Plaid accounts on a new link attach to an existing ledger account on reconnect.
+  - `ledger_accounts` (from 1A.1) is the permanent identity.
+  - `transaction_matches (old_id, new_id, method, status, decided_at)` for reconnect continuity (below).
   - `syncAll` selects only `active` links.
-- **Migration:** existing links become `active` with `remote_removal = 'not_requested'`. Each Plaid account already has its `ledger_account` from 1A.1.
-- **Failure recovery:** if Plaid removal fails, the link is still disconnected locally, marked failed, with Retry. Delete history runs in one transaction after a snapshot.
-- **Tests:** disconnect then reconnect keeps notes, categories and decisions and adds no duplicates; a reconnect with only a name and mask match asks you before attaching; Plaid removal fails but the local disconnect holds; a disconnected link is not synced; delete history removes only that account's rows.
-- **Done when:** disconnect, reconnect and sync produce the same ledger as never disconnecting. Only now does the linked-twice comparison from 1A.1 get a "Disconnect this link" action.
+- **Migration:** existing links become `active` with `remote_removal = 'not_requested'`.
 
-## Phase 2C · Cross-device sync (design document only)
+### 2A.1 · Transaction continuity on reconnect (F06)
 
-The audit rejected using one shared backup file that both devices overwrite. This plan agrees: a backup is a point-in-time state, and sync has to merge independent changes. The deliverable is a design document, for audit, specifying:
+Matching the account doesn't match its transactions: a new link can return overlapping history with new transaction ids, edited descriptions or moved posting dates. So reconnect imports in an **overlap window** first, never straight into the ledger:
 
-- **Identities:** a ledger id, permanent account ids (`ledger_accounts`), device ids, Plaid transaction ids.
-- **Change records:** your decisions as immutable, append-only records (who, which device, when, what, previous value). Bank data isn't synced: each device fetches from Plaid itself.
-- **Transport:** each device writes its own new change files and never edits another device's files or its own old ones. Readers ignore partial files (checksummed, written to a temporary name and renamed).
-- **Delivery:** duplicate delivery is harmless (records have ids), out-of-order delivery is ordered by per-device sequence numbers, and missing sequence numbers are waited for.
-- **Conflicts:** concurrent manual decisions on the same field are shown to you, not resolved silently. Manual beats automatic. Every conflict is kept in history.
-- **Deletions:** recorded as change records, never by removing files.
-- **Reinstall:** a device that comes back rebuilds from a backup (2B) plus change files, under a new device id.
-- **Guarantee:** no sync step may replace the ledger wholesale.
-- **Tests to specify:** concurrent edits, clock skew, a device offline for a month, partial downloads, duplicate and out-of-order files, reinstall, restore from backup during sync.
+1. New rows dated on or before the archived account's last row (plus 10 days) are held as **incoming**, not counted.
+2. Each incoming row is matched to an archived row on the same ledger account:
+   - **Exact:** same date, amount and description.
+   - **Likely:** same amount, dates within 5 days, and description similarity above a fixed threshold (normalized merchant and description).
+   - A match must be one-to-one: if an incoming row has more than one candidate, or a candidate has more than one incoming row (several identical purchases), none are matched automatically. Equal-amount groups are matched only when the counts on both sides are equal and their order by date agrees; otherwise they go to Review.
+3. **Matched:** the archived row keeps its id, category, use, note, duplicate, transfer and refund decisions; the new id is recorded in `transaction_matches` so future Plaid updates and removals apply to the archived row. Changed bank fields (description, posting date) update the archived row and, where a decision depended on them, mark it `needs_review` as in 1A.3.
+4. **Unmatched incoming rows** inside the window go to Review as "New after reconnecting. Is this already in your books?" with the nearest archived candidates. They don't count until you decide. **Unmatched archived rows** stay counted (they happened) and are listed for information.
+5. Rows dated after the window import normally.
+6. The period stays Provisional while any incoming row is undecided, with its amount at risk.
 
-The document must address the sync failures seen in The Bound Vigil before it's approved. Until then both apps keep saying "Books saved on this device".
+- **Failure recovery:** reconnect runs after a snapshot and in one transaction per bank; a failure leaves the archived account as it was and the new link as `active` with nothing imported. If Plaid removal fails on disconnect, the link is still disconnected locally, marked failed, with Retry.
+- **Tests:** full overlap with new ids: no duplicates, all notes and decisions kept; changed descriptions; posting dates moved by 2 days; partial overlap (new link returns only 90 days); three identical $4.50 purchases on one day on both sides (matched only if counts agree, else Review); an extra identical purchase on the new side goes to Review; archived rows with manual categories and notes keep them; a Plaid removal of a matched new id removes the archived row through the match; gross income and expenses equal the never-disconnected ledger.
+- **Done when:** disconnect, reconnect and sync produce the same report as never disconnecting, or a Provisional report whose at-risk amount is exactly the undecided incoming rows. Only now does the linked-twice comparison from 1A.1 get a "Disconnect this link" action.
 
-## Phase 3 · Bookkeeping completeness (direction only)
+## Phase 2C · Cross-device sync (research; own specification required)
 
-The order stands. Each release gets its own specification, using the template above, audited before work starts. Each specification must cover at least:
+The re-audit's concern stands: "missing sequence numbers are waited for" can stall a device forever, and per-device sequence numbers don't show whether edits from two devices were concurrent. 2C is research only. Before any implementation, a separate specification goes to audit, with randomized failure testing (a simulator with many devices, dropped, duplicated, reordered and delayed files, device retirement and reinstall). It must answer every question the re-audit lists. The direction it starts from:
+
+- **Causality:** each change record carries a version vector (or hybrid logical clock plus the set of records it depends on). Two edits are concurrent when neither depends on the other; only then is it a conflict.
+- **Independent processing:** records are applied when their own dependencies are present, not in strict per-device order, so one missing file doesn't stop unrelated changes. A record whose dependency is missing waits, and is listed in a "waiting" view with its age.
+- **Missing records:** a device publishes a small manifest of the record ids it holds. Any device that has a missing record re-publishes it. After a set time (for example 30 days) a waiting record is shown to you as "A change from <device> never arrived" with Apply anyway (if possible) or Discard.
+- **Retired devices:** Preferences lists devices; retiring one records a tombstone. Its records already delivered stay; anything depending on its undelivered records goes to the waiting view.
+- **Decisions on missing bank rows:** a decision that references a transaction this device doesn't have yet is kept pending and applied when the row arrives from Plaid, or listed if it never does.
+- **Archived transactions after reinstall:** bank data for disconnected accounts can't be refetched from Plaid, so it travels as change records too (or the device starts from a 2B backup plus later records).
+- **Guarantees:** no sync step replaces the ledger wholesale; manual beats automatic; concurrent manual edits are shown to you; every conflict is kept in history.
+
+The specification must address the sync failures seen in The Bound Vigil before it's approved. Until then both apps keep saying "Books saved on this device".
+
+## Phase 3 · Bookkeeping completeness (preliminary)
+
+The order stands. Phase 3 is reassessed after Phase 2. Each release gets its own specification, using the template above, audited before work starts. Each specification must cover at least:
 
 | Release | Must cover |
 | --- | --- |
@@ -282,7 +388,7 @@ The 03E logo is in the Windows app and taskbar icon, installer, menu (open and f
 
 ---
 
-## Audit response
+## First audit response (revision 2)
 
 | # | Finding | Response | Where |
 | --- | --- | --- | --- |
@@ -300,6 +406,27 @@ The 03E logo is in the Windows app and taskbar icon, installer, menu (open and f
 | 12 | Backup acceptance criteria | **Agree.** All nine added. Bank links: tokens aren't in backups, so a restore with a different server needs reconnect. | 2B |
 | 13 | Disconnect needs lifecycle storage | **Agree.** Revision 1 said no migration was needed; that was wrong. Lifecycle columns and permanent account identity added. | 2A |
 | 14 | Sync must not overwrite a shared backup file | **Agree.** Append-only per-device change records; design document only. | 2C |
+
+## Re-audit response (revision 3)
+
+Checked against `a3c76f5` and `114be2f`. I agree with all 12 findings; the corrections are above.
+
+| # | Finding | Checked in code | Response | Where |
+| --- | --- | --- | --- | --- |
+| F01 | Writes between snapshot and migration lost on restore | Yes: no single-instance lock on Windows, and revision 2 released the lock before the snapshot | Agree. Single-instance lock, write gate on every write handler, `locking_mode = EXCLUSIVE` from snapshot to finish; concurrent-write test. | Phase 0 |
+| F02 | Crash after commit skips verification | Yes, as revision 2 was written | Agree. Checks inside the transaction, `user_version` last, an on-disk upgrade marker with stages, recovery before use, newer-version refusal, kill tests at every stage. | Phase 0 |
+| F03 | Keep both loses the counterpart | Yes: `setNotDuplicate` sets `duplicate_of = NULL` | Agree. Legacy `both_real` decisions with no counterpart; optional confirmation to attach a pair. | 1A.3 |
+| F04 | Confirmed copy hides a real expense after the original is removed | Yes, by design of revision 2 | Agree. Orphaned state, at-risk amount, Provisional, Count this one / Keep excluded. | 1A.3a |
+| F05 | Backup keeps device-key encryption | Yes: `VACUUM INTO` output is encrypted with the source key (tested) | Agree. Logical export encrypted only with the password; cross-user and cross-device proof before the interface. | 2B.0 |
+| F06 | Reconnect doesn't match transactions | n/a (not built) | Agree. Overlap window, one-to-one matching, equal-amount groups, Review for the rest, decisions follow matched rows. | 2A.1 |
+| F07 | Currency migration zeroes history | n/a | Agree. At-risk amounts instead of silent exclusion, reference figures, pre-upgrade assessment, manual confirmation by account and range, failed vs unknown. | 1B.5 |
+| F08 | Unique constraints contradict suggestions | n/a | Agree. Exclusivity only for confirmed links (partial unique indexes plus a trigger for opposite sides). | 1B.2 |
+| F09 | Account defaults overwrite past Business choices | Yes: `is_business` has no source today | Agree. `legacy` source; defaults apply only to new rows; history changes only through a previewed review. | 1B.1 |
+| F10 | CSV can't rebuild totals | n/a | Agree. Fixed columns and a test that rebuilds every total from the CSV alone. | 1A.2a |
+| F11 | Preview and apply differ with overlapping rules | Yes: `addRule` runs the full engine, `rulePreview` counts one pattern | Agree. One `planRules` function for both, returning ids, winning rules and categories. | 1A.5 |
+| F12 | Sync recovery and causality | n/a | Agree. 2C is research; its own specification with causality, missing-record handling, retirement, randomized failure tests. | 2C |
+
+Two notes on the re-audit's test table: "manually cleared category remains blank" fails on the paused draft because that draft didn't include 1A.4 yet; it's specified here and stays a release gate. And the re-audit used Node's SQLite instead of the encrypted driver, so its passes and failures are about ledger logic; the driver-specific behaviour (Phase 0 and 2B) has its own tests above.
 
 ## Not in this plan
 
