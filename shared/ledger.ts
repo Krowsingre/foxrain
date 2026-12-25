@@ -440,11 +440,12 @@ export async function applyRules(db: LedgerDb): Promise<number> {
 // ---- duplicates ----------------------------------------------------------------
 
 /**
- * Marks rows that repeat another row: same bank, same account (by name and last 4
- * digits, so linking a bank twice is caught too), same date, amount, merchant,
- * description and pending state. One copy is kept (the one already kept, else
- * one with a category); the others point at it. Rows you marked "Not a duplicate" are left alone.
- * Duplicates are hidden from the list and left out of reports and CSV.
+ * Marks rows that repeat another row: same account (by name and last 4 digits,
+ * whichever bank link it came from, so a bank linked twice is caught), same date,
+ * amount, merchant, description and pending state. One copy is kept (the one
+ * already kept, else one with a category); the others point at it. Rows you
+ * marked "Not a duplicate" are left alone. Duplicates are hidden from the list
+ * and left out of reports and CSV.
  */
 export async function markDuplicates(db: LedgerDb): Promise<number> {
   // Rows already kept stay kept, so a category or business/personal choice made
@@ -456,10 +457,9 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
               ROW_NUMBER() OVER w AS n
          FROM transactions t
          JOIN accounts a ON a.account_id = t.account_id
-         JOIN bank_items b ON b.item_id = a.item_id
         WHERE t.not_duplicate = 0
        WINDOW w AS (
-         PARTITION BY COALESCE(b.institution_name, b.item_id), a.name, COALESCE(a.mask, ''), t.date, t.amount_cents,
+         PARTITION BY a.name, COALESCE(a.mask, ''), t.date, t.amount_cents,
                       COALESCE(t.merchant, ''), COALESCE(t.description, ''), t.pending
          ORDER BY t.duplicate_of IS NOT NULL, t.category_id IS NULL, t.transaction_id)
      )

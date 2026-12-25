@@ -24,8 +24,8 @@ transactions (read-only, through Plaid) and keeps your books on your device.
 4. **Auto sort:** each sync fills in blank categories, first from your rules,
    then from Plaid's own category guess (`PLAID_CATEGORY_MAP` in
    `shared/ledger.ts`). A category you picked is never changed.
-5. **Duplicates:** rows that repeat another (same bank, account name and last
-   4 digits, date, amount and description) are hidden and left out of reports
+5. **Duplicates:** rows that repeat another (same account name and last 4
+   digits, from any bank link, and the same date, amount and description) are hidden and left out of reports
    and CSV. "Not a duplicate" puts one back.
 
 No secrets are ever committed. Plaid keys and tokens are set with
