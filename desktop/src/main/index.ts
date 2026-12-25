@@ -5,7 +5,7 @@
 // functions exposed in ../preload, never the token or the database.
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { autoUpdater } from 'electron-updater';
@@ -178,13 +178,16 @@ function handlers() {
 // ---- updates from GitHub Releases ------------------------------------------------
 //
 // New versions are published as GitHub Releases of Krowsingre/foxrain (see
-// electron-builder.yml and .github/workflows/release.yml). The app checks on
-// start and when asked, and downloads only when the user says so.
+// electron-builder.yml and .github/workflows/release.yml). With "Update on
+// launch" on, a newer version found while Foxrain opens installs straight
+// away: the window shows "Updating to x…", the installer runs silently and
+// Foxrain opens again by itself, then says "Updated to x". Found later (or
+// checked by hand), it waits for one click on "Update to x", which does the same.
 
 export type UpdateState =
   | { state: 'idle' | 'checking' | 'none' | 'unsupported' }
-  | { state: 'available' | 'downloaded'; version: string }
-  | { state: 'downloading'; version: string; percent: number }
+  | { state: 'available' | 'updated'; version: string }
+  | { state: 'updating'; version: string; percent: number }
   | { state: 'error'; message: string };
 
 let updateState: UpdateState = { state: 'idle' };
@@ -194,27 +197,40 @@ function setUpdateState(next: UpdateState) {
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send('update:state', next);
 }
 
+/** How long after opening a found update still installs by itself. */
+const LAUNCH_WINDOW_MS = 4000;
+
 function updates() {
   autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoInstallOnAppQuit = false;
+
+  // Just updated? Say so once.
+  const marker = file('updated-to');
+  if (existsSync(marker)) {
+    const to = readFileSync(marker, 'utf8').trim();
+    rmSync(marker, { force: true });
+    if (to === app.getVersion()) updateState = { state: 'updated', version: to };
+  }
+
   // Launch checks stay silent if they fail (for example, no internet): the
   // app works as usual and tries again next launch or when asked.
   let quiet = false;
+  let autoInstallUntil = 0;
   autoUpdater.on('checking-for-update', () => {
     if (!quiet) setUpdateState({ state: 'checking' });
   });
-  autoUpdater.on('update-not-available', () => setUpdateState({ state: 'none' }));
-  autoUpdater.on('update-available', (info) => setUpdateState({ state: 'available', version: info.version }));
-  autoUpdater.on('download-progress', (p) =>
-    setUpdateState({
-      state: 'downloading',
-      version: 'version' in updateState ? updateState.version : '',
-      percent: Math.round(p.percent),
-    }),
-  );
-  autoUpdater.on('update-downloaded', (info) => setUpdateState({ state: 'downloaded', version: info.version }));
+  autoUpdater.on('update-not-available', () => {
+    if (!quiet || updateState.state !== 'updated') setUpdateState({ state: 'none' });
+  });
+  autoUpdater.on('update-available', (info) => {
+    if (Date.now() < autoInstallUntil) void install(info.version);
+    else setUpdateState({ state: 'available', version: info.version });
+  });
+  autoUpdater.on('download-progress', (p) => {
+    if (updateState.state === 'updating') setUpdateState({ ...updateState, percent: Math.round(p.percent) });
+  });
   autoUpdater.on('error', (e) => {
-    if (quiet && (updateState.state === 'idle' || updateState.state === 'checking')) return setUpdateState({ state: 'idle' });
+    if (quiet && (updateState.state === 'idle' || updateState.state === 'updated' || updateState.state === 'checking')) return;
     setUpdateState({ state: 'error', message: friendlyError(e) });
   });
 
@@ -229,21 +245,33 @@ function updates() {
     }
   };
 
+  /** Download, then install silently and open again. */
+  const install = async (version: string) => {
+    if (updateState.state === 'updating') return;
+    quiet = false;
+    setUpdateState({ state: 'updating', version, percent: 0 });
+    try {
+      await autoUpdater.downloadUpdate();
+      writeFileSync(marker, version);
+      autoUpdater.quitAndInstall(true, true);
+    } catch {
+      // reported through the 'error' event
+    }
+  };
+
   ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('prefs:get', () => readPrefs());
   ipcMain.handle('prefs:set', (_e, p: Partial<Prefs>) => writePrefs(p));
   ipcMain.handle('update:state', () => updateState);
   ipcMain.handle('update:check', () => check(false));
-  ipcMain.handle('update:download', async () => {
-    try {
-      await autoUpdater.downloadUpdate();
-    } catch {
-      // reported through the 'error' event
-    }
+  ipcMain.handle('update:install', () => {
+    if (updateState.state === 'available') return install(updateState.version);
   });
-  ipcMain.handle('update:install', () => autoUpdater.quitAndInstall(false, true));
 
-  if (readPrefs().checkUpdatesOnLaunch) setTimeout(() => check(true), 3000);
+  if (readPrefs().checkUpdatesOnLaunch) {
+    autoInstallUntil = Date.now() + LAUNCH_WINDOW_MS;
+    void check(true);
+  }
 }
 
 function friendlyError(e: unknown): string {

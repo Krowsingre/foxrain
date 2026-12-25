@@ -102,12 +102,14 @@ below is only needed for the iPhone app.
 
 ### Updates
 
-Foxrain checks this repo's GitHub Releases when it opens (turn this off in
-**Preferences**), or when you click **Check for updates**. If there's no
-internet when it opens, it stays quiet and tries again next launch. When
-there's a newer version, an **Update to x.y.z** button appears at
-the top right; it downloads the new version and **Restart to finish updating**
-installs it. Your books and settings are kept.
+With **Update on launch** on (Preferences, on by default), Foxrain checks this
+repo's GitHub Releases as it opens. If a newer version is found within a few
+seconds, it installs right away: the window shows "Updating to x.y.z…", the
+installer runs silently, and Foxrain opens again by itself and says "Updated to
+x.y.z". If there's no internet, it opens as usual and tries again next launch.
+A version found later, or with **Check for updates**, shows an **Update to
+x.y.z** button at the top right that does the same in one click. Your books and
+settings are kept.
 
 To publish a new version: raise `"version"` in `desktop/package.json` and
 commit. Then on GitHub open **Actions > Release Windows app > Run workflow**,

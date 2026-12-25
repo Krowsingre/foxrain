@@ -39,7 +39,6 @@ const foxrain = {
   setPrefs: (p: { checkUpdatesOnLaunch?: boolean }) => call<{ checkUpdatesOnLaunch: boolean }>('prefs:set', p),
   updateState: () => call<UpdateState>('update:state'),
   checkForUpdate: () => call<void>('update:check'),
-  downloadUpdate: () => call<void>('update:download'),
   installUpdate: () => call<void>('update:install'),
   onUpdateState: (fn: (s: UpdateState) => void) => {
     const listener = (_e: IpcRendererEvent, s: UpdateState) => fn(s);
