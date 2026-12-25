@@ -111,7 +111,12 @@ export function periodFor(id: string, custom: [string, string] = ['', '']): Peri
   }
   if (id === 'this-year') return { id, label: `${y}`, from: `${y}-01-01`, to: `${y}-12-31` };
   if (id === 'last-year') return { id, label: `${y - 1}`, from: `${y - 1}-01-01`, to: `${y - 1}-12-31` };
-  if (id === 'custom') return { id, label: `${shortDate(custom[0], true)} to ${shortDate(custom[1], true)}`, from: custom[0], to: custom[1] };
+  if (id === 'custom') {
+    const ok = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+    // An unfinished range is invalid (from after to), so nothing is queried until both dates are set.
+    if (!ok(custom[0]) || !ok(custom[1])) return { id, label: 'Custom range', from: '9999-12-31', to: '0000-01-01' };
+    return { id, label: `${shortDate(custom[0], true)} to ${shortDate(custom[1], true)}`, from: custom[0], to: custom[1] };
+  }
   return { id: 'all', label: 'All time', from: '1900-01-01', to: '2999-12-31' };
 }
 

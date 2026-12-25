@@ -94,6 +94,9 @@ test('confirming a duplicate takes it out of Review and reports; reopening bring
   assert.equal((await L.confirmedDuplicates(db)).length, 1, 'decision survives a sync');
   await L.decideDuplicate(db, 'x2', 'reopen');
   assert.equal((await L.reviewCounts(db, '2026-12-01', '2026-12-31')).duplicates, 1);
+  await L.decideDuplicate(db, 'x2', 'confirm');
+  await L.decideDuplicate(db, 'x2', 'keep');
+  assert.equal((await L.confirmedDuplicates(db)).length, 0, 'restoring a confirmed copy clears the confirmation');
   close();
 });
 
@@ -160,4 +163,11 @@ test('an older database upgrades in place', async () => {
   const cols = (await db.all<{ name: string }>('PRAGMA table_info(transactions)')).map((c) => c.name);
   assert.ok(cols.includes('duplicate_confirmed') && cols.includes('category_source'));
   close();
+});
+
+test('an unfinished custom range is invalid instead of crashing', async () => {
+  const { periodFor } = await import('../../shared/format');
+  const p = periodFor('custom', ['', '2026-12-31']);
+  assert.equal(p.label, 'Custom range');
+  assert.ok(p.from > p.to);
 });

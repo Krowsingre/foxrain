@@ -652,7 +652,10 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
  * reopen: back to Review as a possible duplicate.
  */
 export async function decideDuplicate(db: LedgerDb, transaction_id: string, decision: 'keep' | 'confirm' | 'reopen') {
-  if (decision === 'keep') return setNotDuplicate(db, transaction_id, true);
+  if (decision === 'keep') {
+    await db.run('UPDATE transactions SET duplicate_confirmed = 0 WHERE transaction_id = ?', transaction_id);
+    return setNotDuplicate(db, transaction_id, true);
+  }
   if (decision === 'confirm') {
     await db.run('UPDATE transactions SET duplicate_confirmed = 1 WHERE transaction_id = ? AND duplicate_of IS NOT NULL', transaction_id);
     return;
