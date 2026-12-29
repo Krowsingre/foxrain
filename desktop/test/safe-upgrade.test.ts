@@ -1,0 +1,350 @@
+// Phase 0 · Safe upgrades: tests on the real encrypted driver (better-sqlite3-multiple-ciphers).
+// Crash tests run the upgrade in a child process and kill it with a real
+// SIGKILL (TerminateProcess on Windows) at every stage, then launch again.
+// Run from desktop/: npm test
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3-multiple-ciphers';
+import { MESSAGES, WriteGate, markerPath, openLedgerSafely, readMarker, type Options } from '../src/main/safe-upgrade';
+import { KEY, SETS, chain, makeLedger, readLedger } from './upgrade-fixtures';
+
+const here = __dirname;
+const tempDir = () => mkdtempSync(join(tmpdir(), 'foxrain-up-'));
+const sha = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');
+const snapshots = (dir: string) => (existsSync(join(dir, 'snapshots')) ? readdirSync(join(dir, 'snapshots')) : []);
+
+function child(script: string, env: Record<string, string>) {
+  const r = spawnSync(process.execPath, ['--import', 'tsx', join(here, script)], {
+    cwd: join(here, '..'),
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+  });
+  return r;
+}
+
+function run(dir: string, set: string, extra: Partial<Options> = {}) {
+  const r = openLedgerSafely({ dir, key: KEY, migrations: SETS[set], ...extra });
+  if ('db' in r) r.db?.close();
+  return r;
+}
+
+const ORIGINAL = (() => {
+  const d = tempDir();
+  makeLedger(d, { version: 1 });
+  const l = readLedger(d);
+  rmSync(d, { recursive: true, force: true });
+  return l.txns;
+})();
+
+/** After any interruption: the old verified ledger or the new verified one, never a third state. */
+function assertOldOrNew(dir: string) {
+  assert.equal(existsSync(markerPath(dir)), false, 'marker left behind');
+  const l = readLedger(dir);
+  assert.equal(l.integrity, 'ok');
+  assert.deepEqual(l.txns, ORIGINAL);
+  assert.equal(l.rules, 1);
+  if (l.version === 2) assert.ok(l.columns.includes('flow_type'));
+  else assert.equal(l.version, 1);
+  return l.version;
+}
+
+// ---- normal paths --------------------------------------------------------------------
+
+test('a 0.7.2 ledger (version 0) upgrades to version 1 with every row kept', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 0 });
+  const r = run(dir, 'real');
+  assert.equal(r.status, 'ready');
+  assert.deepEqual(r.status === 'ready' && r.upgraded, { from: 0, to: 1 });
+  const l = readLedger(dir);
+  assert.equal(l.version, 1);
+  assert.deepEqual(l.txns, ORIGINAL);
+  assert.equal(snapshots(dir).length, 1);
+  assert.equal(existsSync(markerPath(dir)), false);
+});
+
+test('an up-to-date ledger opens without a snapshot', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  const r = run(dir, 'real');
+  assert.equal(r.status, 'ready');
+  assert.equal(r.status === 'ready' && r.upgraded, null);
+  assert.equal(snapshots(dir).length, 0);
+});
+
+test('a new install builds the ledger in one transaction, no snapshot', () => {
+  const dir = tempDir();
+  const r = run(dir, 'real');
+  assert.equal(r.status, 'ready');
+  assert.equal(readLedger(dir).version, 1);
+  assert.equal(snapshots(dir).length, 0);
+});
+
+test('the snapshot is encrypted, opens with the key and not without it', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  run(dir, 'v2-good');
+  const [snap] = snapshots(dir);
+  const path = join(dir, 'snapshots', snap);
+  assert.notEqual(readFileSync(path).subarray(0, 15).toString(), 'SQLite format 3');
+  const withKey = new Database(path, { readonly: true });
+  withKey.pragma(`key='${KEY}'`);
+  assert.equal((withKey.prepare('SELECT COUNT(*) n FROM transactions').get() as { n: number }).n, 3);
+  withKey.close();
+  const noKey = new Database(path, { readonly: true });
+  assert.throws(() => noKey.prepare('SELECT COUNT(*) FROM transactions').get());
+  noKey.close();
+});
+
+test('the snapshot includes rows that were only in the WAL', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1, wal: true });
+  const r = child('wal-child.ts', { DIR: dir });
+  assert.equal(r.signal ?? (process.platform === 'win32' ? 'SIGKILL' : null), 'SIGKILL');
+  assert.ok(existsSync(join(dir, 'foxrain.db-wal')), 'expected a WAL file');
+  let inSnapshot = -1;
+  run(dir, 'v2-good', {
+    onPoint: (p, ctx) => {
+      if (p !== 'after-snapshot-verified' || !ctx.snapshot) return;
+      const s = new Database(ctx.snapshot, { readonly: true });
+      s.pragma(`key='${KEY}'`);
+      inSnapshot = (s.prepare("SELECT COUNT(*) n FROM transactions WHERE transaction_id = 'w1'").get() as { n: number }).n;
+      s.close();
+    },
+  });
+  assert.equal(inSnapshot, 1);
+  assert.equal(readLedger(dir).txns.length, 4);
+});
+
+test('a failed check inside the migration rolls back: nothing changed, read-only', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  const before = sha(join(dir, 'foxrain.db'));
+  const r = run(dir, 'v2-bad-check');
+  assert.equal(r.status, 'read-only');
+  assert.equal('message' in r && r.message, MESSAGES.failed);
+  assert.equal(sha(join(dir, 'foxrain.db')), before);
+  assert.equal(existsSync(markerPath(dir)), false);
+});
+
+test('a migration that changes rows it did not declare is rolled back', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  const r = run(dir, 'v2-deletes');
+  assert.equal(r.status, 'read-only');
+  assert.deepEqual(readLedger(dir).txns, ORIGINAL);
+  assert.equal(readLedger(dir).version, 1);
+});
+
+test('a failed check after commit restores the snapshot', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  const r = run(dir, 'v2-bad-post');
+  assert.equal(r.status, 'read-only');
+  assert.equal('message' in r && r.message, MESSAGES.restored);
+  assert.equal(assertOldOrNew(dir), 1);
+  assert.equal(snapshots(dir).length, 1, 'the snapshot is kept after a restore');
+});
+
+test('running a failing upgrade again gives the same result', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  run(dir, 'v2-bad-post');
+  const first = readLedger(dir);
+  run(dir, 'v2-bad-post');
+  assert.deepEqual(readLedger(dir), first);
+});
+
+test('a failed checkpoint keeps the snapshot and restores', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  const r = run(dir, 'v2-good', { checkpoint: () => ({ busy: 1, log: 5, checkpointed: 2 }) });
+  assert.equal(r.status, 'read-only');
+  assert.equal(assertOldOrNew(dir), 1);
+  assert.equal(snapshots(dir).length, 1);
+});
+
+test('a newer user_version opens nothing and changes nothing', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 99 });
+  const before = sha(join(dir, 'foxrain.db'));
+  const r = run(dir, 'v2-good');
+  assert.equal(r.status, 'newer');
+  assert.equal(sha(join(dir, 'foxrain.db')), before);
+  assert.equal(snapshots(dir).length, 0);
+  assert.equal(existsSync(markerPath(dir)), false);
+});
+
+test('low disk space blocks the upgrade: no marker, no snapshot', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  const r = run(dir, 'v2-good', { freeBytes: () => 10 });
+  assert.equal(r.status, 'read-only');
+  assert.match('message' in r ? r.message : '', /free disk space/);
+  assert.equal(existsSync(markerPath(dir)), false);
+  assert.equal(snapshots(dir).length, 0);
+  assert.equal(readLedger(dir).version, 1);
+});
+
+test('a snapshot that fails to verify blocks the upgrade and is deleted', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  const r = run(dir, 'v2-good', { onPoint: (p, ctx) => p === 'after-vacuum' && ctx.snapshot && truncateSync(ctx.snapshot, 1024) });
+  assert.equal(r.status, 'read-only');
+  assert.equal('message' in r && r.message, MESSAGES.snapshot);
+  assert.equal(snapshots(dir).length, 0);
+  assert.equal(existsSync(markerPath(dir)), false);
+  assert.deepEqual(readLedger(dir).txns, ORIGINAL);
+});
+
+test('only the newest 3 snapshots are kept', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  for (let v = 2; v <= 6; v++) {
+    const r = openLedgerSafely({ dir, key: KEY, migrations: chain(v) });
+    if ('db' in r) r.db?.close();
+    assert.equal(r.status, 'ready');
+  }
+  assert.equal(snapshots(dir).length, 3);
+  assert.equal(readLedger(dir).version, 6);
+});
+
+// ---- concurrent writes (F01) ---------------------------------------------------------------
+
+test('between snapshot and migration a second connection can neither write nor read', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  let write: unknown = null;
+  let read: unknown = null;
+  const r = run(dir, 'v2-bad-post', {
+    onPoint: (p, ctx) => {
+      if (p !== 'after-snapshot-verified') return;
+      const other = new Database(ctx.ledger, { timeout: 0 });
+      other.pragma(`key='${KEY}'`);
+      try {
+        other.exec("INSERT INTO rules (match_field, match_text, category_id) VALUES ('description', 'sneaky', 1)");
+      } catch (e) {
+        write = e;
+      }
+      try {
+        other.prepare('SELECT COUNT(*) FROM rules').get();
+      } catch (e) {
+        read = e;
+      }
+      other.close();
+    },
+  });
+  assert.match(String(write), /locked|busy/i);
+  assert.match(String(read), /locked|busy/i);
+  // Forced restore: no committed write is lost, and the refused one never appeared.
+  assert.equal(r.status, 'read-only');
+  assert.equal(readLedger(dir).rules, 1);
+  assert.deepEqual(readLedger(dir).txns, ORIGINAL);
+});
+
+test('the write gate refuses writes until it is opened, and again once closed', () => {
+  const g = new WriteGate();
+  assert.throws(() => g.assertWritable(), /upgrading/);
+  g.open();
+  g.assertWritable();
+  g.close(MESSAGES.restored);
+  assert.throws(() => g.assertWritable(), /read-only/);
+});
+
+// ---- crashes (F02, fourth audit finding 1) ----------------------------------------------------
+
+const UPGRADE_POINTS = [
+  'locked',
+  'marker-tmp:snapshot',
+  'after-marker',
+  'after-vacuum',
+  'marker-tmp:migrate',
+  'after-snapshot-verified',
+  'mid-transaction',
+  'after-commit',
+  'after-checkpoint-close',
+  'after-post-check',
+  'marker-tmp:verified',
+  'after-verified',
+];
+
+for (const point of UPGRADE_POINTS) {
+  test(`killed at ${point}: the next launch ends with a verified ledger`, () => {
+    const dir = tempDir();
+    makeLedger(dir, { version: 1 });
+    const c = child('upgrade-child.ts', { DIR: dir, SET: 'v2-good', FOXRAIN_TEST_CRASH_AT: point });
+    assert.equal(c.status === 0 && !c.signal, false, `child was not killed at ${point}: ${c.stdout}${c.stderr}`);
+    const r = run(dir, 'v2-good');
+    assert.equal(r.status, 'ready', JSON.stringify(r));
+    assert.equal(assertOldOrNew(dir), 2);
+  });
+}
+
+const RESTORE_POINTS = [
+  'marker-tmp:restore_staging',
+  'restore-during-copy',
+  'restore-after-copy',
+  'restore-after-check',
+  'marker-tmp:restore_replacing',
+  'restore-after-journal-delete',
+  'restore-after-rename',
+  'marker-tmp:restore_verifying',
+  'restore-after-verify',
+  'marker-tmp:restore_done',
+  'restore-before-marker-delete',
+];
+
+for (const point of RESTORE_POINTS) {
+  test(`killed during restore at ${point}: recovery repeats safely`, () => {
+    const dir = tempDir();
+    makeLedger(dir, { version: 1, wal: true });
+    const c = child('upgrade-child.ts', { DIR: dir, SET: 'v2-bad-post', FOXRAIN_TEST_CRASH_AT: point });
+    assert.equal(c.status === 0 && !c.signal, false, `child was not killed at ${point}: ${c.stdout}${c.stderr}`);
+    assert.equal(snapshots(dir).length, 1, 'the snapshot itself must survive');
+    const r = run(dir, 'v2-bad-post');
+    assert.equal(r.status, 'read-only', JSON.stringify(r));
+    assert.equal(assertOldOrNew(dir), 1);
+    // And once more: same result.
+    run(dir, 'v2-bad-post');
+    assert.equal(assertOldOrNew(dir), 1);
+  });
+}
+
+test('a marker with a missing ledger restores it, never creates an empty one', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  child('upgrade-child.ts', { DIR: dir, SET: 'v2-good', FOXRAIN_TEST_CRASH_AT: 'after-commit' });
+  assert.equal(readMarker(dir)?.stage, 'migrate');
+  for (const ext of ['', '-wal', '-shm']) rmSync(join(dir, 'foxrain.db' + ext), { force: true });
+  const r = run(dir, 'v2-good');
+  assert.equal(r.status, 'read-only');
+  assert.equal(assertOldOrNew(dir), 1);
+});
+
+test('a ledger missing with snapshots and no marker opens nothing', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  run(dir, 'v2-good');
+  rmSync(join(dir, 'foxrain.db'));
+  const r = run(dir, 'v2-good');
+  assert.equal(r.status, 'read-only');
+  assert.equal('message' in r && r.message, MESSAGES.missing);
+  assert.equal(existsSync(join(dir, 'foxrain.db')), false);
+});
+
+test('a damaged snapshot during recovery is not used: read-only, nothing guessed', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  child('upgrade-child.ts', { DIR: dir, SET: 'v2-bad-post', FOXRAIN_TEST_CRASH_AT: 'after-commit' });
+  const snap = readMarker(dir)!.snapshot;
+  truncateSync(snap, 2048);
+  const r = run(dir, 'v2-bad-post');
+  assert.equal(r.status, 'read-only');
+  assert.equal('message' in r && r.message, MESSAGES.unconfirmed);
+  assert.ok(existsSync(markerPath(dir)), 'the marker stays until this is fixed');
+});

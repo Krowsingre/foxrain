@@ -24,8 +24,17 @@ export default function App() {
   useEffect(() => {
     fx.setupStatus().then((s) => setConfigured(s.configured));
   }, []);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    fx.ledgerStatus().then((s) => setNotice(s.state === 'read-only' || s.state === 'newer' ? s.message : null));
+  }, []);
   if (configured === null) return null;
-  return configured ? <Shell /> : <Setup onDone={() => setConfigured(true)} />;
+  return (
+    <>
+      {notice && <div className="ledger-notice" role="alert">{notice}</div>}
+      {configured ? <Shell /> : <Setup onDone={() => setConfigured(true)} />}
+    </>
+  );
 }
 
 function Setup({ onDone }: { onDone: () => void }) {

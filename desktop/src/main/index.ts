@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { autoUpdater } from 'electron-updater';
 import * as ledger from '../../../shared/ledger';
+import { MIGRATIONS } from './migrations';
+import { MESSAGES, WriteGate, openLedgerSafely } from './safe-upgrade';
 
 const dataDir = () => app.getPath('userData');
 const file = (name: string) => join(dataDir(), name);
@@ -58,28 +60,63 @@ function writePrefs(p: Partial<Prefs>): Prefs {
 let db: ledger.LedgerDb | null = null;
 let ready: Promise<ledger.LedgerDb> | null = null;
 
-/** The ledger, opened and seeded with the starter categories on first use. */
-function getDb(): Promise<ledger.LedgerDb> {
-  ready ??= (async () => {
-    const d = openDb();
-    await ledger.prepareLedger(d);
-    return d;
-  })();
-  return ready;
-}
+/** Foxrain's own writes wait behind this until the books are open and upgraded (Phase 0). */
+const gate = new WriteGate();
+type LedgerStatus = { state: 'upgrading' | 'ready' | 'read-only' | 'newer'; message: string | null };
+let ledgerStatus: LedgerStatus = { state: 'upgrading', message: null };
 
-function openDb(): ledger.LedgerDb {
-  if (db) return db;
+function dbKey(): string {
   let key = readSecret('db.key');
   if (!key) {
     key = randomBytes(32).toString('hex');
     writeSecret('db.key', key);
   }
-  const sqlite = new Database(file('foxrain.db'));
-  sqlite.pragma(`key='${key}'`); // must come first; key is hex, so no quoting issues
-  sqlite.exec(ledger.SCHEMA);
+  return key;
+}
 
-  db = {
+/**
+ * Opens the books through the safe upgrade, before the window exists. It
+ * runs to the end (or is undone) before any other ledger code runs.
+ */
+function startLedger() {
+  ready = (async () => {
+    const r = openLedgerSafely({ dir: dataDir(), file: 'foxrain.db', key: dbKey(), migrations: MIGRATIONS });
+    if (r.status === 'newer') {
+      ledgerStatus = { state: 'newer', message: r.message };
+      gate.close(r.message);
+      throw new Error(r.message);
+    }
+    if (r.status === 'read-only') {
+      ledgerStatus = { state: 'read-only', message: r.message };
+      gate.close(r.message);
+      if (!r.db) throw new Error(r.message);
+      db = wrap(r.db);
+      return db;
+    }
+    db = wrap(r.db);
+    await ledger.prepareLedger(db);
+    ledgerStatus = { state: 'ready', message: null };
+    gate.open();
+    return db;
+  })();
+  ready.catch(() => undefined);
+}
+
+/** The ledger, once the safe upgrade has finished. */
+function getDb(): Promise<ledger.LedgerDb> {
+  if (!ready) throw new Error(MESSAGES.unconfirmed);
+  return ready;
+}
+
+/** For handlers that change the books: refused while upgrading, read-only or newer. */
+async function getWritableDb(): Promise<ledger.LedgerDb> {
+  const d = await getDb();
+  gate.assertWritable();
+  return d;
+}
+
+function wrap(sqlite: InstanceType<typeof Database>): ledger.LedgerDb {
+  return {
     exec: async (sql) => {
       sqlite.exec(sql);
     },
@@ -100,7 +137,6 @@ function openDb(): ledger.LedgerDb {
       }
     },
   };
-  return db;
 }
 
 function api(): ledger.Api {
@@ -112,6 +148,8 @@ function api(): ledger.Api {
 // ---- IPC ------------------------------------------------------------------------
 
 function handlers() {
+  ipcMain.handle('ledger:status', () => ledgerStatus);
+
   ipcMain.handle('setup:status', () => ({
     configured: !!readSettings() && existsSync(file('app-token')),
     serverUrl: readSettings()?.serverUrl ?? '',
@@ -128,18 +166,18 @@ function handlers() {
 
   ipcMain.handle('bank:linked', async (_e, publicToken: string, institution: string | null) => {
     const a = api();
-    const d = await getDb();
+    const d = await getWritableDb();
     const { item_id } = await a.exchange(publicToken, institution);
     await ledger.saveLinkedItem(d, item_id, institution);
     return ledger.syncItem(d, a, item_id);
   });
 
-  ipcMain.handle('bank:syncAll', async () => ledger.syncAll(await getDb(), api()));
-  ipcMain.handle('bank:sync', async (_e, itemId: string) => ledger.syncBank(await getDb(), api(), itemId));
+  ipcMain.handle('bank:syncAll', async () => ledger.syncAll(await getWritableDb(), api()));
+  ipcMain.handle('bank:sync', async (_e, itemId: string) => ledger.syncBank(await getWritableDb(), api(), itemId));
   ipcMain.handle('bank:lastSynced', async () => ledger.lastSynced(await getDb()));
-  ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getDb(), api()));
+  ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getWritableDb(), api()));
   ipcMain.handle('bank:list', async () => ledger.banks(await getDb()));
-  ipcMain.handle('bank:remove', async (_e, itemId: string) => ledger.removeBank(await getDb(), api(), itemId));
+  ipcMain.handle('bank:remove', async (_e, itemId: string) => ledger.removeBank(await getWritableDb(), api(), itemId));
 
   ipcMain.handle('ledger:transactions', async (_e, filter: ledger.TxnFilter) => ledger.transactions(await getDb(), filter));
   ipcMain.handle('ledger:count', async (_e, filter: ledger.TxnFilter) => ledger.transactionCount(await getDb(), filter));
@@ -147,27 +185,27 @@ function handlers() {
   ipcMain.handle('ledger:months', async () => ledger.ledgerMonths(await getDb()));
   ipcMain.handle('ledger:reviewCounts', async (_e, from: string, to: string) => ledger.reviewCounts(await getDb(), from, to));
   ipcMain.handle('ledger:decideDuplicate', async (_e, id: string, d: 'keep' | 'confirm' | 'reopen') =>
-    ledger.decideDuplicate(await getDb(), id, d));
+    ledger.decideDuplicate(await getWritableDb(), id, d));
   ipcMain.handle('ledger:confirmedDuplicates', async () => ledger.confirmedDuplicates(await getDb()));
   ipcMain.handle('ledger:setNote', async (_e, id: string, note: string) =>
-    ledger.setNote(await getDb(), id, note));
+    ledger.setNote(await getWritableDb(), id, note));
   ipcMain.handle('ledger:categories', async () => ledger.categories(await getDb()));
   ipcMain.handle('ledger:addCategory', async (_e, name: string, kind: ledger.CategoryKind) =>
-    ledger.addCategory(await getDb(), name, kind),
+    ledger.addCategory(await getWritableDb(), name, kind),
   );
   ipcMain.handle('ledger:setCategory', async (_e, txnId: string, categoryId: number | null) =>
-    ledger.setCategory(await getDb(), txnId, categoryId),
+    ledger.setCategory(await getWritableDb(), txnId, categoryId),
   );
   ipcMain.handle('ledger:duplicateCount', async () => ledger.duplicateCount(await getDb()));
   ipcMain.handle('ledger:setNotDuplicate', async (_e, txnId: string, notDuplicate: boolean) =>
-    ledger.setNotDuplicate(await getDb(), txnId, notDuplicate));
+    ledger.setNotDuplicate(await getWritableDb(), txnId, notDuplicate));
   ipcMain.handle('ledger:setBusiness', async (_e, txnId: string, isBusiness: boolean) =>
-    ledger.setBusiness(await getDb(), txnId, isBusiness),
+    ledger.setBusiness(await getWritableDb(), txnId, isBusiness),
   );
 
   ipcMain.handle('rules:list', async () => ledger.rules(await getDb()));
-  ipcMain.handle('rules:add', async (_e, text: string, categoryId: number) => ledger.addRule(await getDb(), text, categoryId));
-  ipcMain.handle('rules:delete', async (_e, id: number) => ledger.deleteRule(await getDb(), id));
+  ipcMain.handle('rules:add', async (_e, text: string, categoryId: number) => ledger.addRule(await getWritableDb(), text, categoryId));
+  ipcMain.handle('rules:delete', async (_e, id: number) => ledger.deleteRule(await getWritableDb(), id));
   ipcMain.handle('rules:preview', async (_e, text: string) => ledger.rulePreview(await getDb(), text));
 
   ipcMain.handle('report:pnl', async (_e, from: string, to: string) => ledger.profitAndLoss(await getDb(), from, to));
@@ -331,11 +369,27 @@ function createWindow() {
   else win.loadFile(join(__dirname, '../renderer/index.html'));
 }
 
-app.whenReady().then(() => {
+// One Foxrain at a time: a second launch focuses the first window and exits,
+// so two copies can never write to the books at once.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const w = BrowserWindow.getAllWindows()[0];
+    if (w) {
+      if (w.isMinimized()) w.restore();
+      w.focus();
+    }
+  });
+  app.whenReady().then(start);
+}
+
+function start() {
   mkdirSync(dataDir(), { recursive: true });
+  startLedger();
   handlers();
   updates();
   createWindow();
-});
+}
 
 app.on('window-all-closed', () => app.quit());

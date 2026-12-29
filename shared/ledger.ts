@@ -500,20 +500,24 @@ export const DEFAULT_CATEGORIES: Omit<Category, 'id'>[] = [
   { name: 'Credit card payment', kind: 'transfer', tax_line: null },
 ];
 
-/** Run after SCHEMA on every open: adds columns that older databases lack, then seeds categories. */
+/** Run after SCHEMA on every open (iPhone) or after the safe upgrade (Windows): adds columns older databases lack (a no-op once upgraded), marks duplicates, seeds categories. */
+/** Columns that older databases may lack. Windows adds them in ledger version 1 (desktop/src/main/migrations.ts). */
+export const LEGACY_COLUMNS: [table: string, column: string, type: string][] = [
+  ['transactions', 'plaid_primary', 'TEXT'],
+  ['transactions', 'plaid_detailed', 'TEXT'],
+  ['transactions', 'duplicate_of', 'TEXT'],
+  ['transactions', 'not_duplicate', 'INTEGER NOT NULL DEFAULT 0'],
+  ['transactions', 'duplicate_confirmed', 'INTEGER NOT NULL DEFAULT 0'],
+  ['transactions', 'category_source', 'TEXT'],
+  ['bank_items', 'last_sync_at', 'TEXT'],
+  ['bank_items', 'last_error', 'TEXT'],
+];
+
 export async function prepareLedger(db: LedgerDb) {
-  const add = async (table: string, column: string, type: string) => {
+  for (const [table, column, type] of LEGACY_COLUMNS) {
     const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
     if (!cols.some((c) => c.name === column)) await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-  };
-  await add('transactions', 'plaid_primary', 'TEXT');
-  await add('transactions', 'plaid_detailed', 'TEXT');
-  await add('transactions', 'duplicate_of', 'TEXT');
-  await add('transactions', 'not_duplicate', 'INTEGER NOT NULL DEFAULT 0');
-  await add('transactions', 'duplicate_confirmed', 'INTEGER NOT NULL DEFAULT 0');
-  await add('transactions', 'category_source', 'TEXT');
-  await add('bank_items', 'last_sync_at', 'TEXT');
-  await add('bank_items', 'last_error', 'TEXT');
+  }
   await markDuplicates(db);
   await seedCategories(db);
 }
