@@ -428,6 +428,17 @@ Checked against `a3c76f5` and `114be2f`. I agree with all 12 findings; the corre
 
 Two notes on the re-audit's test table: "manually cleared category remains blank" fails on the paused draft because that draft didn't include 1A.4 yet; it's specified here and stays a release gate. And the re-audit used Node's SQLite instead of the encrypted driver, so its passes and failures are about ledger logic; the driver-specific behaviour (Phase 0 and 2B) has its own tests above.
 
+## Plans that build on this one
+
+Added 29 December 2026. This section doesn't change any specification above. It records what the [profiles plan](https://github.com/Krowsingre/foxrain/pull/11) and the [savings goals plan](https://github.com/Krowsingre/foxrain/pull/10) need from this one, so those needs are built in from the start.
+
+- **1A.1 (account identity):** merging two accounts, or reversing a merge, runs registered hooks inside the same transaction, so profile memberships, goal pools and allocations move atomically. Each merge decision stores a snapshot that a reversal can restore.
+- **1A.6 (freshness):** `last_success_at` per bank is readable by other modules. Profiles F2 uses it to decide coverage.
+- **Rule 1 (single reporting policy):** once profiles exist, the policy takes a required profile context. With Master selected, it returns the corrected whole-ledger figures.
+- **1B.1, 1B.2 and 1B.3:** profiles rely on the three use states, confirmed transfer pairs and refund links exactly as specified here. Profiles F1 adds a flow type per transaction on top of them.
+- **2A (disconnect):** while profiles exist, Remove bank stays unavailable until Disconnect ships. Disconnect keeps profile memberships and shows the account as Archived.
+- **2B (backup):** the export covers every ledger table by schema, including tables added by later plans (profiles, memberships, preferences, flow types, coverage, balances, goals, commitments, contributions and allocations). The round-trip test fails if any table is missing from the export.
+
 ## Not in this plan
 
 - Plaid webhooks, budgets and tax filing.
