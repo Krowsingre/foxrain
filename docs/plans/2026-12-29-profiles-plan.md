@@ -1,8 +1,8 @@
-# Foxrain profiles plan (revision 2)
+# Foxrain profiles plan (revision 3)
 
 29 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-**For audit. Nothing here is built.** Revision 2 answers the [re-audit of draft 1](#audit-response) (P01 to P08). It also takes over the shared foundations that the [savings goals plan](https://github.com/Krowsingre/foxrain/pull/10) used to define, so neither plan waits on the other (P07). It depends on the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9). The small alignment made there is listed [below](#changes-to-the-next-phase-plan).
+**For audit. Nothing here is built.** Revision 3 answers the [third audit](#third-audit-response-revision-3) (R02, R03, R04 and R08 as they apply to profiles). Revision 2 answers the [re-audit of draft 1](#audit-response) (P01 to P08). It also takes over the shared foundations that the [savings goals plan](https://github.com/Krowsingre/foxrain/pull/10) used to define, so neither plan waits on the other (P07). It depends on the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9). The small alignment made there is listed [below](#changes-to-the-next-phase-plan).
 
 ## What you asked for
 
@@ -90,8 +90,10 @@ Moved here from goals G2 so profiles and goals share one definition.
 
 - **Two cash-flow figures:**
   - **Operating surplus:** earned income plus refunds, minus spending, interest and fees, and debt principal.
-  - **Net movement:** operating surplus plus moved in, minus moved out, plus financing in.
-  - Goals use operating surplus for capacity and net movement for funding (goals G4). Neither figure is called your total financial position.
+  - **Cash change (R02):** the actual change in money held in the profile's **depository** accounts: every posted row on those accounts, including card payments made from them, transfers in and out, and financing received. It reconciles with those accounts' balance changes over the period. Differences, such as pending rows or bank-side adjustments, are shown as their own line. Card accounts are excluded, because a card balance is money owed, not cash.
+  - A card purchase is spending in operating surplus when it's made. Its later payment reduces the paying account's **cash change**. They're two different measures, never two expenses.
+  - Goals use their own capacity base (goals G2: operating surplus plus designated funding, minus committed out). Neither figure is called your total financial position.
+  - Revision 2's "net movement" is replaced by cash change, because it didn't reconcile with any account.
 - **Card payments** are `transfer`, so a card purchase counts once, when it's made.
 - **Data model:** `transactions.flow_type`, `flow_type_source`, `flow_type_decided_at`.
 - **Migration:**
@@ -109,31 +111,36 @@ Moved here from goals G2 so profiles and goals share one definition.
   - Gross income and gross spending are checked separately from net in every case.
 - **Done when:** every report and profile works out its figures from these flow types, and the cross-purpose fixture matches hand computation.
 
-## F2 · Account coverage (moved from goals G0, with G05)
+## F2 · Account coverage (moved from goals G0, with G05 and R04)
 
-- **Server:** `/sync` passes through Plaid's `transactions_update_status` (`NOT_READY`, `INITIAL_UPDATE_COMPLETE` or `HISTORICAL_UPDATE_COMPLETE`), in both the Worker source and the paste-ready `server/dashboard/foxrain-worker.js`. Today both drop it.
-- **Coverage bounds per account.** A completed historical download doesn't prove the earliest complete date by itself, so Foxrain records the evidence:
-  - `history_status` and when it was seen.
-  - `provider_limit_from`: the start of the window requested, 730 days before the first link. That's the most Plaid will return.
-  - `earliest_seen`: the earliest transaction date received.
-  - `covered_from`: once history is complete, the later of `provider_limit_from` and `earliest_seen`. Before `earliest_seen`, Foxrain can't tell a new account from missing history, so those months stay **unavailable**, not zero.
-  - `confirmed_from`: an optional earlier date you confirm from a statement ("I've checked: no activity before this"), with when you confirmed it.
-- **Month states per account:**
-  - `covered`: complete, and can be zero.
-  - `no_activity_confirmed`.
-  - `gap`: a sync failure or a stale account during the month.
-  - `unavailable`: before coverage.
-  - `incomplete`: history not finished.
-- **Freshness:** the last successful sync per bank (next-phase 1A.6). A month is `covered` only if a successful sync happened after it ended.
-- **Data model:** `account_coverage (ledger_account_id, history_status, status_seen_at, provider_limit_from, earliest_seen, covered_from, confirmed_from, confirmed_at)`.
+- **Server:** `/sync` passes through Plaid's `transactions_update_status` (`NOT_READY`, `INITIAL_UPDATE_COMPLETE`, `HISTORICAL_UPDATE_COMPLETE`) in both the Worker source and the paste-ready `server/dashboard/foxrain-worker.js`. Today both drop it.
+- **Coverage is stored as intervals with evidence (R04)**, not as one start date. Each account's timeline is split into intervals, each with a state and the evidence behind it:
+
+| State | Meaning | Evidence | Counts for planning |
+| --- | --- | --- | --- |
+| `provider_limited` | Before the window Plaid was asked for (730 days before the first link) | Request window | No |
+| `unknown_start` | Between the window start and the earliest transaction received. Could be a new account or missing history. | Earliest received date | No, unless confirmed |
+| `opened` | Before the account's opening date, which you confirm or the bank provides | Your confirmation | Real zero |
+| `provider_complete` | Covered by a sync after Plaid reported `HISTORICAL_UPDATE_COMPLETE`, with no recorded failure | Plaid status and sync log | Yes, labelled "according to your bank" |
+| `gap` | A sync failed or the bank was stale during this time | Sync log | No |
+| `gap_closed` | A later successful sync continued from the last good cursor, so Plaid sent every change since the gap. The gap is closed. | Cursor continuity in the sync log | Yes |
+| `confirmed` | You checked a statement for this period (with or without activity) | Your confirmation and date | Yes |
+
+  - The earliest transaction received is **not** evidence of continuous history after it. Continuity comes from Plaid's completion status plus an unbroken cursor sequence in Foxrain's sync log.
+  - A gap closes only through cursor continuity or your confirmation. A later sync that **restarted** the cursor (after a reconnect) leaves the gap open until the reconnect overlap (next-phase 2A.1) is resolved.
+  - **Unknown blocks:** any month with `unknown_start`, `gap` or `provider_limited` in a selected account blocks finish dates in goals and marks reports for that month as having incomplete history.
+  - **Statement confirmation:** for any interval that isn't `provider_complete`, Review offers "I've checked my statement for <account>, <dates>". It records `confirmed`, with the date you confirmed it.
+- **Sync log:** `sync_log (item_id, started_at, finished_at, result, cursor_before, cursor_after, history_status)`. Gaps are worked out from it and are never edited by hand.
+- **Data model:** `coverage_intervals (ledger_account_id, from_date, to_date, state, evidence, source, recorded_at)`. Intervals are never deleted, only superseded, so the evidence trail is kept.
 - **Tests:**
-  - A quiet covered month is $0.
-  - A month before `covered_from` is unavailable.
-  - `INITIAL_UPDATE_COMPLETE` alone gives `incomplete`.
-  - A sync failure inside a month gives `gap`.
-  - A statement confirmation is recorded and widens coverage.
+  - A quiet month inside `provider_complete` counts as $0.
+  - Months in `unknown_start` block.
+  - A failed sync creates a gap, and a later sync from the same cursor closes it.
+  - A cursor restart leaves the gap open.
+  - A statement confirmation turns an interval to `confirmed`.
+  - `INITIAL_UPDATE_COMPLETE` alone doesn't give `provider_complete`.
   - Plaid sandbox items in each state.
-- **Done when:** every account month has one recorded, evidenced state.
+- **Done when:** every account-month has a state backed by recorded evidence, and nothing unknown counts for planning.
 
 ## F3 · Balance records (moved from goals G3.2, with G05)
 
@@ -186,7 +193,7 @@ Moved here from goals G2 so profiles and goals share one definition.
 - **Profiles:**
   - **Master** is built in.
   - Custom profiles can be created, empty or from the Business or Personal template. They can be renamed, reordered and **archived**. Archiving hides a profile from the switcher and keeps everything.
-  - **Deleting** a profile is allowed only when it has no active goals. Foxrain asks you to archive those goals or move each to another profile first. Deleting removes only the profile's memberships and preferences. Its goals' plans, contributions and allocations stay with the archived goals (P01).
+  - **Deleting (R08):** only a profile with **no goals at all**, including archived ones, can be deleted. A profile with any goal history can only be archived, so every goal keeps a valid profile. Foreign keys enforce this. Deleting removes only memberships and preferences.
 - **Membership:**
   - Each custom profile has member accounts, each with a filter: All transactions (default), Business only or Personal only.
   - Removing an account from a profile changes membership only.
@@ -194,33 +201,41 @@ Moved here from goals G2 so profiles and goals share one definition.
 - **Defaults are never changed by membership (P02):**
   - If an account sits in profiles with different filters and its default use isn't Ask, the profile page shows "This account is in Business only and Personal only. Set new transactions to Ask?" with **Set to Ask** and **Keep**. Nothing changes until you choose.
   - Membership never changes past transactions.
-- **Account identity changes (P06).** When next-phase 1A.1 confirms two accounts are the same, or reverses that, profiles follow in the same transaction:
+- **Account identity changes (P06, R03).** When next-phase 1A.1 confirms that two accounts are the same, or reverses that, profiles follow in the same transaction.
+  - **Records keep their source identity.** Every transaction, balance record, coverage interval and contribution keeps the Plaid account it came from (`source_account_id`), next to the permanent identity it now belongs to. A merge changes the permanent identity, not the source.
   - **Merge:**
-    - Memberships, goal pools, allocations and coverage move to the surviving identity.
+    - Memberships, goal pools and contributions move to the surviving identity.
     - The same filter in the same profile becomes one membership.
-    - **Conflicting filters in one profile** (Business only on one copy, Personal only on the other) are kept as a **conflict** and never widened. Each row counts once if it matches either filter. The profile shows "Choose how this account belongs here" until you resolve it.
-    - Balances aren't added together. The surviving identity has one balance, the latest by `source_as_of`.
-  - **Reversal:** the pre-merge memberships, saved with the merge decision, are restored.
+    - **Conflicting filters** in one profile, such as Business only on one copy and Personal only on the other, become a **provisional** membership. The account's rows are at risk in that profile, not counted, until you choose. Foxrain doesn't adopt the union, and it doesn't widen the membership. The profile shows "Choose how this account belongs here".
+    - **Balances:** one balance per source account is kept. The permanent identity shows the newest by `source_as_of` and never adds them together.
+  - **Reversal (split):** Foxrain shows a **preview** before anything changes.
+    - Transactions, balances and coverage go back to their source accounts automatically.
+    - Decisions made after the merge (categories, use, notes) stay on the transactions they were made on.
+    - Memberships go back to the pre-merge snapshot. For any membership you added or changed after the merge, you choose which of the split accounts it applies to.
+    - Contributions held in the merged account after the merge are listed, and you assign each to one of the split accounts. Totals can't exceed each account's verified available funds (goals G3.2), and nothing is duplicated.
+    - Nothing is applied until you confirm the preview.
 - **Remove bank in the profiles release (P01):**
-  - Remove is **unavailable** while profiles exist: "Remove bank isn't available yet. It will come back as Disconnect, which keeps your history."
+  - Remove is **unavailable** while profiles exist: "Remove bank isn't available yet. It will come back as Disconnect, which keeps your history." It's blocked in the **backend**: `removeBank` and the `bank:remove` handler refuse while any custom profile exists. Hiding the button isn't the protection.
   - It returns as Disconnect when next-phase 2A and 2B ship.
   - Archived accounts stay in Master and in their profiles, shown as Archived.
 - **Data model:**
   - `profiles (id, name, kind ['master' | 'custom'], status ['active' | 'archived'], template, sort_order, created_at)`
   - `profile_accounts (profile_id, ledger_account_id, use_filter, added_at, conflict_with)`
-  - `identity_merge_snapshots (merge_decision_id, memberships_json)`
+  - `identity_merge_snapshots (merge_decision_id, memberships_json, created_at)`
+  - `source_account_id` on transactions, balances, coverage intervals and contributions
 - **Migration:** Master is created, with no custom profiles, through Phase 0.
 - **Tests:**
   - Membership changes alter no transaction and no default.
   - Mixed filters prompt for Ask and change nothing until you answer.
-  - Deleting a profile with active goals is refused.
+  - Deleting a profile with any goal, active or archived, is refused. Archiving is offered instead.
   - Archiving keeps everything.
   - Removing a member keeps its transactions in Master.
   - Merge with the same filters.
-  - Merge with conflicting filters: not widened, no doubled balance.
+  - Merge with conflicting filters: provisional, rows at risk, not widened, no doubled balance.
+  - Reversal after edits and contributions made between the merge and the reversal: the preview lists them, and nothing is lost or duplicated.
   - Reversal restores memberships.
   - A reconnect keeps membership.
-  - Remove bank is unavailable.
+  - Remove bank is refused by `removeBank` and by the IPC handler, not just hidden.
 - **Done when:** no profile action can delete or reclassify financial data.
 
 ## P2 · What a profile shows and counts (P05)
@@ -244,7 +259,7 @@ A row that's eligible and visible (or possibly visible) but not classified is **
 | Flow type `undetermined` (for example an unclassified deposit) | Review, at risk if it might be Business | Review, at risk if it might be Personal | **At risk**, not counted. An undecided loan advance never becomes income. |
 | `transfer` (confirmed) | P5 | P5 | Internal |
 
-- Deciding a row anywhere removes it from every Review list.
+- **Review by reason (R08):** each row can have several review reasons, for example undecided use and a possible duplicate. Each reason is resolved on its own. Resolving one removes only that reason from every Review list. The row leaves Review only when no reasons are left. Data model: `review_items (transaction_id, reason, status, resolved_at)`.
 - A profile with no accounts, or no rows in the period, says "No transactions in this profile for this period". It doesn't show zeros as results.
 - **Shared-account balances:** a profile shows a combined balance only if every member uses All transactions and has an eligible balance (F3). Otherwise it says "Includes a shared account. No combined balance." The same rule applies to dashboard tiles, overview totals and goal pools.
 - **Overlap:** two profiles can each count the same account in full. Each profile page shows "Also in: …".
@@ -253,7 +268,7 @@ A row that's eligible and visible (or possibly visible) but not classified is **
   - Overlapping All, Business-only and Personal-only filters.
   - An unclassified transfer and an unclassified refund.
   - An empty profile.
-  - Deciding a row clears every Review list.
+  - Resolving one reason leaves the row's other reasons in Review.
   - Income and spending at risk are kept separate.
   - No combined balance with a filtered member.
 - **Done when:** on the mixed fixture, every profile's counted and at-risk figures match hand computation, and nothing uncertain is counted as confirmed.
@@ -264,13 +279,17 @@ A row that's eligible and visible (or possibly visible) but not classified is **
   - `filterSql` adds the account set and filters from it. The parameter is required, so a call without it won't compile.
   - Global functions (categories, rules, editing one transaction) don't take it, and their screens say so: "Rules apply in every profile".
 - **Windows:** every `ledger:*`, `report:*` and `export:csv` IPC call carries `profile_id`. The main process resolves the memberships snapshot when a request starts and uses it until the request ends.
-- **Stale results:** each request carries a request id and profile id. The window discards a response whose profile isn't the current one, and switching profiles cancels list loads already in progress.
+- **Stale results (R08):**
+  - Each request carries a **generation number** and the profile's **membership version**. The generation goes up on every switch and every reload. The membership version goes up on every membership or filter change.
+  - The window discards a response whose generation isn't the latest, so a switch from A to B and back to A also drops A's old results. It also discards a response whose membership version is out of date.
 - **Bulk actions** (Auto sort, applying a rule, Review decisions) act only on the transaction ids shown and confirmed. A rule preview says how many matches are outside the current profile.
+  - Each preview carries the membership version and a hash of its ids. If either has changed when you confirm, Foxrain shows the new preview instead of applying the old one.
 - **Exports** record `profile_id`, the profile name and the membership snapshot in their header. The file name includes the profile name.
 - **iPhone:** the same context passes through the app's data layer, including refresh-on-focus.
 - **Tests:**
   - A coverage test lists every exported query or report function and every IPC handler, and fails if one lacks the context.
-  - Switching profiles mid-load shows only the new profile.
+  - Switching A to B to A mid-load shows only the latest A results.
+  - A membership change between preview and confirm forces a new preview.
   - A bulk action changes only the selected ids.
   - Export headers carry the snapshot.
   - These checks run through the Electron IPC path and the iPhone data layer.
@@ -280,7 +299,7 @@ A row that's eligible and visible (or possibly visible) but not classified is **
 
 - **Reports per profile:**
   - **Business P&L:** business-use rows in the profile.
-  - **Cash flow:** operating surplus and net movement (F1).
+  - **Cash flow:** operating surplus and cash change (F1).
   - A profile preference picks which one is the headline.
 - **Master:**
   - Master's **Business P&L** is a report inside Master. It's the corrected whole-ledger business P&L after next-phase 1A and 1B, not the 0.7.2 figures.
@@ -313,7 +332,7 @@ For a confirmed `transfer` pair (F1):
 - **Filters:** transfers aren't business or personal, so filters don't hide them.
 - **Owner draw:** Moved out in Business, Moved in in Personal, internal in Master. It's never earned income.
 - **Card payment from an account outside the profile:** shown as "Paid from outside this profile", and not counted.
-- **A pair split across a month end:** each side counts in its own month in each profile, and net movement over the two months adds up.
+- **A pair split across a month end:** each side counts in its own month in each profile, and cash change over the two months reconciles with the balances.
 - **Unpaired possible transfers:** `undetermined`, at risk in every profile that has either account (P2).
 - **Tests:**
   - $500 from Personal to Rainy Day, checked in Personal, Rainy Day and Master.
@@ -334,10 +353,21 @@ Made in [PR #9](https://github.com/Krowsingre/foxrain/pull/9), in a new section,
 - **1A.1:** account identity merges and reversals run caller hooks inside the same transaction, so profiles (P1) and goals can remap atomically. Each merge decision stores a snapshot for reversal.
 - **1A.6:** per-bank freshness exposes `last_success_at` per item for F2.
 - **2A:** while profiles exist, Remove bank stays unavailable until Disconnect ships. Disconnect keeps profile memberships and shows the account as Archived.
-- **2B:** the export covers every ledger table by schema, including profiles, memberships, preferences, flow types, coverage, balances, goals, contributions and allocations. The round-trip test fails if any table is left out.
+- **2B:** every persistent table has a declared backup policy in a versioned allowlist (include, with its columns, or exclude, with a reason). Profiles, memberships, preferences, flow types, coverage intervals, the sync log, balances, review items and every goal table are included. A test fails if a table has no declared policy.
 - **Rule 1:** the single reporting policy takes a required profile context once profiles exist. With Master, it returns the corrected whole-ledger figures.
 
-## Audit response
+## Third audit response (revision 3)
+
+Checked against revision 2 (`5737b64`) and `a3c76f5`. I agree with the findings that apply to profiles. R01, R05, R06 and R07, and the goal parts of R02, are answered in goals revision 6.
+
+| # | Finding | Checked | Response | Where |
+| --- | --- | --- | --- | --- |
+| R02 | Cash vs. economic measures | Yes: "net movement" mixed card payments, financing and transfers and didn't reconcile | Agree. Cash change is defined on depository accounts and reconciles with their balance changes. Operating surplus stays economic. | F1 |
+| R03 | Conflicting filters widened; reversal unsafe | Yes: revision 2 counted rows matching either filter | Agree. Conflicts are provisional and their rows at risk. Records keep their source account. Reversal uses a preview that keeps post-merge edits and assigns contributions. | P1 |
+| R04 | Coverage inferred too confidently | Agree | Coverage intervals with evidence. Gaps close only through cursor continuity or your confirmation. Unknown blocks. | F2 |
+| R08 | Deletion references, review reasons, async staleness, backend block | Yes: revision 2 filtered responses by profile id only | Agree. Profiles with any goal history are only archived. Review reasons are resolved one at a time. Generation numbers and membership versions are checked. Bulk previews are reconfirmed. `removeBank` is refused in the backend. | P1, P2, P3 |
+
+## Audit response (revision 2)
 
 Checked against `a3c76f5`, PR #9 revision 3 and draft 1 (`579e857`). I agree with all eight findings.
 
