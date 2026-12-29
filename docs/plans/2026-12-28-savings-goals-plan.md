@@ -1,8 +1,8 @@
-# Foxrain savings goals plan (revision 2)
+# Foxrain savings goals plan (revision 3)
 
 29 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-**For audit. Nothing here is built.** Revision 2 answers the [audit of draft 1](#audit-response) (14 findings, F01 to F14). This plan is separate from the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9) (revision 3, awaiting review) and doesn't change it. It uses that plan's release template, cross-cutting rules and provenance values (`you`, `rule`, `plaid`, `account`, `legacy`).
+**For audit. Nothing here is built.** Revision 3 puts goals inside **profiles** ([profiles plan](https://github.com/Krowsingre/foxrain/pull/11)): each goal belongs to one profile, and goals are built after profiles. You decided on 29 December 2026 that profiles come first. Revision 2 answered the [audit of draft 1](#audit-response) (14 findings, F01 to F14); its answers are unchanged. This plan is separate from the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9) (revision 3, awaiting review) and doesn't change it. It uses that plan's release template, cross-cutting rules and provenance values (`you`, `rule`, `plaid`, `account`, `legacy`).
 
 ## What you asked for
 
@@ -24,7 +24,8 @@ Checked against `a3c76f5`:
 
 | Release | May start only after |
 | --- | --- |
-| G0, G1, G2 | Next-phase Phases 0, 1A and 1B are **released and their acceptance tests pass** on Windows (and on iPhone for the iPhone version). Not before, and not on today's ledger. |
+| G0, G2 | Next-phase Phases 0, 1A and 1B are **released and their acceptance tests pass** on Windows (and on iPhone for the iPhone version), **and profiles P1 to P5 are released**. Not before, and not on today's ledger. |
+| G1 | Moved to the profiles plan as P2. |
 | G3, G4 (stored goals) | Also **2B** (portable backup, with every goal table in its export) and **2A** (nondestructive disconnect). If G3 is wanted sooner, it must instead block removing any account a goal references and provide a recovery path. The gate is one or the other, decided at G3 review. |
 | Cross-device | Goals are **device-local** on Windows and on iPhone until 2C exists. The screens say "Goals are saved on this device". |
 
@@ -53,23 +54,19 @@ Checked against `a3c76f5`:
 - **Tests:** quiet month with complete history counts as $0; a month before `covered_from` is missing; `INITIAL_UPDATE_COMPLETE` only (not historical) gives no planning; one stale account blocks the month for the selection; a Plaid sandbox item tested in both states.
 - **Done when:** no month is used for planning without coverage on every included account.
 
-## G1 · Personal categories (F09, F10)
+## G1 · Personal categories (moved to profiles P2)
 
-- **Scope:**
-  - Business and personal categories are separate, with stable ids. The same name may exist in both scopes. Uniqueness moves from `name` to `(scope, name)`.
-  - **Personal set:** Housing, Home utilities, Groceries, Household essentials, Dining out, Transport, Personal insurance, Health, Education and childcare, Subscriptions, Shopping, Entertainment, Personal care, Gifts and giving, Debt payments (principal), Interest and fees, Taxes and reserves, Irregular and annual expenses, Other personal; Personal income. Editable, renamable; a category used by any transaction or plan is **archived**, never deleted.
-  - **Compatibility:** a business row only takes a business category, a personal row only a personal one, and transfer categories only fit transfers. Enforced in manual edits, rules (preview and apply, next-phase 1A.5), auto sort, pending-to-posted carry-over, and later imports.
-- **Legacy mixed rows:** existing rows marked personal that carry a business category keep it, marked `legacy`. Review lists them under "Personal transactions with business categories" with a suggested personal category; nothing changes without your confirmation.
-- **Flexibility (F10):** each personal expense category has
-  - a type: **Fixed**, **Needed but flexible**, **Optional**, or **Irregular** (annual or occasional bills, provisioned monthly, see G2), with `flexibility_source` `default` or `you`;
-  - a **protected amount** per month that's never suggested for cutting.
-  - **Unreviewed defaults are cautious:** until you confirm a category, it's treated as Needed but flexible with its whole baseline protected, so nothing is cut that you haven't looked at. A rule or Plaid code that sorts a transaction says nothing about flexibility.
-- **Data model:** `categories.scope`, `categories.archived`, `categories.flexibility`, `categories.flexibility_source`, `categories.protected_cents`, unique `(scope, name)`. Transaction category source gains `legacy` for mixed rows.
-- **Migration:** existing categories become `scope = 'business'` with no report change; personal set added; mixed rows marked; verified by counts inside the Phase 0 transaction.
-- **Tests:** business P&L identical before and after; auto sort, rules and carry-over never put a personal row in a business category or the reverse; a legacy mixed row keeps its category until confirmed; a referenced category can be archived but not deleted; unreviewed categories produce no cuts.
-- **Done when:** every personal row is either in a personal category, uncategorized, or listed for review, and no automatic path crosses scopes.
+Personal categories, flexibility and protected amounts are now [profiles P2](https://github.com/Krowsingre/foxrain/pull/11), because a Personal profile's reports need them before goals do. The specification moved unchanged, including the F09 and F10 answers. Goals use the flexibility, protected amounts and Irregular type from there.
 
 ## G2 · Cash flow and savings capacity (F01, F03, F06, F11)
+
+### Goals belong to a profile
+
+- Every goal has one **profile** and uses only that profile's accounts and transactions, filtered as the profile defines (profiles P3). Changing the goal's profile is a replan.
+- The goal's cash flow is the profile's **cash flow** purpose (profiles P4). Money crossing the profile's edge is "moved in" or "moved out" (profiles P5). For a Rainy Day goal, a transfer in is progress, not income. In Personal it's money moved out, not spending.
+- **Coverage (G0)** applies to the profile's member accounts.
+- **Undecided transactions** on a shared account are at risk in the goal's profile (profiles P3). They make planning provisional, and above 5% of money out they block it (see blocking below).
+- In **Master**, goals see everything counted once.
 
 ### Report purposes (F03)
 
@@ -89,7 +86,7 @@ Each transaction is classified into one **flow type**:
 | Internal transfer between included accounts | Ignored | Next-phase 1B.2 pairing. |
 | Transfer to or from an **account outside the selection** | Out or in, as "moved outside these accounts" | Shown as its own line; a transfer to a savings account you include as the goal pool is a contribution (G3.2), not spending. |
 
-**Default purpose for goals:** `personal_cash_flow`, with owner draws as income. `combined_cash_flow` (business and personal accounts together, business profit not assumed spendable) is an opt-in view. This is open question 1, still yours to decide.
+**Which money a goal counts:** its profile decides (this answers open question 1). Within the profile, the cash-flow flow types above apply. Owner draws count as money in. Business revenue on business accounts counts only if those accounts are in the goal's profile, and the profile's Business P&L is never treated as spendable.
 
 ### Savings capacity (F01)
 
@@ -117,7 +114,7 @@ The audit's example (income $1,000, fixed $400, $600 spent in a different catego
 
 Months are calendar months in the device's local time zone, using the transaction's date as Plaid gives it (no time). The current month is never used for capacity.
 
-- **Data model:** `transactions.flow_type`, `flow_type_source`; `transactions.one_off`, `one_off_reason`, `one_off_decided_at`; `goal_settings (purpose, months_window, accounts_included)`.
+- **Data model:** `transactions.flow_type`, `flow_type_source`; `transactions.one_off`, `one_off_reason`, `one_off_decided_at`; `goal_settings (goal_id, months_window)`; accounts come from the goal's profile.
 - **Export:** the baseline CSV lists every month with coverage status, money in and out by flow type, irregular provision, net, adjusted net, and every one-off with its reason, so the capacity can be rebuilt by hand.
 - **Tests:** rotating categories (audit F01 example) gives $0; irregular pay; an annual bill; a refund-heavy month; loan proceeds not counted as income; owner draw counted; a transfer to an excluded account; a quiet but covered month as $0; a missing month blocks; foreign currency blocks and is never summed; possible duplicates give a range; capacity rebuilt from the export equals the computed value.
 - **Done when:** capacity matches hand computation on every fixture to the cent and can be rebuilt from the export.
@@ -154,7 +151,7 @@ Three separate figures on every goal:
 - **Set aside (actual progress):** money you've assigned to the goal, as **contributions** in a shared **allocation ledger**:
   - A contribution is an entry `(goal, amount, date, source)`. Sources: `manual` (you entered it), `transfer` (a paired transfer into a goal pool account, which you confirm), `adjustment` (a correction you make), `withdrawal` (negative).
   - One pool of money can't be counted twice: the sum of all goals' set-aside amounts drawing on a pool account can't exceed what's been assigned from it, and an assignment can't exceed the account's verified balance.
-- **Account balance (pool):** an eligible account you choose as a goal's pool, with the part of its balance assigned to each goal.
+- **Account balance (pool):** an eligible account you choose as a goal's pool, with the part of its balance assigned to each goal. The account must be in the goal's profile with filter "All transactions". Pool assignments are across all profiles, so goals in different profiles can't claim the same dollars.
   - **Eligible accounts:** depository cash accounts only (checking, savings, money market), with confirmed USD currency. Credit, loan and investment accounts can't be pools.
   - **Balance record:** current and available balance, currency, time observed, and source (`sync` or `balance refresh`). Shown as "Balance as of <time>". A balance older than 3 days is marked stale and doesn't count towards new assignments.
   - **Assignment:** you assign an amount of the balance to each goal (for example $2,000 of $3,500 to "Emergency fund"). Total assigned across goals ≤ the verified balance. If the balance drops below what's assigned, Foxrain flags the goals and asks you to reduce assignments; it doesn't silently reduce progress.
@@ -166,7 +163,7 @@ Three separate figures on every goal:
 
 When you choose a plan, Foxrain stores a **snapshot** that can reproduce it exactly:
 
-- Policy version and purpose; included account ids (permanent ids) and their coverage; the qualifying months and every monthly net; irregular provisions; one-offs used; capacity; currency (USD); uncertainty range.
+- Policy version, the goal's profile id and name, its member accounts (permanent ids) with their transaction filters and coverage; the qualifying months and every monthly net; irregular provisions; one-offs used; capacity; currency (USD); uncertainty range.
 - Per category: id, label at the time, flexibility, protected amount, baseline, cut percentage, limit.
 - Tier, monthly saving, finish month, contribution schedule (expected set-aside by month), the remaining amount at that time.
 - **Exactly one chosen plan per active goal**, enforced by a partial unique index. Replanning creates a new snapshot, marks the old one `superseded` with a link to its successor, and keeps it.
@@ -174,7 +171,7 @@ When you choose a plan, Foxrain stores a **snapshot** that can reproduce it exac
 
 ### Data model
 
-- `goals (id, name, target_cents, target_date, status, created_at, reached_at)`
+- `goals (id, profile_id, name, target_cents, target_date, status, created_at, reached_at)`
 - `goal_plans (id, goal_id, tier, status [suggested, chosen, superseded], superseded_by, snapshot_json, policy_version, computed_at)` with one `chosen` per goal
 - `goal_contributions (id, goal_id, amount_cents, date, source, pool_account_id, transfer_link_id, note, created_at)`
 - `pool_assignments (account_id, goal_id, amount_cents, assigned_at)`
@@ -217,11 +214,14 @@ On every fixture, the three plans, any Deadline plan, finish dates, suggested ta
 
 These are yours to decide. The auditor's recommendation is noted for each.
 
-1. **What a goal counts.** Personal cash flow only, combined, or both? *Auditor recommends:* personal cash flow by default, with money moved from the business counted as income; combined as an opt-in view. Business profit is not assumed spendable. (This revision is written that way, pending your answer.)
+1. ~~**What a goal counts.**~~ **Settled by profiles:** the goal's profile decides. The auditor's point still holds: business profit isn't assumed spendable, and owner draws count as money in.
 2. **Tier percentages.** *Auditor recommends:* keep 50%/10% (Tightest) and 25%/5% (Middle) as editable illustrative defaults, with protected spending and ordered tiers, and the deadline-matching plan calculated separately. This revision adds Easiest at 10%/0% so tiers are always ordered.
 3. **Personal category list.** *Auditor recommends:* add Taxes and reserves, Education and childcare, Household essentials, and Irregular and annual expenses, and keep debt principal and interest separate. This revision includes those.
 
 ## Audit response
+
+Revision 3 doesn't change these answers. G1's answers (F09, F10) now live in profiles P2.
+
 
 Checked against `a3c76f5`, PR #9 revision 3 and draft 1 (`627df0d`). I agree with all 14 findings.
 
