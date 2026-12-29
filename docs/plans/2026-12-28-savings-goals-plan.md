@@ -54,7 +54,7 @@ Each goal has two scopes:
 - **Goal profile:** where the savings build up and progress is measured (G3.2), for example Rainy Day.
 - **Funding source:** the profile whose spare money pays for the goal. By default it's the goal profile, and you can pick another, for example Personal funding a Rainy Day goal.
 
-Capacity always comes from the **funding source's operating surplus** (profiles F1). Transfers from the funding source to the goal profile are contributions, never income. So a Rainy Day profile that holds only a savings account still shows its savings, while Personal shows the capacity that pays into it.
+Capacity always comes from the **funding source's capacity base** *A(m)* below: operating surplus plus designated funding, minus money already committed. Transfers from the funding source to the goal profile are contributions, never income. So a Rainy Day profile that holds only a savings account still shows its savings, while Personal shows the capacity that pays into it.
 
 If you change a goal's funding source, or the membership of either profile, the chosen plan is flagged "The accounts behind this plan changed", with a Re-plan option. A plan is never rewritten without you.
 
