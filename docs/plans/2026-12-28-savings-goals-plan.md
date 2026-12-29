@@ -1,8 +1,8 @@
-# Foxrain savings goals plan (revision 5)
+# Foxrain savings goals plan (revision 6)
 
 29 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-**For audit. Nothing here is built.** Revision 5 fixes the funding check that the third audit found (A01, G3.3). Revision 4 answers the [re-audit of revision 3](#re-audit-response-revision-4) (G01 to G06) and lines up with [profiles revision 2](https://github.com/Krowsingre/foxrain/pull/11). The shared foundations that goals used to define are now profiles F1 to F4: transaction classification, account coverage, balance records and categories. Goals only use them. Revision 2's answers to the [first audit](#first-audit-response-revisions-2-and-3) (F01 to F14) still hold, and the table there shows where each one now lives.
+**For audit. Nothing here is built.** Revision 6 answers the [third audit](#third-audit-response-revision-6) (R01 to R08 as they apply to goals). Revision 5 fixed the funding check that audit's summary described. Revision 4 answers the [re-audit of revision 3](#re-audit-response-revision-4) (G01 to G06) and lines up with [profiles revision 2](https://github.com/Krowsingre/foxrain/pull/11). The shared foundations that goals used to define are now profiles F1 to F4: transaction classification, account coverage, balance records and categories. Goals only use them. Revision 2's answers to the [first audit](#first-audit-response-revisions-2-and-3) (F01 to F14) still hold, and the table there shows where each one now lives.
 
 ## What you asked for
 
@@ -58,23 +58,36 @@ Capacity always comes from the **funding source's operating surplus** (profiles 
 
 If you change a goal's funding source, or the membership of either profile, the chosen plan is flagged "The accounts behind this plan changed", with a Re-plan option. A plan is never rewritten without you.
 
-### Monthly figures
+### Monthly figures (R02)
 
-For each **qualifying month** *m* of the funding source (default window: the last 6 complete calendar months, adjustable from 3 to 12):
+For each **qualifying month** *m* of the funding source, using the default window of the last 6 complete calendar months (adjustable from 3 to 12):
 
-- **Actual net** *A(m)*: operating surplus, from whole monthly totals.
-- **Irregular paid** *I(m)*: spending in Irregular categories that month.
-- **Monthly provision** *P*: the expected monthly cost of Irregular categories (below).
-- **Normalized net** *N(m) = A(m) + I(m) − P* (G01). The bills actually paid are added back before the provision is subtracted, so each bill is counted once.
+- **Operating surplus** *O(m)*: earned income plus refunds, minus spending, interest and fees, and debt principal (profiles F1). It's the economic result, so a card purchase counts once, when it's made.
+- **Designated funding in** *D(m)*: transfers into the funding source that you've marked as **recurring funding**, such as an owner draw from Business. They're not earned income. In Master they're internal, so they never inflate Master's income. Financing (loans, credit advances) can never be designated.
+- **Committed out** *C(m)*: transfers out of the funding source to an account that already funds a chosen goal. That money is spoken for, so it can't support another goal.
+- **Funding capacity base** *A(m) = O(m) + D(m) − C(m)*. This replaces the use of operating surplus alone. In the audit's example, Personal gets $2,000 in owner draws and spends $1,200: *O* is −$1,200, *D* is $2,000, and *A* is $800.
+- **Irregular paid** *I(m)* and the **monthly provision** *P* are covered below.
+- **Normalized net** *N(m) = A(m) + I(m) − P* (G01).
 
-### Provision when history is short (G01)
+Designating a transfer as recurring funding is your decision (source `you`). It stays with matching later transfers by the same pair of accounts until you change it. The capacity screen lists each designated stream and its monthly amounts.
 
-- **12 or more qualifying months in the last 12:** *P* is the irregular total over those months, divided by 12.
-- **Fewer than 12:** *P* is the larger of two figures:
-  - the irregular total over the qualifying months, divided by their number;
-  - your **known bills** (amount and frequency, entered in Categories, for example insurance $1,200 a year), converted to a monthly amount.
-- **No missing months as zero.** If fewer than 12 months qualify and an Irregular category with spending has no known bill, the screen says "Add this bill's yearly amount for a more reliable plan". The figure is still used, marked as an estimate.
-- **Audit example:** twelve months with $500 surplus before irregular bills, and a $400 bill in three of them. Actual nets are $100 three times and $500 nine times, $4,800 a year. *P* = $1,200 ÷ 12 = $100, so every normalized net is $100 + $400 − $100 = $400 or $500 + $0 − $100 = $400, and the year still totals $4,800. Revision 3 subtracted *P* from the actual nets without adding the bills back, which gave $3,600. The test checks the annual total and that no bill is subtracted twice.
+### Provision per obligation (G01, R07)
+
+The provision is worked out **per Irregular category**, and within it **per known bill**, then added up. Taking the larger of two totals could miss a bill, so it's not used.
+
+- **Known bills:** each has an amount, a frequency and a next due date, and is entered in Categories. Foxrain matches each to its observed payments (same category, amount within 10%, date within 15 days of the expected due date). A matched payment counts toward that bill, never twice.
+  - **Provision per known bill:** its amount × 12 ÷ months between payments, ÷ 12. This applies even if the bill hasn't appeared in history yet, which covers upcoming commitments.
+- **Observed spending not matched to a known bill**, per category:
+  - With 12 or more qualifying months in the last 12, the unmatched total ÷ 12.
+  - With fewer, the unmatched total ÷ the number of qualifying months, marked as an estimate, with "Add this bill's yearly amount for a more reliable plan".
+- **P** = the sum of all per-bill and per-category provisions.
+- **Rounding:** each provision is computed in cents. The remainder over 12 months is given one cent at a time to months in calendar order, so 12 monthly provisions add up exactly to the yearly amount. The plan stores every input.
+- **Missing months** are never treated as zero.
+- **Audit example (G01):**
+  - Twelve months with $500 surplus before irregular bills, and a $400 bill in three of them.
+  - Actual nets are $100 three times and $500 nine times, $4,800 a year.
+  - *P* = $1,200 ÷ 12 = $100, so every normalized net is $400 and the year still totals $4,800.
+- **R07 example:** observed irregular spending is car repairs at $600 over 6 months, plus a newly entered $1,200 annual insurance bill not seen yet. *P* = $100 + $100 = $200, not the larger of $100 and $100.
 
 ### Capacity
 
@@ -82,29 +95,33 @@ For each **qualifying month** *m* of the funding source (default window: the las
 - **Capacity** is that statistic applied to the normalized nets *N(m)*, using each month's **lower bound** (below). The median and the actual nets *A(m)* are shown alongside.
 - **Rounding:** cents throughout. *P* is rounded down to the cent, and the remainder over 12 months is spread across the first months, so the annual total is exact.
 
-### Bounds for everything unresolved (G06)
+### Bounds by outcome (G06, R06)
 
-Each qualifying month gets a lower and an upper net. Every unresolved item in the funding source widens them by its amount:
+Each unresolved transaction has a set of **mutually exclusive outcomes**, and each outcome gives a signed effect on *A(m)*. The transaction contributes the **smallest** effect to the lower net and the **largest** to the upper net, **once**, however many reasons it has.
 
-| Unresolved item | Lower net | Upper net |
-| --- | --- | --- |
-| Spending at risk (undecided use, profiles P2) | Counted as spending | Not counted |
-| Income at risk | Not counted | Counted |
-| Possible duplicate spending (next-phase 1A.2) | Counted (both real) | Not counted (a copy) |
-| Possible duplicate income | Not counted | Counted |
-| Orphaned duplicate (next-phase 1A.3a) | Counted | Not counted |
-| Unpaired possible transfer, money out | Counted as spending | Internal |
-| Unpaired possible transfer, money in | Internal | Counted as income |
-| Undetermined flow type | Money out counted as spending, money in not counted | The opposite |
-| Unconfirmed refund suggestion | Not applied | Applied |
-| Conflicting evidence (for example, a possible duplicate that's also a possible transfer) | The worse of the two | The better of the two |
+| Unresolved transaction | Possible outcomes (effect on *A*) |
+| --- | --- |
+| Spending of $x, use undecided (profiles P2) | In this funding source: −x. Not in it: 0 |
+| Income of $x, use undecided | In: +x. Not in: 0 |
+| Possible duplicate spending | Real: −x. Copy: 0 |
+| Possible duplicate income | Real: +x. Copy: 0 |
+| Orphaned duplicate spending | Counted: −x. Excluded: 0 |
+| **Orphaned duplicate income** | Counted: +x. Excluded: 0, so the lower bound is 0 |
+| Unpaired possible transfer out | Spending: −x. Internal: 0. Moved out of the funding source: 0 |
+| Unpaired possible transfer in | Income: +x. Internal: 0. **Designated funding: only if you've designated it** |
+| Undetermined money out | Spending −x, debt principal −x, transfer 0 |
+| Undetermined money in | Earned income +x, **financing 0**, refund +x, transfer 0 |
+| Unconfirmed refund suggestion on $x in | Refund: +x. Something else: the outcomes of undetermined money in |
+| Possible duplicate that may also be a transfer | Real spending −x, copy 0, transfer 0 |
 
-- **Plans use the lower bound.** The screen shows capacity as a range from lower to upper.
-- **Blocking:** no finish dates, and a list of what to review, when any month in the window has:
-  - missing or incomplete coverage (profiles F2);
-  - an amount in an unknown or non-USD currency, which can't be bounded in dollars and is never added to USD figures;
-  - income that can't be bounded, such as an undetermined pending deposit with no final amount.
-- **No percentage thresholds.** Revision 3's 5% rules are gone: they had no defined denominator and failed when spending was zero. The bounds replace them, so a small unresolved amount in a low-surplus month shows up directly in the lower bound.
+- **Each transaction once:** the lower and upper nets are the sum, over unresolved transactions, of their min and max effects. A transaction in two lists (for example, a possible duplicate that's also a possible transfer) is one row with the union of its outcomes.
+- **Conservative financing and debt:** an uncertain deposit is never assumed to be income in the lower bound. An uncertain payment is always assumed to be money out.
+- **Cuts use the same scenario (R06):** G3.1 cuts are worked out on the lower-bound scenario. They apply only to spending that's counted in that scenario, eligible for reduction (profiles F4), and inside the funding source's membership and filters. Spending outside the funding source is never cut.
+- **Plans use the lower bound.** Capacity is shown as a range.
+- **Blocking:** there are no finish dates, and Foxrain lists what to review, when any month in the window has any of these:
+  - coverage that's unknown or has a gap (profiles F2);
+  - an amount in an unknown or non-USD currency;
+  - a transaction whose outcomes can't be stated, such as a pending deposit with no final amount.
 
 ### One-off adjustments
 
@@ -136,7 +153,12 @@ The capacity can be rebuilt from it by hand.
 - Fewer than 12 months, with and without known bills.
 - Nearest rank checked against the audit's $0 example.
 - Irregular pay, a refund-heavy month, a loan advance, an owner draw, and a transfer to an account outside the funding source.
-- Each row of the bounds table, including conflicting evidence.
+- Each row of the outcomes table, including an orphaned duplicate income (lower bound 0), a disputed refund, and a possible duplicate that may also be a transfer (counted once).
+- The audit's owner-draw example: Personal *A* is $800.
+- A designated stream is internal in Master.
+- A transfer out to an account that already funds a goal isn't available capacity.
+- The R07 provision example gives $200.
+- Cents are distributed so that 12 provisions add up exactly.
 - A month with zero spending.
 - Unknown currency blocks and is never summed.
 - Missing coverage blocks.
@@ -184,48 +206,53 @@ These are editable illustrative defaults (decided). Fixed and Irregular categori
 - **Suggested target:** Middle's saving × 12, rounded down to $50. There's no suggestion if Middle saves nothing.
 - **Custom plan:** per-category cuts you choose, still limited by the protected amounts.
 
-### G3.2 · Progress: estimated, set aside, balances
+### G3.2 · Progress: estimated, set aside, balances (R05)
 
 Every goal has three separate figures.
 
 - **Estimated capacity:** from G2. It's always labelled "estimated" and never counts as saved.
-- **Set aside (actual progress):** contributions recorded in a shared allocation ledger.
-  - A contribution is a goal, an amount, a date and a source. Sources are `manual`, `transfer` (a confirmed transfer into a pool account), `adjustment` and `withdrawal` (negative).
-  - **A transfer funds one goal only (G03).** A unique index on `goal_contributions.transfer_link_id` means a transfer that appears in two profiles still can't fund two goals.
-- **Pool accounts:** eligible depository accounts with confirmed USD (profiles F3), in the goal profile with the All transactions filter. You assign part of the balance to each goal.
-  - **Assignment limit:** the total assigned across **all** goals in all profiles can't exceed the account's **available** balance (or the current balance if available is null), minus any amount you mark as reserved for something else.
-  - **Fresh balances only (G05):** an assignment needs a balance whose `source_as_of` is less than 3 days old. An older or undated balance can't back a new assignment.
-  - Nulls never become zero. An unavailable balance shows its last verified value and its date.
-  - If the balance drops below what's assigned, the goals are flagged and you reduce the assignments yourself.
-  - Assignments follow the permanent account identity, including through profile merges (profiles P1).
-- **Starting amount:** one initial contribution. Replanning uses the remaining amount: target minus set aside.
-- **A negative month** doesn't reduce what's set aside. It shows as "Behind plan by $X".
+- **Set aside:** the goal's **contributions**. This is the single source of truth for progress.
+  - Each contribution has a goal, an amount, a date, a source (`manual`, `transfer`, `adjustment` or `withdrawal`) and a **holding account**. The holding account is an eligible pool account in the goal profile with the All transactions filter, or **Outside Foxrain** for money Foxrain can't see.
+  - **A starting amount** is a contribution with a holding account, so it's held to the same limits as everything else.
+  - **One transfer funds one goal.** `transfer_link_id` is unique. If the transfer is later changed or removed by the bank, or its pair is undone, the contribution becomes `needs_review`. It's shown as "unverified" and left out of verified progress until you confirm it, change it or remove it.
+  - **Relinking:** contributions follow the permanent account identity (profiles P1).
+- **Held per account:** for each pool account, the sum of contributions held there, across all goals in all profiles, must not exceed the **verified available funds**:
+  - Plaid's **available** balance, when it's present and fresh (`source_as_of` under 3 days old, profiles F3).
+  - If available is null, **your stated available amount**. You enter it, it's dated, and it can't exceed the current balance. The current balance itself is never substituted.
+  - Otherwise there's no verified amount. New contributions to that account can't be recorded as verified.
+- **Verified vs. last verified:** if funds are stale, disputed, or below what's held, the goal shows "Last verified $X on <date>". It doesn't show current verified savings. Below what's held, Foxrain also flags the goals and asks you to record a withdrawal or move contributions. It never reduces them by itself.
+- **Outside Foxrain** contributions are always shown as "not verified by Foxrain".
+- **Withdrawals** are negative contributions. Replanning uses the remaining amount: target minus verified set aside.
+- **A negative month** doesn't reduce what's set aside. It shows "Behind plan by $X".
 
-### G3.3 · Future money can't be promised twice (G03, A01)
+### G3.3 · Future money can't be promised twice (G03, R01)
 
-When you **choose** a plan, its monthly saving becomes a **commitment** on the accounts of its funding source.
+When you **choose** a plan, its monthly saving becomes a **commitment** on its funding source, from the plan's start month to its finish month.
 
-**Why there's no single shared pool.** Revision 4 treated overlapping funding sources as one pool and checked the total. The re-audit showed that's wrong.
-- Goals 1 and 2 each need $400 from accounts A and B, which together have $500 a month.
-- Goal 3 needs $400 from a profile with B and C, where C adds $1,000 a month.
-- The pooled check approved $1,200 against $1,500. But goals 1 and 2 can only draw on A and B, and $800 doesn't fit in $500.
+**Funding pools (R01).** In the first release, Foxrain doesn't try to divide shared money between overlapping sources:
 
-**The rule (every group of goals).** For every group of chosen goals, including the one being chosen, the group's combined monthly commitment must be no more than the capacity of the accounts that group can draw on. Here, "the accounts the group can draw on" means the union of the group's funding-source accounts, each counted once. Specifically:
-- Capacity is worked out with the G2 method on that set of accounts: the month-by-month lower-bound nets, the nearest-rank 25th percentile, and the cuts.
-- In each category, the cut is the largest cut that any goal in the group requires. A dollar can only be cut once.
-- Goals whose funding accounts don't overlap, directly or through a chain of other goals, are checked separately.
+- A **funding pool** is an exact funding source: one profile, with its member accounts and filters.
+- **Overlap rule:** chosen goals whose funding sources share any account must all use the **same** funding pool. If they don't, the plan can't be chosen. Foxrain says "Car is funded from Personal, which shares Card with Business. Fund both from the same profile, or choose a profile that doesn't share accounts." You can make a profile for the combined pool and fund both goals from it.
+- Because overlapping goals share one pool, an allocation always exists exactly when the pool's check passes. Each goal draws only from its own pool.
+- **Pool check:** the sum of the chosen plans' commitments in each month must not exceed the pool's capacity. Capacity is worked out with all the pool's chosen plans' cuts at once, using the largest cut in each category, because a dollar can only be cut once.
+- **Audit example (R01):**
+  - Goals 1 and 2 are funded by {A, B}. Goal 3 is funded by {B, C}.
+  - The pools share B, so goal 3 can't be chosen while goals 1 and 2 use {A, B}.
+  - Within {A, B}, goals 1 and 2 need $800 against $500, so the second is refused.
+- **Later option, not in the first release:** a pool-by-pool allocation check that lets overlapping pools coexist. It's left out because surplus belongs to sets of accounts, not single accounts, so a per-account split would invent figures. Revision 5's "check every group" rule would be the starting point, and it would need its own audit.
 
-In the example, the group {goal 1, goal 2} needs $800 against $500, so the second of those goals can't be chosen as it is.
+**Commitment lifetime (R07):**
 
-**Why not a flow calculation.** If every account had its own capacity, a maximum-flow check would cover every group at once. Those capacities don't exist. Surplus belongs to a *set* of accounts: income arrives in checking, spending happens on a card, and transfers move money between them. Splitting surplus per account would invent figures. Checking every group gives the same guarantee without that: no group of goals is promised more than the accounts it can reach provide. Because capacity isn't additive across accounts, Foxrain doesn't claim more than that. It doesn't assign particular dollars to particular accounts.
+- **Ends:** a commitment ends at its plan's finish month. It's released when the goal is reached, paused, archived or deleted.
+- **Replanning:** replaces a commitment atomically. The old commitment ends and the new one starts in the same transaction, and the pool check runs on the result.
+- **Final contribution:** capped at the remaining amount.
+- **Deadlines:** checked against the exact date. A month's planned contribution counts at that month's last day, so a goal due 15 March is met only if the plan is complete by the end of February.
 
-**Size limit.** A connected group can have at most 10 chosen goals, which is 1,023 groups to check, each over at most 12 months. Choosing an 11th in the same connected group is refused with "Too many active goals share these accounts. Finish or archive one first." Forecasts don't count towards the limit.
+**When the check fails**, Foxrain names the pool and the shortfall. It offers a smaller monthly amount, a later date, or saving the plan as a **forecast**.
 
-**When the check fails,** the plan can't be chosen as it is. Foxrain names the group that's short and by how much, for example "Emergency fund and Car need $800 a month from Checking and Card, which provide $500". It offers a smaller monthly amount, a later date, or saving the plan as a **forecast**.
+**Forecasts** are plans you haven't chosen, labelled "Forecast · not combined with your other goals". They're never added to anything.
 
-**Forecasts** are plans you haven't chosen. They're labelled "Forecast · not combined with your other goals", and they're never added to anything.
-
-**Rechecking.** Commitments are rechecked whenever history or membership changes. If any group no longer fits, its goals show "Your goals now need more than this money provides", with the group and the shortfall. Nothing is reallocated without you.
+**Rechecks:** after a change to history or membership, every pool is checked again. A pool that no longer fits is flagged, and nothing is reallocated without you.
 
 ### G3.4 · Stored plans
 
@@ -244,11 +271,11 @@ A partial unique index allows **exactly one chosen plan per active goal**. Repla
 
 - `goals (id, profile_id, funding_profile_id, name, target_cents, target_date, status, created_at, reached_at)`
 - `goal_plans (id, goal_id, tier, status [forecast, chosen, superseded], superseded_by, snapshot_json, policy_version, computed_at)`, with at most one `chosen` per goal
-- `goal_commitments (plan_id, pool_key, monthly_cents, from_month)`
-- `goal_contributions (id, goal_id, amount_cents, date, source, pool_account_id, transfer_link_id UNIQUE, note, created_at)`
-- `pool_assignments (ledger_account_id, goal_id, amount_cents, assigned_at, balance_source_as_of)`
-- `pool_reserved (ledger_account_id, amount_cents, note)`
-- `known_bills (category_id, amount_cents, every_months, next_due)`
+- `goal_commitments (plan_id, pool_profile_id, monthly_cents, from_month, to_month, status [active, released], released_reason)`
+- `goal_contributions (id, goal_id, amount_cents, date, source, holding_account_id NULL = outside Foxrain, transfer_link_id UNIQUE, status [verified, needs_review, unverified], note, created_at)`
+- `stated_available (ledger_account_id, amount_cents, stated_at)` (your available amount when the bank gives none)
+- `funding_designations (from_account_id, to_account_id, designated_at, status)`
+- `known_bills (id, category_id, amount_cents, every_months, next_due)`, with `known_bill_matches (bill_id, transaction_id)`
 - Balances use profiles F3 `account_balances`.
 
 ### Failure recovery
@@ -268,7 +295,10 @@ A partial unique index allows **exactly one chosen plan per active goal**. Repla
 - A target that's already met.
 - A target date in the past, exactly on the date, and one cent short.
 - Two goals on one $500 funding source: the second can't be chosen for $500. As forecasts, both are shown, labelled as not combined.
-- **Re-audit A01 example:**
+- **R01:** goal 3 on {B, C} is refused while goals 1 and 2 use {A, B}. Within {A, B}, the second $400 goal is refused. Goals on non-overlapping pools are accepted.
+- **R05:** a null available balance with no stated amount allows no verified contribution, and current is never used. A removed transfer makes its contribution `needs_review`. A starting amount counts toward the account limit. Stale funds show as last verified.
+- **R07:** replanning replaces the commitment atomically. A reached or archived goal releases its commitment. The final contribution is capped. A 15 March deadline needs the plan complete by end of February.
+- **Revision 5 group rule (kept as a test of the later option):**
   - Goals 1 and 2 need $400 each from {A, B}, with capacity $500.
   - Goal 3 needs $400 from {B, C}, with capacity of {A, B, C} $1,500 and of {B, C} $1,000 or more.
   - Result: the group {1, 2} fails at $800 against $500, so the second goal is refused, even though $1,200 fits within $1,500.
@@ -312,6 +342,18 @@ On every fixture, the tiers, the Deadline plan, finish dates, the suggested targ
   - The interface does no calculation.
 
 ---
+
+## Third audit response (revision 6)
+
+Checked against revision 4 (`c5b4abb`), revision 5 (`b691817`) and `a3c76f5`. I agree with every finding that applies to goals. R03, R04 and R08 are answered in profiles revision 3, with the profile parts of R02. The Phase 0 and backup safeguards are in the next-phase plan.
+
+| # | Finding | Checked | Response | Where |
+| --- | --- | --- | --- | --- |
+| R01 | Pooled check approves unfundable goals | Reproduced: $1,200 within $1,500 while goals 1 and 2 need $800 from $500 | Agree. First release: overlapping goals must share one exact funding pool, so an allocation exists exactly when the pool check passes. Per-pool allocation across overlapping pools is a later option. | G3.3 |
+| R02 | Owner-draw funding and cash vs. economic measures | Reproduced: −$1,200 operating surplus, $800 actually available | Agree. Capacity base is operating surplus plus designated funding in, minus committed out. Financing can't be designated. Cash change is defined in profiles F1. | G2, profiles F1 |
+| R05 | Current balance substituted for available; one source of truth | Yes: revision 4 allowed it | Agree. Contributions are the only truth. Held-per-account limit uses available or your stated amount, never current. Changed transfers go to `needs_review`. Last verified is labelled. | G3.2 |
+| R06 | Bounds reversed for orphaned income; double counting | Yes: the orphaned row was spending-only | Agree. Mutually exclusive outcomes with signed effects, each transaction counted once, and cuts in the same scenario. | G2 |
+| R07 | Provision by total; commitment lifetime | Agree | Per-bill and per-category provisions, exact cent distribution, commitment end and release, atomic replanning, exact deadlines. | G2, G3.3 |
 
 ## Re-audit response (revision 4)
 
