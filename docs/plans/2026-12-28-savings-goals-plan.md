@@ -1,8 +1,8 @@
-# Foxrain savings goals plan (revision 7)
+# Foxrain savings goals plan (revision 8)
 
 29 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-**For audit. Nothing here is built.** Revision 7 answers the [fourth audit](#fourth-audit-response-revision-7) (findings 2, 3, 5 and part of 7). Revision 6 answers the [third audit](#third-audit-response-revision-6) (R01 to R08 as they apply to goals). Revision 5 fixed the funding check that audit's summary described. Revision 4 answers the [re-audit of revision 3](#re-audit-response-revision-4) (G01 to G06) and lines up with [profiles revision 2](https://github.com/Krowsingre/foxrain/pull/11). The shared foundations that goals used to define are now profiles F1 to F4: transaction classification, account coverage, balance records and categories. Goals only use them. Revision 2's answers to the [first audit](#first-audit-response-revisions-2-and-3) (F01 to F14) still hold, and the table there shows where each one now lives.
+**For audit. Nothing here is built.** Revision 8 answers the [fifth audit](#fifth-audit-response-revision-8) (findings 5 and 6). Revision 7 answers the [fourth audit](#fourth-audit-response-revision-7) (findings 2, 3, 5 and part of 7). Revision 6 answers the [third audit](#third-audit-response-revision-6) (R01 to R08 as they apply to goals). Revision 5 fixed the funding check that audit's summary described. Revision 4 answers the [re-audit of revision 3](#re-audit-response-revision-4) (G01 to G06) and lines up with [profiles revision 2](https://github.com/Krowsingre/foxrain/pull/11). The shared foundations that goals used to define are now profiles F1 to F4: transaction classification, account coverage, balance records and categories. Goals only use them. Revision 2's answers to the [first audit](#first-audit-response-revisions-2-and-3) (F01 to F14) still hold, and the table there shows where each one now lives.
 
 ## What you asked for
 
@@ -65,16 +65,24 @@ For each **qualifying month** *m* of the funding source, using the default windo
 - **Operating surplus** *O(m)*: earned income plus refunds, minus spending, interest and fees, and debt principal (profiles F1). It's the economic result, so a card purchase counts once, when it's made.
 - **Funding streams (fourth audit finding 2).** A **funding stream** is a recurring transfer you designate between two pools, such as an $800 owner draw from Business to Personal. It has a planned monthly amount *S*, and it always has **two linked effects**:
   - **Reserved out** at the source: −*S* in every month, whether or not the receiving side has a chosen goal.
-  - **Funding in** at the destination: +*S*.
+  - **Funding in** at the destination: only the **supported** part of *S* (fifth audit finding 5, below). Revision 7 counted the full *S*, so a source with $100 of surplus could appear to fund an $800 goal.
   - If both ends are in the same pool, or you're looking at Master, the stream is internal and has no effect.
   - Financing (loans, credit advances) can never be a stream.
+- **Supported amount (fifth audit finding 5).** A stream is only as real as its source's ability to pay it.
+  - For each month *m*, the source's **room before its streams out** is its normalized net *N(m)* worked out without any stream out, in the lower-bound scenario, minus the source's own chosen-goal commitments for that month.
+  - The streams out of that source are then served in the order you designated them: each one's **supported** amount is min(*S*, what's left of the room, but not below $0).
+  - The destination counts only the supported amount as funding in for that month. The unsupported rest is shown as "Not supported by Business's surplus: $700 a month" and is never counted as monthly income.
+  - The source still reserves the full *S*, so its own capacity can go negative and then offers no plans. Its goals are protected whether or not it has any.
+  - **Chained streams** (Business → Personal → Rainy Day) are worked out in order along the chain, so a downstream stream can only pass on what was supported upstream. Streams that form a loop can't be designated: "Personal already funds Business, so Business can't fund Personal."
+  - **Funded from savings instead:** you can choose to fund an unsupported amount from money already held in a source account. That's a one-off **set-aside commitment** against that account's verified available funds minus its reserved amount (G3.2), for the whole length of the plan. It's checked like any other assignment and shown as "from existing savings", never as monthly surplus.
+  - **Audit example:** Business has $100 of surplus a month and an $800 stream to Personal. Supported: $100. Business *A* = $100 − $800 = −$700, so Business offers no plans. Personal counts $100, and an $800 goal is refused unless you fund the other $700 a month from existing savings that cover it.
 - **Moved out** *M(m)*: every other transfer from the pool to your own accounts outside it, designated or not. Money that has left the pool can't fund the pool's goals.
 - **Own goal contributions** *G(m)*: moved-out transfers that are recorded contributions to goals funded **by this pool**. They're added back, because the pool's commitments already account for them (G3.3). Counting them again would be the double count the audit warned about.
 - **Funding capacity base** *A(m) = O(m) + Σ streams in − Σ streams out − M(m) + G(m)*.
   - In history, each month's actual stream transfers are replaced by the planned *S* on **both** sides, so the forecast reflects the arrangement going forward. The actual transfers are shown alongside.
   - **Audit example:** Business earns $1,000 a month and sends an $800 stream to Personal, and neither has other costs. Business *A* = $1,000 − $800 = $200. Personal *A* = $800. Together $1,000, not $1,800.
   - **Third audit's example (R02):** Personal gets $2,000 by stream and spends $1,200: *O* is −$1,200, and *A* is $800.
-  - **Invariant:** for pools that don't share accounts, their capacity bases add up to no more than Master's. This is checked on every fixture.
+  - **Invariant:** for pools that don't share accounts, their capacity bases add up to no more than Master's. This is checked on every fixture. It isn't enough on its own (the fifth audit's −$700 + $800 = $100 example passes it), so a second check is added: **no pool's funding in exceeds what its sources support**.
 - Revision 6's *D(m)* and *C(m)* are replaced: *C(m)* only deducted when the receiving account already funded a chosen goal, which let both pools promise the same money.
 - **Irregular paid** *I(m)* and the **monthly provision** *P* are covered below.
 - **Normalized net** *N(m) = A(m) + I(m) − P* (G01).
@@ -117,7 +125,7 @@ Each unresolved transaction has a set of **mutually exclusive outcomes**, and ea
 | Possible duplicate income | Real: +x. Copy: 0 |
 | Orphaned duplicate spending | Counted: −x. Excluded: 0 |
 | **Orphaned duplicate income** | Counted: +x. Excluded: 0, so the lower bound is 0 |
-| Unpaired possible transfer out | Spending: −x. Internal: 0. Moved out of the funding source: 0 |
+| Unpaired possible transfer out | Spending: −x. Moved out of the pool: −x. Internal to the pool: 0, **only** if a pool account could be the other end. (Revision 7 said "moved out: 0", which contradicted *M(m)*; fifth audit finding 6.) |
 | Unpaired possible transfer in | Income: +x. Internal: 0. **Designated funding: only if you've designated it** |
 | Undetermined money out | Spending −x, debt principal −x, transfer 0 |
 | Undetermined money in | Earned income +x, **financing 0**, refund +x, transfer 0 |
@@ -126,6 +134,7 @@ Each unresolved transaction has a set of **mutually exclusive outcomes**, and ea
 
 - **Whole calculation (fourth audit finding 7):** an outcome's effect is measured on the final normalized net *N(m)*, **including** its effect on irregular paid *I*, the provision *P* (which every month shares) and the eligible cuts. For each month, the lower bound uses each transaction's outcome with the smallest effect on that month. That may be more pessimistic than any single real scenario, and that's the point.
   - Example: an unresolved $600 car repair that might be a duplicate. Real: it adds to *I* and raises *P* by $50 a month in every month. Copy: no effect. The lower bound uses Real.
+- **Transfers out, no double deductions (finding 6):** a confirmed internal pair is 0. A transfer matched to a designated stream counts only through the stream's −*S*, never again in *M(m)*. A recorded own-goal contribution is −x in *M(m)* and +x in *G(m)*. An unpaired possible transfer out is −x in the lower bound.
 - **Each transaction once:** the lower and upper nets are the sum, over unresolved transactions, of their min and max effects. A transaction in two lists (for example, a possible duplicate that's also a possible transfer) is one row with the union of its outcomes.
 - **Conservative financing and debt:** an uncertain deposit is never assumed to be income in the lower bound. An uncertain payment is always assumed to be money out.
 - **Cuts use the same scenario (R06):** G3.1 cuts are worked out on the lower-bound scenario. They apply only to spending that's counted in that scenario, eligible for reduction (profiles F4), and inside the funding source's membership and filters. Spending outside the funding source is never cut.
@@ -319,6 +328,8 @@ A partial unique index allows **exactly one chosen plan per active goal**. Repla
   - **Chained:** Business → Personal $800, Personal → Rainy Day $300 gives $200, $500 and $300, adding up to Business's $1,000.
   - **New stream with no history:** its planned amount is applied to every month on both sides.
   - **Invariant:** disjoint pools never add up to more than Master.
+- **Fifth audit, finding 5:** Business with $100 surplus and an $800 stream: Personal counts $100, and an $800 Personal goal is refused. With $700 a month of verified existing savings set aside for the plan's length, it's accepted and shown as "from existing savings". A chain where the middle pool can't pay passes on only what it received. A stream loop can't be designated. Two streams out of one source are served in the order designated. The source's protection applies with no goals of its own.
+- **Fifth audit, finding 6:** a paired internal transfer gives 0. An unpaired possible transfer out gives −x in the lower bound. A transfer matched to a stream isn't also in *M(m)*. An own-goal contribution nets to 0. No transfer is deducted twice.
   - A contribution transfer to this pool's own goal is not deducted twice.
 - **Fourth audit, finding 5:** a reserved amount lowers what can be held. A stated available amount older than 30 days is stale. An account linked twice counts once. A goal with contributions can be archived, not deleted.
 - **Fourth audit, finding 7:** an unresolved irregular expense that may be a duplicate uses Real in the lower bound, through *P*.
@@ -368,6 +379,15 @@ On every fixture, the tiers, the Deadline plan, finish dates, the suggested targ
   - The interface does no calculation.
 
 ---
+
+## Fifth audit response (revision 8)
+
+Checked against revision 7 (`397e5f2`). I agree with findings 5 and 6, and reproduced both: revision 7 gave Personal $800 of funding from a Business with $100 of surplus, and its bounds table gave 0 to money that *M(m)* counts as −x.
+
+| Finding | Response | Where |
+| --- | --- | --- |
+| 5. Funding streams the source can't afford | Only the supported part counts at the destination, worked out month by month in designation order and along chains; loops refused; unsupported amounts only through set-aside commitments on verified existing savings; new check that funding in never exceeds support | G2 |
+| 6. Uncertain transfers out | Moved out is −x in the lower bound; paired internal 0; stream-matched and own-goal transfers are never deducted twice | G2 bounds |
 
 ## Fourth audit response (revision 7)
 
