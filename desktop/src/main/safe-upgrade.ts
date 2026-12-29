@@ -300,6 +300,8 @@ export function openLedgerSafely(o: Options): OpenResult {
   // Step 1: the marker is read before the ledger is opened or created.
   const marker = readMarker(o.dir);
   if (marker) {
+    // An upgrade started by a newer Foxrain is not this version's to finish or undo.
+    if (marker.to > latestVersion(o.migrations)) return { status: 'newer', message: MESSAGES.newer };
     const r = recover(o, ledger, marker);
     if (r) return r;
   }
@@ -453,12 +455,17 @@ function verifyCommitted(o: Options, ledger: string, marker: Marker, steps: Migr
 }
 
 function finish(o: Options, ledger: string, upgraded: { from: number; to: number }): OpenResult {
-  deleteMarker(o);
-  pruneSnapshots(o);
+  cleanUp(o);
   return { status: 'ready', db: open(ledger, o.key), upgraded };
 }
 
 // ---- recovery ----------------------------------------------------------------------------
+
+/** The upgrade finished and was verified: clean up. The normal open then checks the version again and runs any later migrations. */
+function cleanUp(o: Options) {
+  deleteMarker(o);
+  pruneSnapshots(o);
+}
 
 /** Returns a result, or null to carry on with a normal open (and upgrade). */
 function recover(o: Options, ledger: string, m: Marker): OpenResult | null {
@@ -502,11 +509,15 @@ function recover(o: Options, ledger: string, m: Marker): OpenResult | null {
       const steps = pending(o.migrations, m.from).filter((s) => s.to <= m.to);
       if (!verifyCommitted(o, ledger, m, steps)) return restore(o, ledger, { ...m, reason: 'verification after commit failed' });
       writeMarker(o, { ...m, stage: 'verified' }, ledger);
-      return finish(o, ledger, { from: m.from, to: m.to });
+      cleanUp(o);
+      return null;
     }
 
     case 'verified':
-      return finish(o, ledger, { from: m.from, to: m.to });
+      // Never recreate a missing ledger: put the snapshot back instead.
+      if (!existsSync(ledger)) return restore(o, ledger, { ...m, reason: 'ledger missing' });
+      cleanUp(o);
+      return null;
 
     case 'restore_staging':
     case 'restore_replacing':

@@ -348,3 +348,45 @@ test('a damaged snapshot during recovery is not used: read-only, nothing guessed
   assert.equal('message' in r && r.message, MESSAGES.unconfirmed);
   assert.ok(existsSync(markerPath(dir)), 'the marker stays until this is fixed');
 });
+
+// ---- review fixes: markers from other versions, missing ledger at cleanup ---------------------
+
+test('a marker left by a newer Foxrain is not touched', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  child('upgrade-child.ts', { DIR: dir, SET: 'v2-good', FOXRAIN_TEST_CRASH_AT: 'after-commit' });
+  const before = readFileSync(markerPath(dir), 'utf8');
+  const r = run(dir, 'real'); // this app only knows version 1
+  assert.equal(r.status, 'newer');
+  assert.equal(readFileSync(markerPath(dir), 'utf8'), before);
+});
+
+test('recovering an older upgrade goes on to run the later migrations', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 0 });
+  child('upgrade-child.ts', { DIR: dir, SET: 'real', FOXRAIN_TEST_CRASH_AT: 'after-verified' });
+  assert.equal(readMarker(dir)?.to, 1);
+  const r = run(dir, 'v2-good');
+  assert.equal(r.status, 'ready');
+  assert.equal(assertOldOrNew(dir), 2);
+});
+
+test('recovering a committed older upgrade also runs the later migrations', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 0 });
+  child('upgrade-child.ts', { DIR: dir, SET: 'real', FOXRAIN_TEST_CRASH_AT: 'after-commit' });
+  const r = run(dir, 'v2-good');
+  assert.equal(r.status, 'ready');
+  assert.equal(assertOldOrNew(dir), 2);
+});
+
+test('a verified marker with a missing ledger restores the snapshot, never an empty ledger', () => {
+  const dir = tempDir();
+  makeLedger(dir, { version: 1 });
+  child('upgrade-child.ts', { DIR: dir, SET: 'v2-good', FOXRAIN_TEST_CRASH_AT: 'after-verified' });
+  assert.equal(readMarker(dir)?.stage, 'verified');
+  for (const ext of ['', '-wal', '-shm']) rmSync(join(dir, 'foxrain.db' + ext), { force: true });
+  const r = run(dir, 'v2-good');
+  assert.equal(r.status, 'read-only');
+  assert.equal(assertOldOrNew(dir), 1);
+});
