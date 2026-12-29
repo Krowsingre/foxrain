@@ -1,246 +1,329 @@
-# Foxrain savings goals plan (revision 3)
+# Foxrain savings goals plan (revision 4)
 
 29 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-**For audit. Nothing here is built.** Revision 3 puts goals inside **profiles** ([profiles plan](https://github.com/Krowsingre/foxrain/pull/11)): each goal belongs to one profile, and goals are built after profiles. You decided on 29 December 2026 that profiles come first. Revision 2 answered the [audit of draft 1](#audit-response) (14 findings, F01 to F14); its answers are unchanged. This plan is separate from the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9) (revision 3, awaiting review) and doesn't change it. It uses that plan's release template, cross-cutting rules and provenance values (`you`, `rule`, `plaid`, `account`, `legacy`).
+**For audit. Nothing here is built.** Revision 4 answers the [re-audit of revision 3](#re-audit-response-revision-4) (G01 to G06) and lines up with [profiles revision 2](https://github.com/Krowsingre/foxrain/pull/11). The shared foundations that goals used to define are now profiles F1 to F4: transaction classification, account coverage, balance records and categories. Goals only use them. Revision 2's answers to the [first audit](#first-audit-response-revisions-2-and-3) (F01 to F14) still hold, and the table there shows where each one now lives.
 
 ## What you asked for
 
-Set a financial goal in Foxrain. Using your real income and spending, Foxrain helps you set a reasonable target and offers three plans, from the tightest (most effort, finishes soonest) to the easiest (least effort that's still workable).
+Set a financial goal in Foxrain. From your real income and spending, Foxrain helps you set a reasonable target and offers three plans, from the tightest (most effort, finishes soonest) to the easiest (least effort that still works).
 
-## What the code says today
+## Decided
 
-Checked against `a3c76f5`:
+- **Goals come after profiles** (29 December 2026). Each goal belongs to one profile, which decides which money it sees.
+- **The auditor's answers were approved** (29 December 2026):
+  - **Tier percentages:** illustrative defaults you can edit, limited by protected amounts and calculated month by month (G3.1).
+  - **Personal categories:** the list in profiles F4, including Taxes and reserves, Education and childcare, Household essentials, and Irregular and annual expenses, with debt principal and interest kept separate.
+  - **What a goal counts:** its profile's cash flow. Business profit isn't assumed spendable, and an owner draw is money moved in, not earned income (profiles F1).
 
-| Area | What the code does | Consequence |
-| --- | --- | --- |
-| Categories | A single business (Schedule C) set. `categories.name` is globally unique. `applyRules` and `applyPlaidCategories` fill any blank row without checking `is_business`, so **personal rows may already carry business categories**. | Personal categories need their own identity, and existing mixed rows need review, not silent reclassification (G1). |
-| Totals | The P&L counts business rows only. | Goals need their own report purposes (G2), not personal rows added to the P&L. |
-| History coverage | `ledgerMonths` lists months that have any transaction. The server requests 730 days but passes only `next_cursor` and `has_more` back; Plaid's history-complete status is discarded. | Foxrain can't tell a quiet month from missing history (G0). |
-| Balances | `accounts.current_balance_cents` only, for every account type, with no time, currency or available balance. Plaid can return cached balances. | Balance-based progress needs verified, eligible, timestamped balances (G3.2). |
-| Removing a bank | `removeBank` deletes its accounts and transactions. | Goals can't reference accounts until removal is nondestructive (release gates). |
+No questions are open.
 
-## Release gates (F13)
+## Release gates
 
-| Release | May start only after |
+| Release | May start after |
 | --- | --- |
-| G0, G2 | Next-phase Phases 0, 1A and 1B are **released and their acceptance tests pass** on Windows (and on iPhone for the iPhone version), **and profiles P1 to P5 are released**. Not before, and not on today's ledger. |
-| G1 | Moved to the profiles plan as P2. |
-| G3, G4 (stored goals) | Also **2B** (portable backup, with every goal table in its export) and **2A** (nondestructive disconnect). If G3 is wanted sooner, it must instead block removing any account a goal references and provide a recovery path. The gate is one or the other, decided at G3 review. |
-| Cross-device | Goals are **device-local** on Windows and on iPhone until 2C exists. The screens say "Goals are saved on this device". |
+| G2 (capacity) and G3 (plans) as calculations | Profiles P1 to P5 released, which includes foundations F1 to F4, plus next-phase Phases 0, 1A and 1B |
+| Stored goals (G3.2 to G3.4) and the G4 screens | Also next-phase **2B** (portable backup, with every goal table in its export). Removing a bank is unavailable until **2A**, as profiles P1 already requires |
+| Cross-device | Goals stay on one device until 2C. The screens say "Goals are saved on this device" |
 
 ## Rules for goals
 
-1. **Your history only, on your device.** Integer-cent arithmetic, no AI, no outside service. No transaction or goal data in diagnostic logs (F14).
-2. **Whole months first, then statistics (F01).** Savings capacity comes from complete monthly totals. Category figures explain a plan; they never create money.
-3. **Estimated is never shown as saved (F04).** Projected capacity, money set aside, and account balances are three different things, labelled differently everywhere.
-4. **Gaps block; uncertainty labels (F06).** Missing coverage, unknown currency or a missing account stops planning. Bounded uncertainty gives a conservative range.
-5. **Not financial advice.** Arithmetic on past money, nothing about investing, debt strategy or tax.
-6. **Suggestions, not changes.** A plan never changes a transaction, category or rule.
-7. **No silent inference of past intent** (next-phase rule 5).
+1. **Your history only, on your device.** Integer-cent arithmetic, with no AI and no outside service. No transaction or goal data in logs.
+2. **Whole months first, then statistics.** Every capacity figure is worked out from complete monthly totals for each month, then summarized. Category figures explain a plan and never create money.
+3. **Estimated is never shown as saved.** Projected capacity, money set aside and account balances are three different figures, labelled differently everywhere.
+4. **Uncertainty is bounded or it blocks.** Every unresolved item gets a lower and an upper bound, and plans use the lower one. Anything that can't be bounded blocks finish dates.
+5. **The same money can't be promised twice.** This covers money already saved and future contributions.
+6. **Not financial advice.** Arithmetic on your past money, with nothing on investing, debt strategy or tax.
+7. **Suggestions, not changes.** A plan never changes a transaction, category or rule.
 
 ---
 
-## G0 · History coverage (F02)
+## G0 and G1 · Moved to profiles
 
-- **Scope:** Foxrain knows, per account and per month, whether it has the complete history for that month.
-  - **Server:** `/sync` passes through Plaid's history status from `/transactions/sync` (`transactions_update_status`: `NOT_READY`, `INITIAL_UPDATE_COMPLETE`, `HISTORICAL_UPDATE_COMPLETE`). Both the Worker source and the paste-ready `server/dashboard/foxrain-worker.js` are updated.
-  - **Ledger:** per account, the earliest date covered once history is complete, the time of the last successful sync (next-phase 1A.6), and whether the historical download finished.
-  - **A month counts as covered** for an account when the historical download is complete, the month begins on or after the covered start date, and the account had a successful sync after the month ended. A covered month with no transactions is a real zero. An uncovered month is **missing**, never zero.
-  - **Selected accounts:** a month qualifies for planning only if every included account covers it.
-- **Data model:** `account_coverage (account_id, history_status, covered_from, status_seen_at)`.
-- **Migration:** existing accounts start as `unknown`. The next full sync fills the coverage. Until it does, goals show "Waiting for full history from <bank>".
-- **Failure recovery:** a sync that fails keeps the last known coverage; a stale account (no success in 3 days) makes the current months uncovered.
-- **Tests:** quiet month with complete history counts as $0; a month before `covered_from` is missing; `INITIAL_UPDATE_COMPLETE` only (not historical) gives no planning; one stale account blocks the month for the selection; a Plaid sandbox item tested in both states.
-- **Done when:** no month is used for planning without coverage on every included account.
+- **History coverage:** profiles F2. A month qualifies for a goal only if every account in the goal's funding source is `covered` or `no_activity_confirmed` for that month.
+- **Categories, flexibility and protected amounts:** profiles F4.
+- **Balances:** profiles F3.
+- **Flow types, operating surplus and net movement:** profiles F1.
 
-## G1 · Personal categories (moved to profiles P2)
+## G2 · Savings capacity
 
-Personal categories, flexibility and protected amounts are now [profiles P2](https://github.com/Krowsingre/foxrain/pull/11), because a Personal profile's reports need them before goals do. The specification moved unchanged, including the F09 and F10 answers. Goals use the flexibility, protected amounts and Irregular type from there.
+### Goal profile and funding source (G04)
 
-## G2 · Cash flow and savings capacity (F01, F03, F06, F11)
+Each goal has two scopes:
 
-### Goals belong to a profile
+- **Goal profile:** where the savings build up and progress is measured (G3.2), for example Rainy Day.
+- **Funding source:** the profile whose spare money pays for the goal. By default it's the goal profile, and you can pick another, for example Personal funding a Rainy Day goal.
 
-- Every goal has one **profile** and uses only that profile's accounts and transactions, filtered as the profile defines (profiles P3). Changing the goal's profile is a replan.
-- The goal's cash flow is the profile's **cash flow** purpose (profiles P4). Money crossing the profile's edge is "moved in" or "moved out" (profiles P5). For a Rainy Day goal, a transfer in is progress, not income. In Personal it's money moved out, not spending.
-- **Coverage (G0)** applies to the profile's member accounts.
-- **Undecided transactions** on a shared account are at risk in the goal's profile (profiles P3). They make planning provisional, and above 5% of money out they block it (see blocking below).
-- In **Master**, goals see everything counted once.
+Capacity always comes from the **funding source's operating surplus** (profiles F1). Transfers from the funding source to the goal profile are contributions, never income. So a Rainy Day profile that holds only a savings account still shows its savings, while Personal shows the capacity that pays into it.
 
-### Report purposes (F03)
+If you change a goal's funding source, or the membership of either profile, the chosen plan is flagged "The accounts behind this plan changed", with a Re-plan option. A plan is never rewritten without you.
 
-The next-phase plan's single reporting policy gets an explicit **purpose**: `business_pnl` (today's report, unchanged), `personal_cash_flow`, and `combined_cash_flow`. Eligibility (duplicates, pending, currency, use) is shared; what counts as money in and out differs by purpose.
+### Monthly figures
 
-Each transaction is classified into one **flow type**:
+For each **qualifying month** *m* of the funding source (default window: the last 6 complete calendar months, adjustable from 3 to 12):
 
-| Flow type | Personal cash flow | Notes |
+- **Actual net** *A(m)*: operating surplus, from whole monthly totals.
+- **Irregular paid** *I(m)*: spending in Irregular categories that month.
+- **Monthly provision** *P*: the expected monthly cost of Irregular categories (below).
+- **Normalized net** *N(m) = A(m) + I(m) − P* (G01). The bills actually paid are added back before the provision is subtracted, so each bill is counted once.
+
+### Provision when history is short (G01)
+
+- **12 or more qualifying months in the last 12:** *P* is the irregular total over those months, divided by 12.
+- **Fewer than 12:** *P* is the larger of two figures:
+  - the irregular total over the qualifying months, divided by their number;
+  - your **known bills** (amount and frequency, entered in Categories, for example insurance $1,200 a year), converted to a monthly amount.
+- **No missing months as zero.** If fewer than 12 months qualify and an Irregular category with spending has no known bill, the screen says "Add this bill's yearly amount for a more reliable plan". The figure is still used, marked as an estimate.
+- **Audit example:** twelve months with $500 surplus before irregular bills, and a $400 bill in three of them. Actual nets are $100 three times and $500 nine times, $4,800 a year. *P* = $1,200 ÷ 12 = $100, so every normalized net is $100 + $400 − $100 = $400 or $500 + $0 − $100 = $400, and the year still totals $4,800. Revision 3 subtracted *P* from the actual nets without adding the bills back, which gave $3,600. The test checks the annual total and that no bill is subtracted twice.
+
+### Capacity
+
+- **Statistic: 25th percentile by nearest rank.** Sort the values in cents and take the value at rank ⌈0.25 × n⌉, counting from 1, with no interpolation. The method matters. On the audit's double-subtraction example, nearest rank gives $0 and linear interpolation $300, so the plan names it.
+- **Capacity** is that statistic applied to the normalized nets *N(m)*, using each month's **lower bound** (below). The median and the actual nets *A(m)* are shown alongside.
+- **Rounding:** cents throughout. *P* is rounded down to the cent, and the remainder over 12 months is spread across the first months, so the annual total is exact.
+
+### Bounds for everything unresolved (G06)
+
+Each qualifying month gets a lower and an upper net. Every unresolved item in the funding source widens them by its amount:
+
+| Unresolved item | Lower net | Upper net |
 | --- | --- | --- |
-| Earned income (wages, personal income) | In | |
-| **Owner draw / money from the business** | In | A transfer from a business account to a personal one, or a row you mark. Business revenue itself is **not** personal money. |
-| Refund | Reduces the category it refunds (next-phase 1B.3) | |
-| Loan proceeds, credit advances | Not income | Shown separately as financing. |
-| Debt principal payments | Out, as a **commitment** (Fixed) | |
-| Interest and fees | Out | |
-| Spending | Out, by category | |
-| Internal transfer between included accounts | Ignored | Next-phase 1B.2 pairing. |
-| Transfer to or from an **account outside the selection** | Out or in, as "moved outside these accounts" | Shown as its own line; a transfer to a savings account you include as the goal pool is a contribution (G3.2), not spending. |
+| Spending at risk (undecided use, profiles P2) | Counted as spending | Not counted |
+| Income at risk | Not counted | Counted |
+| Possible duplicate spending (next-phase 1A.2) | Counted (both real) | Not counted (a copy) |
+| Possible duplicate income | Not counted | Counted |
+| Orphaned duplicate (next-phase 1A.3a) | Counted | Not counted |
+| Unpaired possible transfer, money out | Counted as spending | Internal |
+| Unpaired possible transfer, money in | Internal | Counted as income |
+| Undetermined flow type | Money out counted as spending, money in not counted | The opposite |
+| Unconfirmed refund suggestion | Not applied | Applied |
+| Conflicting evidence (for example, a possible duplicate that's also a possible transfer) | The worse of the two | The better of the two |
 
-**Which money a goal counts:** its profile decides (this answers open question 1). Within the profile, the cash-flow flow types above apply. Owner draws count as money in. Business revenue on business accounts counts only if those accounts are in the goal's profile, and the profile's Business P&L is never treated as spendable.
+- **Plans use the lower bound.** The screen shows capacity as a range from lower to upper.
+- **Blocking:** no finish dates, and a list of what to review, when any month in the window has:
+  - missing or incomplete coverage (profiles F2);
+  - an amount in an unknown or non-USD currency, which can't be bounded in dollars and is never added to USD figures;
+  - income that can't be bounded, such as an undetermined pending deposit with no final amount.
+- **No percentage thresholds.** Revision 3's 5% rules are gone: they had no defined denominator and failed when spending was zero. The bounds replace them, so a small unresolved amount in a low-surplus month shows up directly in the lower bound.
 
-### Savings capacity (F01)
+### One-off adjustments
 
-1. For each **qualifying month** (G0), compute the month's **net** = money in − money out, from whole monthly totals for the chosen purpose and accounts.
-2. Add the **irregular provision**: for each Irregular category, its total over the last 12 covered months ÷ 12, subtracted from every month's net (so an annual insurance bill is spread, and a quiet month for it doesn't look like savings).
-3. **Capacity** = the **25th percentile** of the monthly nets (nearest-rank on the sorted cents values, no interpolation), and never more than the median. With uneven income this lands on a weaker month by construction.
-4. Category baselines (median per category) are shown only as context for cuts. The plan text says "Your usual month" from whole months, never from summed category medians.
+- You can mark a transaction **one-off**, with a reason. That's your decision, and it's kept through pending-to-posted, sync, backup and export.
+- A one-off expense is left out of the normalized nets only if its category isn't Irregular. Irregular costs go in the provision instead.
+- One-off income is always left out of capacity.
+- Actual and adjusted capacity are shown side by side. Reports and progress always use actual transactions.
 
-The audit's example (income $1,000, fixed $400, $600 spent in a different category each month) gives nets of $0, $0, $0 and capacity $0. It's a permanent test.
+### Minimum history
 
-### One-off adjustments (F11)
+With fewer than 3 qualifying months in the window there are no plans. The screen says how many months qualify, and which accounts or months are missing.
 
-- You can mark a transaction **one-off** with a reason. It's a decision (`source = 'you'`), carried through pending-to-posted, sync, backup and export.
-- One-off **expenses** are excluded from the adjusted nets only if their category isn't Irregular (repairs and annual bills belong in the provision instead). One-off **income** is always excluded from capacity (never assumed to repeat).
-- The screen shows **actual** and **adjusted** capacity side by side. Reports and goal progress always use actual transactions.
+### Export
 
-### Minimum history and blocking (F06)
+The capacity CSV lists, for each month:
 
-- Fewer than **3 qualifying months** in the window (default the last 6 complete calendar months, 3 to 12): no plans, with the reason.
-- **Blocking gaps** (no plan dates): any included account without coverage, unverified or foreign currency amounts in the window, undecided use above 5% of money out, or unpaired possible transfers above 5% of money out. The screen says what to review.
-- **Bounded uncertainty** (plans shown, as a range): possible duplicates and orphaned duplicates in USD. Capacity is shown as a range from "if they're real" to "if they're copies"; plans use the lower end.
-- Amounts in unknown or other currencies are **never** added to USD figures, including uncertainty.
+- the coverage state of each account;
+- *A(m)*, *I(m)*, *P* and *N(m)*;
+- the lower and upper nets;
+- every unresolved item, with its effect on the bounds;
+- every one-off, with its reason.
 
-### Calendar rules (F08)
+The capacity can be rebuilt from it by hand.
 
-Months are calendar months in the device's local time zone, using the transaction's date as Plaid gives it (no time). The current month is never used for capacity.
+### Tests
 
-- **Data model:** `transactions.flow_type`, `flow_type_source`; `transactions.one_off`, `one_off_reason`, `one_off_decided_at`; `goal_settings (goal_id, months_window)`; accounts come from the goal's profile.
-- **Export:** the baseline CSV lists every month with coverage status, money in and out by flow type, irregular provision, net, adjusted net, and every one-off with its reason, so the capacity can be rebuilt by hand.
-- **Tests:** rotating categories (audit F01 example) gives $0; irregular pay; an annual bill; a refund-heavy month; loan proceeds not counted as income; owner draw counted; a transfer to an excluded account; a quiet but covered month as $0; a missing month blocks; foreign currency blocks and is never summed; possible duplicates give a range; capacity rebuilt from the export equals the computed value.
-- **Done when:** capacity matches hand computation on every fixture to the cent and can be rebuilt from the export.
+- Rotating categories ($1,000 income, $400 fixed, $600 in a different category each month) give $0.
+- The audit's irregular-bill example: every normalized net is $400, the year totals $4,800, and capacity is $400.
+- Fewer than 12 months, with and without known bills.
+- Nearest rank checked against the audit's $0 example.
+- Irregular pay, a refund-heavy month, a loan advance, an owner draw, and a transfer to an account outside the funding source.
+- Each row of the bounds table, including conflicting evidence.
+- A month with zero spending.
+- Unknown currency blocks and is never summed.
+- Missing coverage blocks.
+- Capacity rebuilt from the export equals the computed value.
 
 ## G3 · Goals and plans
 
-### G3.1 · The three plans (F07, F08, F10)
+### G3.1 · The three plans, month by month (G02, G06)
 
-Tiers are **effort levels**, always ordered: Tightest ≥ Middle ≥ Easiest in cuts, so Tightest always finishes soonest.
-
-- **Reducible amount** per category = max(0, baseline − protected amount). Fixed and Irregular categories, unreviewed categories and categories with negative net spending have no reducible amount.
-- **Default cuts** (editable illustrative defaults, open question 2):
+Tiers are **effort levels**:
 
 | Plan | Optional | Needed but flexible |
 | --- | --- | --- |
-| Tightest | 50% of reducible | 10% of reducible |
-| Middle | 25% of reducible | 5% of reducible |
-| Easiest | 10% of reducible | 0% |
+| Tightest | 50% | 10% |
+| Middle | 25% | 5% |
+| Easiest | 10% | 0% |
 
-- **Monthly saving** for a tier = capacity + its cuts, in cents, each cut rounded **down** to the cent.
-- **Finish month** = the first month in which the remaining target is covered, computed by integer division rounded up, starting the month after the plan is chosen. A tier with monthly saving ≤ 0 has **no finish date** ("This plan doesn't save money each month"), never a number.
-- **With a target date:** each tier shows whether it meets it. Separately, Foxrain may show a **Deadline plan**: the smallest equal percentage of optional reducible spending (then flexible, up to the Tightest limits) that meets the date. It's labelled as its own plan, not one of the three, and only shown when it differs from all three. If even Tightest can't meet the date, Foxrain says so and shows the monthly amount the date needs.
-- **Fewer distinct plans:** if two tiers produce the same monthly saving (for example no optional spending), they're shown once with a note, not as fake choices.
-- **Target already met:** no plans; the goal shows as reached.
-- **Invalid dates:** a target date in the past or this month is refused.
-- **Suggested target:** Middle's monthly saving × 12, rounded **down** to $50; none if Middle saves nothing.
-- **Custom plan:** you can edit any category's cut; protected amounts and fixed categories still can't be cut.
+These are editable illustrative defaults (decided). Fixed and Irregular categories, unreviewed categories and protected amounts are never cut.
 
-### G3.2 · Progress: estimated, set aside, and balances (F04, F05)
+**Each tier is applied to each real month, then summarized (G02):**
 
-Three separate figures on every goal:
+- For each qualifying month *m* and category *c*, the **cut** is the tier percentage × max(0, spending in *c* that month − *c*'s protected amount), rounded down to the cent. A category whose spending that month is negative after refunds has no cut.
+- **Tier net:** *T(m)* = that month's lower-bound normalized net + that month's cuts.
+- **Tier monthly saving:** the nearest-rank 25th percentile of *T(m)*.
+- **Only real spending is cut.** In the audit's example (nets $0, $400 and $400; optional spending $0, $200 and $200), Tightest's tier nets are $0, $500 and $500, so its saving is $0.
+- **The order always holds:** each tier's percentages are at least the next tier's in every category, so every *T(m)* is at least as large too, and the percentile keeps that order. Tightest ≥ Middle ≥ Easiest is checked by a property test on random fixtures.
 
-- **Estimated capacity:** from G2. Always labelled "estimated". Never counts as saved.
-- **Set aside (actual progress):** money you've assigned to the goal, as **contributions** in a shared **allocation ledger**:
-  - A contribution is an entry `(goal, amount, date, source)`. Sources: `manual` (you entered it), `transfer` (a paired transfer into a goal pool account, which you confirm), `adjustment` (a correction you make), `withdrawal` (negative).
-  - One pool of money can't be counted twice: the sum of all goals' set-aside amounts drawing on a pool account can't exceed what's been assigned from it, and an assignment can't exceed the account's verified balance.
-- **Account balance (pool):** an eligible account you choose as a goal's pool, with the part of its balance assigned to each goal. The account must be in the goal's profile with filter "All transactions". Pool assignments are across all profiles, so goals in different profiles can't claim the same dollars.
-  - **Eligible accounts:** depository cash accounts only (checking, savings, money market), with confirmed USD currency. Credit, loan and investment accounts can't be pools.
-  - **Balance record:** current and available balance, currency, time observed, and source (`sync` or `balance refresh`). Shown as "Balance as of <time>". A balance older than 3 days is marked stale and doesn't count towards new assignments.
-  - **Assignment:** you assign an amount of the balance to each goal (for example $2,000 of $3,500 to "Emergency fund"). Total assigned across goals ≤ the verified balance. If the balance drops below what's assigned, Foxrain flags the goals and asks you to reduce assignments; it doesn't silently reduce progress.
-  - **Unavailable balance, reconnect, duplicate link, account disconnected:** progress keeps its last verified value with "balance not available since <time>"; never reset to zero. Assignments follow the permanent account identity (next-phase 1A.1).
-- **Starting amount:** an initial contribution, counted once. Replanning uses the **remaining** amount (target − set aside), never the original start.
-- **Negative months** don't reduce set-aside money; they show as "Behind plan by $X" against the plan's expected contributions.
+**Finish dates (G06):**
 
-### G3.3 · Stored plans (F12)
+- A tier's finish date comes from **its own monthly saving**, not the unadjusted capacity. So a negative capacity that the cuts turn positive gets a finish date.
+- A tier that saves nothing or loses money each month has no finish date: "This plan doesn't save money each month". There's never a division by zero.
+- The finish month is the first month whose cumulative planned saving covers the remaining amount, counting from the month after you choose the plan.
 
-When you choose a plan, Foxrain stores a **snapshot** that can reproduce it exactly:
+**Deadline plan (separate):**
 
-- Policy version, the goal's profile id and name, its member accounts (permanent ids) with their transaction filters and coverage; the qualifying months and every monthly net; irregular provisions; one-offs used; capacity; currency (USD); uncertainty range.
-- Per category: id, label at the time, flexibility, protected amount, baseline, cut percentage, limit.
-- Tier, monthly saving, finish month, contribution schedule (expected set-aside by month), the remaining amount at that time.
-- **Exactly one chosen plan per active goal**, enforced by a partial unique index. Replanning creates a new snapshot, marks the old one `superseded` with a link to its successor, and keeps it.
-- **Progress** is measured against the chosen snapshot's schedule. If history is later corrected, Foxrain shows "Your past months changed since this plan was made" with the corrected figures beside the snapshot's, and offers Re-plan. It never rewrites the snapshot.
+- With a target date, Foxrain looks for the smallest equal percentage of optional spending that meets it. If that isn't enough, it adds flexible spending, up to Tightest's limits.
+- It's calculated month by month in the same way, labelled as its own plan, and shown only when it differs from all three tiers.
+- If even Tightest misses the date, Foxrain says so and shows the monthly amount the date needs.
+
+**Other rules:**
+
+- Tiers that give the same saving are shown once, with a note.
+- A target that's already met shows the goal as reached.
+- A target date in the past or in the current month is refused.
+- **Suggested target:** Middle's saving × 12, rounded down to $50. There's no suggestion if Middle saves nothing.
+- **Custom plan:** per-category cuts you choose, still limited by the protected amounts.
+
+### G3.2 · Progress: estimated, set aside, balances
+
+Every goal has three separate figures.
+
+- **Estimated capacity:** from G2. It's always labelled "estimated" and never counts as saved.
+- **Set aside (actual progress):** contributions recorded in a shared allocation ledger.
+  - A contribution is a goal, an amount, a date and a source. Sources are `manual`, `transfer` (a confirmed transfer into a pool account), `adjustment` and `withdrawal` (negative).
+  - **A transfer funds one goal only (G03).** A unique index on `goal_contributions.transfer_link_id` means a transfer that appears in two profiles still can't fund two goals.
+- **Pool accounts:** eligible depository accounts with confirmed USD (profiles F3), in the goal profile with the All transactions filter. You assign part of the balance to each goal.
+  - **Assignment limit:** the total assigned across **all** goals in all profiles can't exceed the account's **available** balance (or the current balance if available is null), minus any amount you mark as reserved for something else.
+  - **Fresh balances only (G05):** an assignment needs a balance whose `source_as_of` is less than 3 days old. An older or undated balance can't back a new assignment.
+  - Nulls never become zero. An unavailable balance shows its last verified value and its date.
+  - If the balance drops below what's assigned, the goals are flagged and you reduce the assignments yourself.
+  - Assignments follow the permanent account identity, including through profile merges (profiles P1).
+- **Starting amount:** one initial contribution. Replanning uses the remaining amount: target minus set aside.
+- **A negative month** doesn't reduce what's set aside. It shows as "Behind plan by $X".
+
+### G3.3 · Future money can't be promised twice (G03)
+
+When you **choose** a plan, its monthly saving becomes a **commitment** on its funding source. Before a plan can be chosen:
+
+1. Funding sources whose profiles share any account are treated as **one pool**: the union of their accounts (Master if needed), each counted once.
+2. Foxrain works out the pool's capacity month by month with **all chosen plans' cuts at once**. In each category it takes the largest cut any chosen plan requires, because a dollar can only be cut once.
+3. The sum of the commitments must not exceed that capacity. If it would, the plan can't be chosen as it is. Foxrain shows the shortfall and offers a smaller monthly amount, a later date, or saving the plan as a **forecast**.
+
+A forecast is a plan you haven't chosen. It's labelled "Forecast · not combined with your other goals" and is never added to anything.
+
+Commitments are rechecked whenever history or membership changes. If they no longer fit, the affected goals show "Your goals now need more than this money provides". Nothing is reallocated without you.
+
+### G3.4 · Stored plans
+
+A chosen plan stores a snapshot that reproduces it exactly:
+
+- The policy version and the percentile method.
+- For the goal profile and the funding source: ids, names, member accounts with their filters, and coverage states.
+- For every qualifying month: *A(m)*, *I(m)*, *P*, *N(m)*, the bounds and *T(m)*.
+- The one-offs and known bills used, the capacity and its range, and the currency (USD).
+- For each category: id, label at the time, flexibility, protected amount, monthly spending and cut.
+- The tier, monthly saving, finish month, contribution schedule, remaining amount, and the commitments in place when it was chosen.
+
+A partial unique index allows **exactly one chosen plan per active goal**. Replanning supersedes the old plan and keeps it. Progress is measured against the snapshot. Corrected figures appear beside it with a Re-plan option, and the snapshot is never rewritten.
 
 ### Data model
 
-- `goals (id, profile_id, name, target_cents, target_date, status, created_at, reached_at)`
-- `goal_plans (id, goal_id, tier, status [suggested, chosen, superseded], superseded_by, snapshot_json, policy_version, computed_at)` with one `chosen` per goal
-- `goal_contributions (id, goal_id, amount_cents, date, source, pool_account_id, transfer_link_id, note, created_at)`
-- `pool_assignments (account_id, goal_id, amount_cents, assigned_at)`
-- `account_balances (account_id, current_cents, available_cents, currency_code, observed_at, source)`
+- `goals (id, profile_id, funding_profile_id, name, target_cents, target_date, status, created_at, reached_at)`
+- `goal_plans (id, goal_id, tier, status [forecast, chosen, superseded], superseded_by, snapshot_json, policy_version, computed_at)`, with at most one `chosen` per goal
+- `goal_commitments (plan_id, pool_key, monthly_cents, from_month)`
+- `goal_contributions (id, goal_id, amount_cents, date, source, pool_account_id, transfer_link_id UNIQUE, note, created_at)`
+- `pool_assignments (ledger_account_id, goal_id, amount_cents, assigned_at, balance_source_as_of)`
+- `pool_reserved (ledger_account_id, amount_cents, note)`
+- `known_bills (category_id, amount_cents, every_months, next_due)`
+- Balances use profiles F3 `account_balances`.
 
 ### Failure recovery
 
-Goal tables are added through a Phase 0 upgrade. Deleting a goal asks first, keeps its contributions in history, and releases its pool assignments. All goal tables are in the 2B backup export.
+- Goal tables are added through a Phase 0 upgrade.
+- Choosing a plan (the commitment check and the snapshot write) happens in one transaction.
+- Deleting a goal asks first, keeps its contributions, and releases its assignments and commitments.
+- Every goal table is in the 2B export.
 
-### Tests (F08 edge cases included)
+### Tests
 
-- Tier ordering holds on random fixtures (property test: Tightest saving ≥ Middle ≥ Easiest), including the audit's F07 example ($400 optional, $100 flexible, $180 needed): Easiest no longer exceeds Middle; a Deadline plan is shown separately.
-- Capacity 0 and negative: no finish dates, no division by zero.
-- Target already met; target date in the past; exactly on the date; one cent short.
-- Suggested target rounds down.
-- Protected amounts, fixed, irregular, unreviewed and negative categories are never cut.
-- Two goals on one $500 surplus: neither shows it as saved; two goals on one pool can't be assigned more than the balance.
-- Credit account can't be a pool; stale balance doesn't count for new assignments; unavailable balance keeps last value.
-- Withdrawal reduces set-aside; replanning uses the remaining amount.
-- Snapshot reproduces the plan after a category rename, a flexibility change and a history correction.
+- Tier ordering on random fixtures, including the first audit's example ($400 optional, $100 flexible, $180 needed).
+- The re-audit's month-by-month example: Tightest saves $0.
+- A negative capacity that the cuts turn positive gets a finish date.
+- Zero spending.
+- Unknown income and unknown currency block.
+- A target that's already met.
+- A target date in the past, exactly on the date, and one cent short.
+- Two goals on one $500 funding source: the second can't be chosen for $500. As forecasts, both are shown, labelled as not combined.
+- Two goals funded from overlapping profiles are checked as one pool.
+- One transfer can't fund two goals.
+- Assignments over the available balance are refused.
+- A stale or undated balance can't back an assignment.
+- A null balance stays null.
+- A Rainy Day goal funded from Personal uses Personal's capacity, and its transfers count as contributions, not income.
+- A change to the funding source or membership flags the plan without changing it.
+- A snapshot reproduces its plan after a category rename, a flexibility change and a history correction.
 - Only one chosen plan per goal.
 
 ### Done when
 
-On every fixture, the three plans, any Deadline plan, finish dates, suggested target and progress figures match the hand computation, and no screen shows estimated capacity as saved money.
+On every fixture, the tiers, the Deadline plan, finish dates, the suggested target, commitments and progress all match hand computation. No screen shows estimated money as saved, and no money is promised twice.
 
-## G4 · Screens and real entry points (F14)
+## G4 · Screens and real entry points
 
-- **Windows:** a Goals page (list, New goal, three plans side by side with their cuts, Deadline plan when it applies, set-aside and balance figures, monthly on-track view). **iPhone:** the same page, one plan per card. Categories page gets Scope, Flexibility and Protected amount. Plain labels throughout.
-- **Tests beyond the shared fixtures:**
-  - The Electron IPC path end to end (main-process handlers on the encrypted `better-sqlite3-multiple-ciphers` database, including the Phase 0 upgrade that adds goal tables).
-  - The iPhone database path on a development build (expo-sqlite with SQLCipher).
-  - A Plaid sandbox item: incomplete initial history (`INITIAL_UPDATE_COMPLETE`), balance unavailable, transactions modified and removed after a plan is chosen.
-  - Synthetic fixtures and sandbox checks are kept separate. No real transaction or goal data in test output, logs or crash reports.
-  - The interface does no calculation; numbers only come from G2 and G3 functions.
+- **Windows:** a Goals page in each profile, with:
+  - the list of goals;
+  - New goal (name, target, optional date, funding source, starting amount);
+  - the three plans side by side, with the cuts for each month available;
+  - the Deadline plan when it applies;
+  - the estimated, set aside and balance figures;
+  - the commitment check;
+  - the monthly on-track view.
+- **iPhone:** the same page, with one plan per card.
+- **Categories page:** known bills for Irregular categories.
+- Plain labels throughout.
+- **Tests beyond the fixtures:**
+  - The Electron IPC path end to end on the encrypted database, including the upgrade that adds goal tables.
+  - The iPhone data layer on a development build.
+  - A Plaid sandbox item with incomplete history, an unavailable balance, and transactions changed and removed after a plan is chosen.
+  - Synthetic fixtures are kept separate from sandbox checks.
+  - No real data in test output or logs.
+  - The interface does no calculation.
 
 ---
 
-## Open questions for you
+## Re-audit response (revision 4)
 
-These are yours to decide. The auditor's recommendation is noted for each.
-
-1. ~~**What a goal counts.**~~ **Settled by profiles:** the goal's profile decides. The auditor's point still holds: business profit isn't assumed spendable, and owner draws count as money in.
-2. **Tier percentages.** *Auditor recommends:* keep 50%/10% (Tightest) and 25%/5% (Middle) as editable illustrative defaults, with protected spending and ordered tiers, and the deadline-matching plan calculated separately. This revision adds Easiest at 10%/0% so tiers are always ordered.
-3. **Personal category list.** *Auditor recommends:* add Taxes and reserves, Education and childcare, Household essentials, and Irregular and annual expenses, and keep debt principal and interest separate. This revision includes those.
-
-## Audit response
-
-Revision 3 doesn't change these answers. G1's answers (F09, F10) now live in profiles P2.
-
-
-Checked against `a3c76f5`, PR #9 revision 3 and draft 1 (`627df0d`). I agree with all 14 findings.
+Checked against revision 3 (`bc7a361`), profiles draft 1 and `a3c76f5`. I agree with all six findings.
 
 | # | Finding | Checked | Response | Where |
 | --- | --- | --- | --- | --- |
-| F01 | Category medians invent money | Arithmetic reproduced: $600 vs $0 | Agree; draft 1's method was wrong. Capacity from whole monthly nets (25th percentile, irregular provision). Audit example is a test. | G2 |
-| F02 | Dates don't prove history | Yes: `ledgerMonths` uses distinct dates; the server drops Plaid's history status | Agree. G0 coverage per account and month; missing ≠ zero. | G0 |
-| F03 | Cash flow is not P&L | Yes: totals are business-only | Agree. Report purposes and flow types; owner draws; financing and commitments separate. | G2 |
-| F04 | Estimated surplus isn't progress | By design of draft 1 | Agree. Allocation ledger, one pool counted once, estimated vs set aside vs balance. | G3.2 |
-| F05 | Balances unverified | Yes: only `current_balance_cents`, any account type | Agree. Depository and USD only, timestamped, assignments, no reset on gaps. | G3.2 |
-| F06 | Some gaps must block | Agree | Blocking vs bounded; no mixing currencies. | G2 |
-| F07 | Tiers not ordered | Reproduced the $400/$100/$180 example | Agree. Effort tiers always ordered; Deadline plan separate. | G3.1 |
-| F08 | Edge-case arithmetic | Agree | Integer cents, round down, no finish date at ≤ 0, remaining amount on replan, calendar rules. | G2, G3.1 |
-| F09 | Personal rows may already have business categories | Yes: `applyRules` and `applyPlaidCategories` ignore `is_business`; `name` is globally unique | Agree. Scoped ids, legacy mixed rows for review, compatibility everywhere, archive not delete. | G1 |
-| F10 | Flexibility too broad | Agree | Protected amounts, cautious unreviewed defaults, Irregular type, no cuts on negative spending. | G1, G3.1 |
-| F11 | One-offs inflate capacity | Agree | Irregular provision; one-off income always excluded; actual vs adjusted shown; one-offs are decisions. | G2 |
-| F12 | Frozen plans incomplete | Agree | Full snapshot, one chosen plan per goal, supersession kept. | G3.3 |
-| F13 | Release gates | Yes: `removeBank` deletes accounts and transactions | Agree. G0–G2 after Phases 0, 1A, 1B ship; G3 after 2B and 2A or an account-removal block. Device-local until 2C. | Release gates |
-| F14 | Real entry points | Agree | IPC and iPhone paths, encrypted drivers, Plaid sandbox, no sensitive logs. | G4 |
+| G01 | Irregular bills subtracted twice | Reproduced. Nearest rank gives $0, linear interpolation $300, so the method is now named | Agree. *N(m) = A(m) + I(m) − P*, with a provision rule for short history and known bills. Nearest rank specified | G2 |
+| G02 | Cuts on spending that isn't there | Reproduced the $0/$400/$400 example | Agree. Cuts are applied to each real month, then the percentile is taken. Ordering is still guaranteed | G3.1 |
+| G03 | The same future savings promised twice | By design of revision 3 | Agree. Commitments with a combined check across overlapping funding pools, forecasts labelled as not combined, one goal per transfer | G3.2, G3.3 |
+| G04 | Goal scope vs funding source | Agree | A separate goal profile and funding source. Transfers count as contributions. Changes flag the plan | G2 |
+| G05 | Coverage and balance evidence | Agree | Coverage bounds and statement confirmation (profiles F2). Balance freshness from `source_as_of`, available balance, reserved amounts, nulls kept (profiles F3, G3.2) | Profiles F2 and F3, G3.2 |
+| G06 | Uncertainty bounds and finish-date edge cases | Agree. Revision 3's "zero capacity means no finish date" contradicted its own formula | Bounds for every unresolved item replace the 5% thresholds. Finish dates come from each tier's own saving | G2, G3.1 |
+
+## First audit response (revisions 2 and 3)
+
+These answers still hold. Where a section has moved, the table shows where it is now.
+
+| # | Finding | Now in |
+| --- | --- | --- |
+| F01 | Category medians invented money | G2 (whole months) |
+| F02 | Dates don't prove history | Profiles F2 |
+| F03 | Cash flow isn't P&L | Profiles F1, G2 |
+| F04 | Estimated surplus isn't progress | G3.2 |
+| F05 | Balances unverified | Profiles F3, G3.2 |
+| F06 | Some gaps must block | G2 (bounds and blocking) |
+| F07 | Tiers not ordered | G3.1 |
+| F08 | Edge-case arithmetic | G2, G3.1 |
+| F09 | Personal rows with business categories | Profiles F4 |
+| F10 | Flexibility too broad | Profiles F4, G3.1 |
+| F11 | One-offs inflate capacity | G2 |
+| F12 | Frozen plans incomplete | G3.4 |
+| F13 | Release gates | Release gates; profiles P1 (Remove bank) |
+| F14 | Real entry points | G4 |
 
 ## Not in this plan
 
