@@ -11,7 +11,8 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { autoUpdater } from 'electron-updater';
 import * as ledger from '../../../shared/ledger';
 import { MIGRATIONS } from './migrations';
-import { MESSAGES, WriteGate, openLedgerSafely } from './safe-upgrade';
+import { MESSAGES, WriteGate } from './safe-upgrade';
+import { failedMessage, openBooks, type Books, type BooksState } from './ledger-startup';
 
 const dataDir = () => app.getPath('userData');
 const file = (name: string) => join(dataDir(), name);
@@ -62,7 +63,7 @@ let ready: Promise<ledger.LedgerDb> | null = null;
 
 /** Foxrain's own writes wait behind this until the books are open and upgraded (Phase 0). */
 const gate = new WriteGate();
-type LedgerStatus = { state: 'upgrading' | 'ready' | 'read-only' | 'newer'; message: string | null };
+type LedgerStatus = { state: 'upgrading' | BooksState; message: string | null };
 let ledgerStatus: LedgerStatus = { state: 'upgrading', message: null };
 
 function dbKey(): string {
@@ -75,28 +76,27 @@ function dbKey(): string {
 }
 
 /**
- * Opens the books through the safe upgrade, before the window exists. It
- * runs to the end (or is undone) before any other ledger code runs.
+ * Opens the books through the safe upgrade, before the window exists. Nothing
+ * else writes on open: duplicates are worked out after a sync, and the
+ * starter categories are written inside the upgrade (ledger version 2).
  */
 function startLedger() {
   ready = (async () => {
-    const r = openLedgerSafely({ dir: dataDir(), file: 'foxrain.db', key: dbKey(), migrations: MIGRATIONS });
-    if (r.status === 'newer') {
-      ledgerStatus = { state: 'newer', message: r.message };
-      gate.close(r.message);
-      throw new Error(r.message);
+    let books: Books;
+    try {
+      books = openBooks({ dir: dataDir(), key: dbKey(), migrations: MIGRATIONS });
+    } catch {
+      books = { state: 'failed', db: null, message: failedMessage(dataDir()) };
     }
-    if (r.status === 'read-only') {
-      ledgerStatus = { state: 'read-only', message: r.message };
-      gate.close(r.message);
-      if (!r.db) throw new Error(r.message);
-      db = wrap(r.db);
+    ledgerStatus = { state: books.state, message: books.message };
+    if (books.state === 'ready' && books.db) {
+      db = wrap(books.db);
+      gate.open();
       return db;
     }
-    db = wrap(r.db);
-    await ledger.prepareLedger(db);
-    ledgerStatus = { state: 'ready', message: null };
-    gate.open();
+    gate.close(books.message ?? failedMessage(dataDir()));
+    if (!books.db) throw new Error(books.message ?? failedMessage(dataDir()));
+    db = wrap(books.db);
     return db;
   })();
   ready.catch(() => undefined);

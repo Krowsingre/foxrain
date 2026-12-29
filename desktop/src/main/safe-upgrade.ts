@@ -38,6 +38,8 @@ export type Migration = {
   up: (db: Sqlite) => void;
   /** Tables whose existing rows this migration is allowed to change (default: none). */
   changesRowsIn?: string[];
+  /** Tables this migration may fill only if they were empty; otherwise their rows must not change. */
+  fillsEmpty?: string[];
   /** Extra checks after `up`, inside the transaction. Throw to roll back. */
   check?: (db: Sqlite) => void;
   /** Extra checks on the read-only connection after commit. Throw to restore. */
@@ -150,10 +152,19 @@ export function markerPath(dir: string) {
   return join(dir, MARKER);
 }
 
-export function readMarker(dir: string): Marker | null {
+/** The marker, null if there is none, or 'damaged' if it can't be read. */
+export function readMarker(dir: string): Marker | null | 'damaged' {
   const p = markerPath(dir);
   if (!existsSync(p)) return null;
-  return JSON.parse(readFileSync(p, 'utf8')) as Marker;
+  try {
+    const m = JSON.parse(readFileSync(p, 'utf8')) as Marker;
+    if (!m || typeof m !== 'object' || typeof m.stage !== 'string' || typeof m.to !== 'number' || typeof m.snapshot !== 'string') {
+      return 'damaged';
+    }
+    return m;
+  } catch {
+    return 'damaged';
+  }
 }
 
 /** Temporary file, fsync, rename over the old marker, fsync the directory: always the old marker or the new one, whole. */
@@ -249,10 +260,12 @@ export function checkSame(db: Sqlite, expected: Manifest) {
 /** After a migration: every earlier table survives, with the same rows unless the migration says it changes them. */
 function checkAfterMigration(db: Sqlite, before: Manifest, migrations: Migration[]) {
   const changed = new Set(migrations.flatMap((m) => m.changesRowsIn ?? []));
+  const fills = new Set(migrations.flatMap((m) => m.fillsEmpty ?? []));
   const live = new Set(tables(db));
   for (const [t, e] of Object.entries(before)) {
     if (!live.has(t)) throw new Error(`table ${t} is missing after the upgrade`);
     if (changed.has(t)) continue;
+    if (fills.has(t) && e.count === 0) continue;
     const got = tableManifest(db, t, e.columns);
     if (got.count !== e.count) throw new Error(`table ${t}: ${got.count} rows after the upgrade, expected ${e.count}`);
     if (got.checksum !== e.checksum) throw new Error(`table ${t}: rows changed by the upgrade`);
@@ -277,7 +290,8 @@ function snapshotFiles(o: Options): string[] {
 /** Keep the newest few; never remove one a marker names. */
 function pruneSnapshots(o: Options) {
   const keep = o.keepSnapshots ?? 3;
-  const named = readMarker(o.dir)?.snapshot;
+  const m = readMarker(o.dir);
+  const named = m && m !== 'damaged' ? m.snapshot : undefined;
   const all = snapshotFiles(o);
   for (const f of all.slice(0, Math.max(0, all.length - keep))) if (f !== named) rmSync(f, { force: true });
 }
@@ -299,6 +313,10 @@ export function openLedgerSafely(o: Options): OpenResult {
 
   // Step 1: the marker is read before the ledger is opened or created.
   const marker = readMarker(o.dir);
+  if (marker === 'damaged') {
+    // Don't guess what an unreadable marker meant: change nothing, keep everything.
+    return { status: 'read-only', db: existsSync(ledger) ? safeOpenReadOnly(ledger, o.key) : null, message: MESSAGES.unconfirmed };
+  }
   if (marker) {
     // An upgrade started by a newer Foxrain is not this version's to finish or undo.
     if (marker.to > latestVersion(o.migrations)) return { status: 'newer', message: MESSAGES.newer };
@@ -313,11 +331,21 @@ export function openLedgerSafely(o: Options): OpenResult {
 }
 
 function upgrade(o: Options, ledger: string): OpenResult {
+  const db = open(ledger, o.key);
+  try {
+    return upgradeWith(o, ledger, db);
+  } catch (e) {
+    // Never leave the exclusive lock held: a failure must not lock the books.
+    db.close();
+    throw e;
+  }
+}
+
+function upgradeWith(o: Options, ledger: string, db: Sqlite): OpenResult {
   const latest = latestVersion(o.migrations);
   const ctx = { dir: o.dir, ledger };
 
   // Step 2: exclusive lock for the whole upgrade connection's life.
-  let db = open(ledger, o.key);
   db.pragma('locking_mode = EXCLUSIVE');
   db.exec('BEGIN EXCLUSIVE; COMMIT;');
   hit(o, 'locked', ctx);
@@ -533,6 +561,20 @@ function recover(o: Options, ledger: string, m: Marker): OpenResult | null {
  * Each stage is recorded, so this can run again from any point.
  */
 function restore(o: Options, ledger: string, m: Marker): OpenResult {
+  try {
+    return restoreSteps(o, ledger, m);
+  } catch {
+    // A failed copy, rename or full disk: the snapshot and the marker stay, nothing is guessed.
+    rmSync(ledger + '.restore', { force: true });
+    return {
+      status: 'read-only',
+      db: existsSync(ledger) ? safeOpenReadOnly(ledger, o.key) : null,
+      message: MESSAGES.unconfirmed,
+    };
+  }
+}
+
+function restoreSteps(o: Options, ledger: string, m: Marker): OpenResult {
   const staged = ledger + '.restore';
   const ctx = { dir: o.dir, ledger, snapshot: m.snapshot };
   const unconfirmed = (): OpenResult => ({

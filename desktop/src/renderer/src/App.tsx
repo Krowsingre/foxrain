@@ -26,7 +26,7 @@ export default function App() {
   }, []);
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
-    fx.ledgerStatus().then((s) => setNotice(s.state === 'read-only' || s.state === 'newer' ? s.message : null));
+    fx.ledgerStatus().then((s) => setNotice(s.state === 'read-only' || s.state === 'newer' || s.state === 'failed' ? s.message : null));
   }, []);
   if (configured === null) return null;
   return (
