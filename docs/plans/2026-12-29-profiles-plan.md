@@ -1,8 +1,8 @@
-# Foxrain profiles plan (revision 4)
+# Foxrain profiles plan (revision 5)
 
 29 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-**For audit. Nothing here is built.** Revision 4 answers the [fourth audit](#fourth-audit-response-revision-4) (findings 3, 4, 6 and part of 7). Revision 3 answers the [third audit](#third-audit-response-revision-3) (R02, R03, R04 and R08 as they apply to profiles). Revision 2 answers the [re-audit of draft 1](#audit-response-revision-2) (P01 to P08). It also takes over the shared foundations that the [savings goals plan](https://github.com/Krowsingre/foxrain/pull/10) used to define, so neither plan waits on the other (P07). It depends on the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9). The small alignment made there is listed [below](#changes-to-the-next-phase-plan).
+**For audit. Nothing here is built.** Revision 5 answers the [fifth audit](#fifth-audit-response-revision-5) (finding 4). Revision 4 answers the [fourth audit](#fourth-audit-response-revision-4) (findings 3, 4, 6 and part of 7). Revision 3 answers the [third audit](#third-audit-response-revision-3) (R02, R03, R04 and R08 as they apply to profiles). Revision 2 answers the [re-audit of draft 1](#audit-response-revision-2) (P01 to P08). It also takes over the shared foundations that the [savings goals plan](https://github.com/Krowsingre/foxrain/pull/10) used to define, so neither plan waits on the other (P07). It depends on the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9). The small alignment made there is listed [below](#changes-to-the-next-phase-plan).
 
 ## What you asked for
 
@@ -131,12 +131,18 @@ Moved here from goals G2 so profiles and goals share one definition.
 | `provider_complete` | Covered by a sync after Plaid reported `HISTORICAL_UPDATE_COMPLETE`, with no recorded failure | Plaid status and sync log | Yes, labelled "according to your bank" |
 | `gap` | A sync failed or the bank was stale during this time | Sync log | No |
 | `gap_closed` | A later successful sync continued from the last good cursor, so Plaid sent every change since the gap. The gap is closed. | Cursor continuity in the sync log | Yes |
-| `confirmed` | You checked a statement for this period (with or without activity) | Your confirmation and date | Yes |
+| `confirmed` | You checked a statement for this period: money in, money out and balances all match (with or without activity) | The statement figures, the date and a fingerprint of the matched rows | Yes, until the rows change |
+| `invalidated` | A confirmed period whose rows later changed | The old confirmation and what changed | No, until checked again |
 
   - The earliest transaction received is **not** evidence of continuous history after it. Continuity comes from Plaid's completion status plus an unbroken cursor sequence in Foxrain's sync log.
   - A gap closes only through cursor continuity or your confirmation. A later sync that **restarted** the cursor (after a reconnect) leaves the gap open until the reconnect overlap (next-phase 2A.1) is resolved.
   - **Unknown blocks:** any month with `unknown_start`, `gap` or `provider_limited` in a selected account blocks finish dates in goals and marks reports for that month as having incomplete history.
-  - **Statement confirmation (fourth audit finding 3):** viewing a statement isn't enough. For any interval that isn't `provider_complete`, Review offers "Check against my statement for <account>, <dates>". You enter the statement's opening and closing balance. Foxrain adds up the posted rows in that period and compares the change. It records `confirmed` only when they match to the cent. If they don't, it shows the difference, and you add the missing transactions by hand (marked `manual`) or fix wrong ones until they match. A confirmation records the two balances, the matched total and the date. Next-phase Phase 3.1 reconciliation will replace this with the full statement workflow.
+  - **Statement confirmation (fourth audit finding 3, fifth audit finding 4):** viewing a statement isn't enough, and matching balances isn't either: an $800 deposit and an $800 payment that are both missing still leave the balance unchanged. For any interval that isn't `provider_complete`, Review offers "Check against my statement for <account>, <dates>". You enter four figures from the statement: opening balance, closing balance, **total money in** and **total money out** (and, if the statement shows it, the number of transactions).
+    - Foxrain adds up its posted rows for that account and period. It records `confirmed` only when the money in and the money out **each** match to the cent, the balances agree with them, and the count matches when you gave one.
+    - If they don't match, it shows each difference, and you add missing transactions by hand (marked `manual`) or fix wrong ones until they do.
+    - **Evidence kept:** the four figures, the count, the date you confirmed, and a fingerprint of the rows that matched (each row's id, date and amount).
+    - **Invalidation:** if any row in that account and period is later added, removed, changed in amount or date, or replaced (for example pending to posted with a new id), the fingerprint no longer matches. The confirmation becomes `invalidated`, the interval goes back to its earlier state (so it blocks again), and Review asks you to check it again. It's never silently kept.
+    - Next-phase Phase 3.1 reconciliation will replace this with the full statement workflow, matching row by row.
 
 ### One month-qualification function (fourth audit finding 3)
 
@@ -146,13 +152,13 @@ Goals revision 6 still used older names (`covered`, `no_activity_confirmed`). Fr
 | --- | --- |
 | `provider_complete`, `gap_closed`, `confirmed` | Covered |
 | `opened` (a day before the account existed) | Covered, as a real zero |
-| `provider_limited`, `unknown_start`, `gap` | Blocked |
+| `provider_limited`, `unknown_start`, `gap`, `invalidated` | Blocked |
 | Plaid status `NOT_READY` or only `INITIAL_UPDATE_COMPLETE` | Blocked (treated as `unknown_start`) |
 | Restored from backup (next-phase 2B) | Same result as its stored state before the backup; it is never upgraded by the restore |
 | No interval at all for that day | Blocked |
 
 - A month qualifies only if **every day** of it is covered on **every** relevant account. One blocked day on one account blocks the month.
-- "Relevant accounts" are those in the profile or funding pool on that day, by membership history.
+- "Relevant accounts" are the profile's or funding pool's **current** members (see *Membership and history* in P1).
 - Tests: each row of the table; a month split between `provider_complete` and `gap`; a month where one of two accounts is `unknown_start`; an account opened mid-month; the initial download not yet complete; a restored interval.
 - **Sync log:** `sync_log (item_id, started_at, finished_at, result, cursor_before, cursor_after, history_status)`. Gaps are worked out from it and are never edited by hand.
 - **Backups (fourth audit finding 6):** `sync_log` and `coverage_intervals` are evidence and are included in portable backups (next-phase 2B.0). The live cursor used to resume syncing is stored separately and isn't. After a restore, each bank link starts a fresh full sync, and restored intervals keep their state but are marked restored: they can't become newly verified except through a sync made after the restore.
@@ -239,6 +245,10 @@ Goals revision 6 still used older names (`covered`, `no_activity_confirmed`). Fr
     - Memberships go back to the pre-merge snapshot. For any membership you added or changed after the merge, you choose which of the split accounts it applies to.
     - Contributions held in the merged account after the merge are listed, and you assign each to one of the split accounts. Totals can't exceed each account's verified available funds (goals G3.2), and nothing is duplicated.
     - Nothing is applied until you confirm the preview.
+- **Membership and history (fifth audit finding 4):**
+  - Reports, review and coverage use a profile's **current** members and filters for **all** dates. Adding an account to a profile shows its whole history in that profile, and a new profile can analyse its accounts' existing history at once. Months are still judged by `monthQualifies`, so incomplete months block and never count as zero.
+  - Membership changes are still recorded in `profile_account_history`, but only so you can see what changed and when, and so stored goal plans can be reproduced: a plan keeps the membership it was made with (goals G3.4), and a membership change flags it for a recheck.
+  - ⚑ Design choice to confirm: the alternative, counting each transaction by the membership on its own date, would make a new profile empty of history, so this plan doesn't use it.
 - **Remove bank in the profiles release (P01):**
   - Remove is **unavailable for the whole profiles release**: "Remove bank isn't available yet. It will come back as Disconnect, which keeps your history." It's blocked in the **backend**: `removeBank` and the `bank:remove` handler refuse in every case, including when only Master exists and when every custom profile is archived. Revision 3 refused only "while any custom profile exists", which left it open with Master alone (fourth audit finding 7). Hiding the button isn't the protection.
   - It returns as Disconnect when next-phase 2A and 2B ship.
@@ -246,6 +256,7 @@ Goals revision 6 still used older names (`covered`, `no_activity_confirmed`). Fr
 - **Data model:**
   - `profiles (id, name, kind ['master' | 'custom'], status ['active' | 'archived'], template, sort_order, created_at)`
   - `profile_accounts (profile_id, ledger_account_id, use_filter, added_at, conflict_with)`
+  - `profile_account_history (profile_id, ledger_account_id, use_filter, from_at, to_at)`: a record of membership changes, kept for audit and for stored plans
   - `identity_merge_snapshots (merge_decision_id, memberships_json, created_at)`
   - `source_account_id` on transactions, balances, coverage intervals and contributions
 - **Migration:** Master is created, with no custom profiles, through Phase 0.
@@ -380,6 +391,15 @@ Made in [PR #9](https://github.com/Krowsingre/foxrain/pull/9), in a new section,
 - **2A:** from the profiles release on, Remove bank stays unavailable in every case until Disconnect ships. Disconnect keeps profile memberships and shows the account as Archived.
 - **2B:** every persistent table has a declared backup policy in a versioned allowlist (include, with its columns, or exclude, with a reason). Profiles, memberships, preferences, flow types, coverage intervals, the sync log, balances, review items and every goal table are included. A test fails if a table has no declared policy.
 - **Rule 1:** the single reporting policy takes a required profile context once profiles exist. With Master, it returns the corrected whole-ledger figures.
+
+## Fifth audit response (revision 5)
+
+Checked against revision 4 (`f4a5fb7`). I agree with finding 4 and reproduced its example: a $1,000 to $1,000 statement with a missing $800 deposit and $800 payment passed revision 4's balance check.
+
+| Finding | Response | Where |
+| --- | --- | --- |
+| 4. Balances alone don't prove complete history | Money in and money out must each match, plus count when given; matched rows are fingerprinted; any later change invalidates the confirmation | F2 |
+| 4. Membership over time undefined | Current membership for all dates, so new profiles see existing history; changes recorded for audit and stored plans (design choice to confirm) | P1, F2 |
 
 ## Fourth audit response (revision 4)
 
