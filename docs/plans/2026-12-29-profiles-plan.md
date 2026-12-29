@@ -2,7 +2,7 @@
 
 29 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-**For audit. Nothing here is built.** Revision 3 answers the [third audit](#third-audit-response-revision-3) (R02, R03, R04 and R08 as they apply to profiles). Revision 2 answers the [re-audit of draft 1](#audit-response) (P01 to P08). It also takes over the shared foundations that the [savings goals plan](https://github.com/Krowsingre/foxrain/pull/10) used to define, so neither plan waits on the other (P07). It depends on the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9). The small alignment made there is listed [below](#changes-to-the-next-phase-plan).
+**For audit. Nothing here is built.** Revision 3 answers the [third audit](#third-audit-response-revision-3) (R02, R03, R04 and R08 as they apply to profiles). Revision 2 answers the [re-audit of draft 1](#audit-response-revision-2) (P01 to P08). It also takes over the shared foundations that the [savings goals plan](https://github.com/Krowsingre/foxrain/pull/10) used to define, so neither plan waits on the other (P07). It depends on the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9). The small alignment made there is listed [below](#changes-to-the-next-phase-plan).
 
 ## What you asked for
 
