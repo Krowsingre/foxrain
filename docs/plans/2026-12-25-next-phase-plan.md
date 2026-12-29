@@ -1,8 +1,8 @@
-# Foxrain next-phase plan (revision 4)
+# Foxrain next-phase plan (revision 5)
 
 25 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-Revision 4 adds the third audit's final Phase 0 and backup safeguards ([third audit response](#third-audit-response-revision-4)). Revision 3 answers the [re-audit of revision 2](#re-audit-response-revision-3) (12 findings, F01 to F12). Revision 2 answered the [first plan audit](#first-audit-response-revision-2) (14 findings), on top of the [0.7.1 assessment](../audits/2026-12-25-foxrain-assessment.md). **Nothing in Phases 0 to 3 is built or released.** A draft of the duplicate change is paused, unmerged, at `114be2f` on `claude/project-thread-ii37ys`. It stays separate and will be redone against this revision; nothing from it is merged until it meets this specification.
+Revision 5 answers the fourth audit's findings 1 and 6: a restore that can safely repeat after a crash, and backups that keep coverage evidence without resuming old cursors ([fourth audit response](#fourth-audit-response-revision-5)). Revision 4 adds the third audit's final Phase 0 and backup safeguards ([third audit response](#third-audit-response-revision-4)). Revision 3 answers the [re-audit of revision 2](#re-audit-response-revision-3) (12 findings, F01 to F12). Revision 2 answered the [first plan audit](#first-audit-response-revision-2) (14 findings), on top of the [0.7.1 assessment](../audits/2026-12-25-foxrain-assessment.md). **Nothing in Phases 0 to 3 is built or released.** A draft of the duplicate change is paused, unmerged, at `114be2f` on `claude/project-thread-ii37ys`. It stays separate and will be redone against this revision; nothing from it is merged until it meets this specification.
 
 Both audits accepted the phase order: Phase 0 first, Phase 1 split into 1A and 1B, backup (2B) before disconnect (2A), 2C as design only, and Phase 3 needing its own specifications.
 
@@ -33,7 +33,7 @@ These apply to every release.
 
 | Release | Status |
 | --- | --- |
-| Phase 0 | Revised here. Not built. |
+| Phase 0 | Revised here. Not built. The fourth audit recommends starting it; embre has said not to code yet. |
 | 1A, 1B | Revised here. Not built. |
 | Duplicate reporting policy | **Approved 25 December 2026: option A** (see 1A.2). The re-audit agreed. |
 | 2B | Blocked on a working portable-restore proof (see 2B.0). Not built. |
@@ -56,28 +56,29 @@ All ledger access on Windows already goes through one connection in Electron's m
 
 - **One instance:** Windows calls `app.requestSingleInstanceLock()` before opening the ledger. A second launch focuses the first window and exits. (Today there is no such lock.) iPhone runs one instance by design.
 - **Gate:** the ledger module holds an `upgrading` flag. While it's set, every IPC handler that writes (sync, categorize, rules, decisions, bank links) refuses with "Foxrain is upgrading your books" and the window shows only the upgrade screen. Sync on launch and update-on-launch wait for the gate.
-- **SQLite lock:** the upgrade connection holds `PRAGMA locking_mode = EXCLUSIVE` from step 2 to step 9, so even a process outside Foxrain can't write between the snapshot and the migration. `VACUUM INTO` runs under that lock.
+- **SQLite lock:** the upgrade connection holds `PRAGMA locking_mode = EXCLUSIVE` from step 2 until it closes in step 8.1. Until then even a process outside Foxrain can't write between the snapshot and the migration. `VACUUM INTO` runs under that lock.
+- **After step 8.1** only the process-level write gate and the single-instance lock remain. They stop Foxrain's own code and a second Foxrain from writing. They do **not** stop an outside program from opening the file during the reopen, and the plan doesn't claim they do. The read-only verification in step 8.3 is what catches a change made in that window, and it leads to a restore.
 
 ### Order of operations at launch
 
-1. Take the single-instance lock. Open the database with its key. **Do not run the schema.** (Today both apps run `SCHEMA` before `prepareLedger`; that moves into step 6.)
+1. Take the single-instance lock. **Read the upgrade marker before opening or creating the ledger.** If a marker exists, go straight to *Recovering an unfinished upgrade*: the ledger file may be missing or mid-restore, and opening it normally could create an empty one. With no marker, open the database with its key. **Do not run the schema.** (Today both apps run `SCHEMA` before `prepareLedger`; that moves into step 7.) If the ledger file is missing and there is no marker, that is a new install only when no snapshots exist either; otherwise Foxrain opens nothing and shows the recovery screen.
 2. Set the write gate and `locking_mode = EXCLUSIVE`.
-3. **Recover first:** if an upgrade marker exists (see below), go to *Recovering an unfinished upgrade* before anything else.
+3. (The marker was already checked in step 1, before the ledger was opened.)
 4. Read `PRAGMA user_version`.
    - Equal to `LEDGER_VERSION`: release the gate, done.
    - **Newer than this app supports:** don't touch the file. Show "These books were saved by a newer version of Foxrain. Update Foxrain to open them." Offer Check for updates. Nothing else runs.
    - Older: continue.
 5. Check free disk space is at least twice the database size. Write the **upgrade marker** (`foxrain-upgrade.json` next to the ledger: from version, to version, snapshot path, started time, stage `snapshot`), flushed to disk.
-6. **Snapshot** with `VACUUM INTO`, then `fsync` the snapshot file and its directory. Verify it: open it read-only with the same key, run `PRAGMA integrity_check` and `foreign_key_check`, and compare a row count and checksum for **every ledger table**, listed from `sqlite_schema`, not a chosen few, with the live database. Update the marker to stage `migrate`.
+6. **Snapshot** with `VACUUM INTO`, then `fsync` the snapshot file and its directory. Verify it: open it read-only with the same key, run `PRAGMA integrity_check` and `foreign_key_check`, and compare a row count and checksum for **every ledger table**, listed from `sqlite_schema`, not a chosen few, with the live database. Write those counts and checksums, and the snapshot file's SHA-256, as the **snapshot manifest** inside the marker. From here on the snapshot file is **immutable**: nothing renames, edits or prunes it until the upgrade or its recovery has finished and been verified. Update the marker to stage `migrate`.
 7. **Migrate and verify inside one transaction** (`BEGIN IMMEDIATE`, under the exclusive lock): schema, columns, data moves, then every check that can run in SQL: `integrity_check`, `foreign_key_check`, row counts, expected changes per release (for example "every `not_duplicate = 1` row has a `legacy` decision"), decision checksums. Set `user_version` as the last statement. Any failed check rolls back. Commit.
 8. **Close and reopen to verify** (the lock sequence):
-   1. Run `PRAGMA wal_checkpoint(TRUNCATE)`, then close the upgrade connection. This releases the SQLite exclusive lock.
+   1. Run `PRAGMA wal_checkpoint(TRUNCATE)` and **check its result**: it returns `busy`, `log` and `checkpointed`, and anything other than `busy = 0` with `log = checkpointed` is a failure. A failed checkpoint means restore from the snapshot, which is kept. Then close the upgrade connection. This releases the SQLite exclusive lock.
    2. The **process-level write gate** and the single-instance lock stay held throughout. No other Foxrain code can write, and no second Foxrain can start.
    3. Open a **read-only** verification connection with the key. Run `integrity_check` and `foreign_key_check`, the per-table counts and checksums against the expected changes, and the release's own read-path smoke test. Close it.
    4. Update the marker to stage `verified`.
    5. Then open the normal connection.
    - Another process outside Foxrain could open the file between steps 1 and 3. That's outside what Foxrain can prevent. The verification catches any change it made, which leads to a restore.
-9. Delete the marker and `fsync` the directory. Release the gate. Keep the newest 3 snapshots.
+9. Delete the marker and `fsync` the directory. Release the gate. Only now may old snapshots be pruned: keep the newest 3, and never prune one a marker names.
 
 ### Recovering an unfinished upgrade (F02)
 
@@ -94,15 +95,22 @@ If the snapshot named in the marker is missing or doesn't verify, Foxrain doesn'
 
 **Durable markers:** the marker is written to a temporary file, `fsync`ed, renamed over the old marker, and then the directory is `fsync`ed. So the marker is always either the old one or the new one, whole.
 
-**Restoring a snapshot:**
+**Restoring a snapshot (repeatable, finding 1 of the fourth audit):**
 
-1. Close every connection.
-2. Record stage `restoring`, with both paths, in the marker.
-3. Delete the ledger's `-wal` and `-shm` files. A stale journal must never be replayed onto the restored file. The snapshot made by `VACUUM INTO` has no journal of its own.
-4. Rename the snapshot copy over the ledger file and `fsync` the directory.
-5. Reopen, verify all tables as in step 6, and delete the marker.
+Revision 4 renamed the snapshot itself over the ledger, so a crash right after the rename left no snapshot at the path the marker named, and repeating recovery couldn't work. Revision 5 never moves or changes the snapshot. It restores from a **staged copy**, and each stage is recorded so the same steps can safely run again from any point.
 
-A crash at any point leaves the old file or the snapshot, never a mix, and the next launch repeats from step 3.
+| Stage in marker | Step | If Foxrain stops here, the next launch… |
+| --- | --- | --- |
+| `restore_staging` | 1. Close every connection. 2. Copy the snapshot to `ledger.restore` (never the snapshot itself), `fsync` it and the directory. 3. Open `ledger.restore` read-only with the key and check it against the snapshot manifest: SHA-256 of the file, `integrity_check`, every table's count and checksum. | Deletes any partial `ledger.restore` and starts this stage again. The live ledger and the snapshot are untouched. |
+| `restore_replacing` | 4. Record this stage. 5. Delete the ledger's `-wal` and `-shm` files, so a stale journal can never be replayed onto the restored file. 6. Rename `ledger.restore` over the ledger file, `fsync` the directory. | Looks at the files. If `ledger.restore` still exists, the rename didn't happen: delete any `-wal`/`-shm`, then rename. If it's gone, the rename happened. Either way, continue to the next stage. |
+| `restore_verifying` | 7. Record this stage. 8. Open the ledger read-only and check it against the manifest again (`integrity_check`, every table's count and checksum). | Repeats the check. If it fails, goes back to `restore_staging` and copies from the snapshot again. |
+| `restore_done` | 9. Record this stage. 10. Delete the marker, `fsync` the directory. | Deletes the marker. |
+
+- At every point one of these exists and verifies: the original ledger, the immutable snapshot, or a restored ledger that matches the manifest. The snapshot is the last thing touched: it is kept after a restore like any other snapshot.
+- If the snapshot itself fails its SHA-256 or manifest check during recovery, Foxrain doesn't guess: books open read-only with the message above.
+- Every stage change uses the durable marker write.
+
+**Tests (added):** kill the process (real `SIGKILL` / `TerminateProcess`) during the staged copy, after the copy before its check, after the check before the journal delete, between the journal delete and the rename, immediately after the rename, after the post-rename check, and before the marker is deleted. Also: a failed checkpoint result keeps the snapshot and leads to a restore; a missing ledger file with a marker is restored, not recreated empty; running recovery twice in a row gives the same result. In every case the next launch ends with the old verified ledger or the new verified ledger.
 
 ### Driver check (done for Windows)
 
@@ -321,9 +329,11 @@ A header block at the top repeats the headline income, expenses and net, the tot
 
 The re-audit is right: revision 2 wrapped a `VACUUM INTO` copy, which is still encrypted with the originating device's key, so another computer could remove the password layer and still not open it.
 
-Revision 3 makes the backup a **logical export**, not a database file:
+Revision 3 makes the backup a **logical export**, not a database file. Revision 5 aligns its allowlist with the profiles plan's coverage evidence (fourth audit, finding 6).
 
-- **Allowlist:** a versioned list in code declares every persistent table: **include** (with its columns) or **exclude** (with a reason, for example `sync_log` cursors, which are transient, and `snapshot` bookkeeping). Secrets are never in the ledger: Plaid tokens live on the server, and the app token and device key live in the OS store. A test lists every table in `sqlite_schema` and fails if one has no declared policy.
+- **Allowlist:** a versioned list in code declares every persistent table and column: **include** or **exclude** (with a reason, for example `snapshot` bookkeeping). Secrets are never in the ledger: Plaid tokens live on the server, and the app token and device key live in the OS store. A test lists every table and column in `sqlite_schema` and fails if one has no declared policy.
+- **Coverage evidence vs live cursors:** the profiles plan's `sync_log` and coverage intervals are **evidence** and are **included**: each sync's time, result, cursor value as a historical record, and the intervals they support. What isn't carried over is the **right to resume** from a cursor. The live "next cursor" of each bank link is stored separately (`bank_items.cursor`) and is **excluded**. After a restore every bank link starts with no cursor, so its first sync is a fresh full download.
+- **After a restore:** that fresh download is matched to existing rows by Plaid `transaction_id`, then by the 2A.1 continuity rules, so nothing is added twice and notes and decisions stay attached. Restored coverage intervals keep their evidence and state, but are marked `restored`: they still count for months already verified before the backup, and a period only becomes newly verified through a sync made after the restore. A restore can never make old coverage appear newly verified.
 - Foxrain reads every **included** table and column through its open connection (inside one read transaction, under the Phase 0 write gate, so it's one consistent state) and writes a versioned stream: a header, then each table's schema version and rows as JSON lines.
 - The stream is compressed and encrypted in memory with AES-256-GCM under a key derived from the backup password (scrypt, with the salt and parameters in the header), then written as `.foxrain-backup`.
 - **Nothing in the file depends on the device:** no DPAPI or Keychain key, no SQLCipher page encryption. The backup password alone opens it on any device.
@@ -342,7 +352,7 @@ Revision 3 makes the backup a **logical export**, not a database file:
   2. **Preview:** date range, banks and accounts, transaction count, rule count, last change, compared with the current books.
   3. On confirm, snapshot the current books (Phase 0), build the new database next to the old one, verify it, then swap by rename. A marker records an unfinished swap, and the next launch finishes or undoes it.
 - **Lost password:** no recovery. Preferences says so when you set it and suggests a password manager. The books on the device are unaffected.
-- **Tests:** export and restore under a different Windows user with only the password; Windows-to-iPhone and iPhone-to-Windows; wrong password; truncated or altered file (GCM fails); newer-than-app backup refused; crash during swap recovers; no plaintext files in temp directories; legacy decisions, orphaned duplicates, archived accounts, manual blanks, transfer and refund links, currency confirmations and reference figures survive.
+- **Tests:** a restored ledger's bank links have no live cursor, and the first sync adds no duplicate rows; coverage intervals and their `sync_log` evidence survive and are marked `restored`; provider changes after the restore (a changed and a removed transaction) apply correctly; reconnecting a bank after a restore adds no duplicates; export and restore under a different Windows user with only the password; Windows-to-iPhone and iPhone-to-Windows; wrong password; truncated or altered file (GCM fails); newer-than-app backup refused; crash during swap recovers; no plaintext files in temp directories; legacy decisions, orphaned duplicates, archived accounts, manual blanks, transfer and refund links, currency confirmations and reference figures survive.
 - **Done when:** a backup made on one Windows PC restores on another, and across Windows and iPhone, with identical gross income, gross expenses, rules and decisions.
 
 ## Phase 2A · Disconnect, archive, reconnect
@@ -423,6 +433,16 @@ The 03E logo is in the Windows app and taskbar icon, installer, menu (open and f
 | 12 | Backup acceptance criteria | **Agree.** All nine added. Bank links: tokens aren't in backups, so a restore with a different server needs reconnect. | 2B |
 | 13 | Disconnect needs lifecycle storage | **Agree.** Revision 1 said no migration was needed; that was wrong. Lifecycle columns and permanent account identity added. | 2A |
 | 14 | Sync must not overwrite a shared backup file | **Agree.** Append-only per-device change records; design document only. | 2C |
+
+## Fourth audit response (revision 5)
+
+Checked against revision 4 (`790a951`). I agree with findings 1 and 6, which apply here. The other findings are in the profiles and goals plans. As embre asked on 29 December, nothing is being built: Phase 0 waits for embre's own go-ahead.
+
+| Finding | Checked | Response | Where |
+| --- | --- | --- | --- |
+| 1. Restore not repeatable after a crash right after the rename | Yes: revision 4 renamed the snapshot itself, so its path was gone | Snapshot is immutable; restore from a staged copy with recorded stages; the marker is read before the ledger is opened; checkpoint result is checked; kill tests at every restore step | Phase 0 |
+| 1. Lock wording said step 9 | Yes | Exclusive lock ends at step 8.1; the write gate covers only Foxrain's own writes after that | Write gate |
+| 6. Backup excluded `sync_log` that profiles relies on | Yes | Coverage evidence included; live cursor excluded; restored coverage marked `restored`; fresh full sync matched by transaction ID | 2B.0, 2B.1 |
 
 ## Third audit response (revision 4)
 
