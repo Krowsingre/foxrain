@@ -210,3 +210,6 @@ dialog .flex { margin: 10px 0 6px; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* Books read-only after an upgrade problem, or saved by a newer Foxrain */
+.ledger-notice { position: fixed; top: 0; left: 0; right: 0; z-index: 1000; padding: 8px 16px; background: #fbe9e3; color: #7a2410; border-bottom: 1px solid #e8b9aa; font-size: 13px; text-align: center; }

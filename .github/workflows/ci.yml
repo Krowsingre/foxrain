@@ -45,6 +45,23 @@ jobs:
       - run: npm rebuild better-sqlite3-multiple-ciphers
       - run: npm test
 
+  # Phase 0 crash tests on Windows: real TerminateProcess kills, NTFS renames.
+  ledger-tests-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild better-sqlite3-multiple-ciphers
+      - run: npm test
+
   windows-installer:
     runs-on: windows-latest
     defaults:
