@@ -47,7 +47,7 @@ const foxrain = {
     call<{ path: string; count: number } | null>('export:csv', kind, filter, label),
 
   appVersion: () => call<string>('app:version'),
-  ledgerStatus: () => call<{ state: 'upgrading' | 'ready' | 'read-only' | 'newer'; message: string | null }>('ledger:status'),
+  ledgerStatus: () => call<{ state: 'upgrading' | 'ready' | 'read-only' | 'newer' | 'failed'; message: string | null }>('ledger:status'),
   prefs: () => call<{ checkUpdatesOnLaunch: boolean }>('prefs:get'),
   setPrefs: (p: { checkUpdatesOnLaunch?: boolean }) => call<{ checkUpdatesOnLaunch: boolean }>('prefs:set', p),
   updateState: () => call<UpdateState>('update:state'),
