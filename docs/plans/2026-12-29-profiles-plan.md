@@ -1,8 +1,8 @@
-# Foxrain profiles plan (revision 3)
+# Foxrain profiles plan (revision 4)
 
 29 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-**For audit. Nothing here is built.** Revision 3 answers the [third audit](#third-audit-response-revision-3) (R02, R03, R04 and R08 as they apply to profiles). Revision 2 answers the [re-audit of draft 1](#audit-response-revision-2) (P01 to P08). It also takes over the shared foundations that the [savings goals plan](https://github.com/Krowsingre/foxrain/pull/10) used to define, so neither plan waits on the other (P07). It depends on the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9). The small alignment made there is listed [below](#changes-to-the-next-phase-plan).
+**For audit. Nothing here is built.** Revision 4 answers the [fourth audit](#fourth-audit-response-revision-4) (findings 3, 4, 6 and part of 7). Revision 3 answers the [third audit](#third-audit-response-revision-3) (R02, R03, R04 and R08 as they apply to profiles). Revision 2 answers the [re-audit of draft 1](#audit-response-revision-2) (P01 to P08). It also takes over the shared foundations that the [savings goals plan](https://github.com/Krowsingre/foxrain/pull/10) used to define, so neither plan waits on the other (P07). It depends on the [next-phase plan](https://github.com/Krowsingre/foxrain/pull/9). The small alignment made there is listed [below](#changes-to-the-next-phase-plan).
 
 ## What you asked for
 
@@ -96,16 +96,23 @@ Moved here from goals G2 so profiles and goals share one definition.
   - Revision 2's "net movement" is replaced by cash change, because it didn't reconcile with any account.
 - **Card payments** are `transfer`, so a card purchase counts once, when it's made.
 - **Data model:** `transactions.flow_type`, `flow_type_source`, `flow_type_decided_at`.
-- **Migration:**
+- **Migration (conservative, fourth audit finding 4):** today's ledger has categories and where they came from, but no checked flow type. So the migration keeps every old P&L result and claims nothing more.
   - Rows in a transfer category that are part of a confirmed pair become `transfer` with `legacy` source. The rest become `undetermined`, with a Review prompt.
-  - Income and expense categories map to `earned_income` and `spending`, with `legacy` source.
+  - Rows in income and expense categories get `earned_income` and `spending` with source **`legacy`**, plus a **confidence**: `consistent` when Plaid's stored code agrees with that type, and `uncertain` when Plaid's code points elsewhere (loan, transfer in or out, loan payment, credit card payment, cash advance) or no Plaid code was saved (rows from before 0.4.0).
+  - **Business P&L is unchanged** for every legacy row, so 0.7.2's figures (after next-phase 1A's corrections) stay as they were.
+  - **Cash flow and goals treat `uncertain` legacy rows conservatively:** uncertain income counts as $0 in the lower bound (it might be a loan advance), and uncertain spending counts in full as money out but is **never** eligible for a suggested cut (it might be debt principal or a fixed commitment). Reports show these rows as "type not confirmed" with their total.
+  - Each uncertain row gets a "Confirm type" Review reason. Confirming sets source `you`. Nothing is reclassified without you.
   - Nothing else is inferred. Counts are checked in Phase 0.
+- **Data model (added):** `transactions.flow_type_confidence` (`consistent` | `uncertain` | null for non-legacy rows).
 - **Tests:**
   - A $500 transfer with both ends in one profile, and the same transfer across two profiles.
   - A transfer whose two sides fall in different months.
   - An owner draw in Business, Personal and Master.
   - A card payment doesn't double-count the purchase.
   - A loan advance isn't earned income anywhere.
+  - **Legacy loan advance:** a pre-migration row in an income category with Plaid code for a loan. P&L is unchanged, it gets a "Confirm type" reason, and the goals lower bound counts it as $0.
+  - **Legacy debt principal:** a pre-migration loan payment in an expense category. P&L is unchanged, cash flow counts it as money out, and it's never offered as a cut.
+  - A legacy row with no saved Plaid code is `uncertain`.
   - An undetermined row is at risk, never counted.
   - A refund in another month.
   - Gross income and gross spending are checked separately from net in every case.
@@ -129,8 +136,26 @@ Moved here from goals G2 so profiles and goals share one definition.
   - The earliest transaction received is **not** evidence of continuous history after it. Continuity comes from Plaid's completion status plus an unbroken cursor sequence in Foxrain's sync log.
   - A gap closes only through cursor continuity or your confirmation. A later sync that **restarted** the cursor (after a reconnect) leaves the gap open until the reconnect overlap (next-phase 2A.1) is resolved.
   - **Unknown blocks:** any month with `unknown_start`, `gap` or `provider_limited` in a selected account blocks finish dates in goals and marks reports for that month as having incomplete history.
-  - **Statement confirmation:** for any interval that isn't `provider_complete`, Review offers "I've checked my statement for <account>, <dates>". It records `confirmed`, with the date you confirmed it.
+  - **Statement confirmation (fourth audit finding 3):** viewing a statement isn't enough. For any interval that isn't `provider_complete`, Review offers "Check against my statement for <account>, <dates>". You enter the statement's opening and closing balance. Foxrain adds up the posted rows in that period and compares the change. It records `confirmed` only when they match to the cent. If they don't, it shows the difference, and you add the missing transactions by hand (marked `manual`) or fix wrong ones until they match. A confirmation records the two balances, the matched total and the date. Next-phase Phase 3.1 reconciliation will replace this with the full statement workflow.
+
+### One month-qualification function (fourth audit finding 3)
+
+Goals revision 6 still used older names (`covered`, `no_activity_confirmed`). From revision 4 of this plan there is **one** shared function, used by reports and goals alike: `monthQualifies(accounts, month)`. It returns `qualifies`, or `blocked` with the reasons and the days involved.
+
+| Coverage of a day | Result for that day |
+| --- | --- |
+| `provider_complete`, `gap_closed`, `confirmed` | Covered |
+| `opened` (a day before the account existed) | Covered, as a real zero |
+| `provider_limited`, `unknown_start`, `gap` | Blocked |
+| Plaid status `NOT_READY` or only `INITIAL_UPDATE_COMPLETE` | Blocked (treated as `unknown_start`) |
+| Restored from backup (next-phase 2B) | Same result as its stored state before the backup; it is never upgraded by the restore |
+| No interval at all for that day | Blocked |
+
+- A month qualifies only if **every day** of it is covered on **every** relevant account. One blocked day on one account blocks the month.
+- "Relevant accounts" are those in the profile or funding pool on that day, by membership history.
+- Tests: each row of the table; a month split between `provider_complete` and `gap`; a month where one of two accounts is `unknown_start`; an account opened mid-month; the initial download not yet complete; a restored interval.
 - **Sync log:** `sync_log (item_id, started_at, finished_at, result, cursor_before, cursor_after, history_status)`. Gaps are worked out from it and are never edited by hand.
+- **Backups (fourth audit finding 6):** `sync_log` and `coverage_intervals` are evidence and are included in portable backups (next-phase 2B.0). The live cursor used to resume syncing is stored separately and isn't. After a restore, each bank link starts a fresh full sync, and restored intervals keep their state but are marked restored: they can't become newly verified except through a sync made after the restore.
 - **Data model:** `coverage_intervals (ledger_account_id, from_date, to_date, state, evidence, source, recorded_at)`. Intervals are never deleted, only superseded, so the evidence trail is kept.
 - **Tests:**
   - A quiet month inside `provider_complete` counts as $0.
@@ -215,7 +240,7 @@ Moved here from goals G2 so profiles and goals share one definition.
     - Contributions held in the merged account after the merge are listed, and you assign each to one of the split accounts. Totals can't exceed each account's verified available funds (goals G3.2), and nothing is duplicated.
     - Nothing is applied until you confirm the preview.
 - **Remove bank in the profiles release (P01):**
-  - Remove is **unavailable** while profiles exist: "Remove bank isn't available yet. It will come back as Disconnect, which keeps your history." It's blocked in the **backend**: `removeBank` and the `bank:remove` handler refuse while any custom profile exists. Hiding the button isn't the protection.
+  - Remove is **unavailable for the whole profiles release**: "Remove bank isn't available yet. It will come back as Disconnect, which keeps your history." It's blocked in the **backend**: `removeBank` and the `bank:remove` handler refuse in every case, including when only Master exists and when every custom profile is archived. Revision 3 refused only "while any custom profile exists", which left it open with Master alone (fourth audit finding 7). Hiding the button isn't the protection.
   - It returns as Disconnect when next-phase 2A and 2B ship.
   - Archived accounts stay in Master and in their profiles, shown as Archived.
 - **Data model:**
@@ -235,7 +260,7 @@ Moved here from goals G2 so profiles and goals share one definition.
   - Reversal after edits and contributions made between the merge and the reversal: the preview lists them, and nothing is lost or duplicated.
   - Reversal restores memberships.
   - A reconnect keeps membership.
-  - Remove bank is refused by `removeBank` and by the IPC handler, not just hidden.
+  - Remove bank is refused by `removeBank` and by the IPC handler, not just hidden, with Master only, with custom profiles, and with all custom profiles archived.
 - **Done when:** no profile action can delete or reclassify financial data.
 
 ## P2 · What a profile shows and counts (P05)
@@ -352,9 +377,20 @@ Made in [PR #9](https://github.com/Krowsingre/foxrain/pull/9), in a new section,
 
 - **1A.1:** account identity merges and reversals run caller hooks inside the same transaction, so profiles (P1) and goals can remap atomically. Each merge decision stores a snapshot for reversal.
 - **1A.6:** per-bank freshness exposes `last_success_at` per item for F2.
-- **2A:** while profiles exist, Remove bank stays unavailable until Disconnect ships. Disconnect keeps profile memberships and shows the account as Archived.
+- **2A:** from the profiles release on, Remove bank stays unavailable in every case until Disconnect ships. Disconnect keeps profile memberships and shows the account as Archived.
 - **2B:** every persistent table has a declared backup policy in a versioned allowlist (include, with its columns, or exclude, with a reason). Profiles, memberships, preferences, flow types, coverage intervals, the sync log, balances, review items and every goal table are included. A test fails if a table has no declared policy.
 - **Rule 1:** the single reporting policy takes a required profile context once profiles exist. With Master, it returns the corrected whole-ledger figures.
+
+## Fourth audit response (revision 4)
+
+Checked against revision 3 (`758d297`) and `a3c76f5`. I agree with findings 3, 4, 6 and the profiles part of 7. Findings 2 and 5, and the rest of 7, are in goals revision 7. Finding 1 is in next-phase revision 5. Plans only: embre has said not to code.
+
+| Finding | Checked | Response | Where |
+| --- | --- | --- | --- |
+| 3. Coverage names differ between plans | Yes: goals G0 still said `covered` and `no_activity_confirmed` | One `monthQualifies` function with every state mapped; statement confirmation now requires the balances to match | F2 |
+| 4. Legacy migration too confident | Yes: today's ledger has no checked flow type; revision 3 mapped every income row to earned income | `legacy` source with `consistent`/`uncertain` confidence; P&L unchanged; uncertain income is $0 in the lower bound and uncertain spending is never cut; Confirm type review | F1 |
+| 6. Backup and coverage evidence disagree | Yes | Evidence included, live cursor excluded, restored intervals can't become newly verified | F2, next-phase 2B.0 |
+| 7. Remove bank with Master only | Yes: revision 3 refused only while a custom profile existed | Refused in every case for the whole profiles release | P1 |
 
 ## Third audit response (revision 3)
 
