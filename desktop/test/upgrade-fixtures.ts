@@ -6,7 +6,7 @@ import { MIGRATIONS } from '../src/main/migrations';
 import { readFileSync } from 'node:fs';
 
 /** Frozen copy of the 0.7.2 schema, independent of shared/ledger.ts and of the migrations. */
-export const SCHEMA_072 = readFileSync(join(__dirname, 'fixtures', 'schema-0.7.2.sql'), 'utf8');
+export const SCHEMA_072 = readFileSync(join(__dirname, 'fixtures', 'schema-0.7.2.sql'), 'utf8').replace(/\r\n/g, '\n'); // Windows checkouts may add CR
 
 /** A pre-0.4.0 ledger: the 0.7.2 schema without the columns added later. */
 export const SCHEMA_OLD = SCHEMA_072

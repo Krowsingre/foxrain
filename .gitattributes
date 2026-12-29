@@ -1,0 +1,2 @@
+# Frozen SQL fixtures compare byte for byte with the migrations
+*.sql text eol=lf
