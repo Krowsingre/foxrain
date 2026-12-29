@@ -1,8 +1,8 @@
-# Foxrain savings goals plan (revision 4)
+# Foxrain savings goals plan (revision 5)
 
 29 December 2026 · Krowsingre Publishing · Base: `main` at `a3c76f5` (desktop 0.7.2)
 
-**For audit. Nothing here is built.** Revision 4 answers the [re-audit of revision 3](#re-audit-response-revision-4) (G01 to G06) and lines up with [profiles revision 2](https://github.com/Krowsingre/foxrain/pull/11). The shared foundations that goals used to define are now profiles F1 to F4: transaction classification, account coverage, balance records and categories. Goals only use them. Revision 2's answers to the [first audit](#first-audit-response-revisions-2-and-3) (F01 to F14) still hold, and the table there shows where each one now lives.
+**For audit. Nothing here is built.** Revision 5 fixes the funding check that the third audit found (A01, G3.3). Revision 4 answers the [re-audit of revision 3](#re-audit-response-revision-4) (G01 to G06) and lines up with [profiles revision 2](https://github.com/Krowsingre/foxrain/pull/11). The shared foundations that goals used to define are now profiles F1 to F4: transaction classification, account coverage, balance records and categories. Goals only use them. Revision 2's answers to the [first audit](#first-audit-response-revisions-2-and-3) (F01 to F14) still hold, and the table there shows where each one now lives.
 
 ## What you asked for
 
@@ -201,17 +201,31 @@ Every goal has three separate figures.
 - **Starting amount:** one initial contribution. Replanning uses the remaining amount: target minus set aside.
 - **A negative month** doesn't reduce what's set aside. It shows as "Behind plan by $X".
 
-### G3.3 · Future money can't be promised twice (G03)
+### G3.3 · Future money can't be promised twice (G03, A01)
 
-When you **choose** a plan, its monthly saving becomes a **commitment** on its funding source. Before a plan can be chosen:
+When you **choose** a plan, its monthly saving becomes a **commitment** on the accounts of its funding source.
 
-1. Funding sources whose profiles share any account are treated as **one pool**: the union of their accounts (Master if needed), each counted once.
-2. Foxrain works out the pool's capacity month by month with **all chosen plans' cuts at once**. In each category it takes the largest cut any chosen plan requires, because a dollar can only be cut once.
-3. The sum of the commitments must not exceed that capacity. If it would, the plan can't be chosen as it is. Foxrain shows the shortfall and offers a smaller monthly amount, a later date, or saving the plan as a **forecast**.
+**Why there's no single shared pool.** Revision 4 treated overlapping funding sources as one pool and checked the total. The re-audit showed that's wrong.
+- Goals 1 and 2 each need $400 from accounts A and B, which together have $500 a month.
+- Goal 3 needs $400 from a profile with B and C, where C adds $1,000 a month.
+- The pooled check approved $1,200 against $1,500. But goals 1 and 2 can only draw on A and B, and $800 doesn't fit in $500.
 
-A forecast is a plan you haven't chosen. It's labelled "Forecast · not combined with your other goals" and is never added to anything.
+**The rule (every group of goals).** For every group of chosen goals, including the one being chosen, the group's combined monthly commitment must be no more than the capacity of the accounts that group can draw on. Here, "the accounts the group can draw on" means the union of the group's funding-source accounts, each counted once. Specifically:
+- Capacity is worked out with the G2 method on that set of accounts: the month-by-month lower-bound nets, the nearest-rank 25th percentile, and the cuts.
+- In each category, the cut is the largest cut that any goal in the group requires. A dollar can only be cut once.
+- Goals whose funding accounts don't overlap, directly or through a chain of other goals, are checked separately.
 
-Commitments are rechecked whenever history or membership changes. If they no longer fit, the affected goals show "Your goals now need more than this money provides". Nothing is reallocated without you.
+In the example, the group {goal 1, goal 2} needs $800 against $500, so the second of those goals can't be chosen as it is.
+
+**Why not a flow calculation.** If every account had its own capacity, a maximum-flow check would cover every group at once. Those capacities don't exist. Surplus belongs to a *set* of accounts: income arrives in checking, spending happens on a card, and transfers move money between them. Splitting surplus per account would invent figures. Checking every group gives the same guarantee without that: no group of goals is promised more than the accounts it can reach provide. Because capacity isn't additive across accounts, Foxrain doesn't claim more than that. It doesn't assign particular dollars to particular accounts.
+
+**Size limit.** A connected group can have at most 10 chosen goals, which is 1,023 groups to check, each over at most 12 months. Choosing an 11th in the same connected group is refused with "Too many active goals share these accounts. Finish or archive one first." Forecasts don't count towards the limit.
+
+**When the check fails,** the plan can't be chosen as it is. Foxrain names the group that's short and by how much, for example "Emergency fund and Car need $800 a month from Checking and Card, which provide $500". It offers a smaller monthly amount, a later date, or saving the plan as a **forecast**.
+
+**Forecasts** are plans you haven't chosen. They're labelled "Forecast · not combined with your other goals", and they're never added to anything.
+
+**Rechecking.** Commitments are rechecked whenever history or membership changes. If any group no longer fits, its goals show "Your goals now need more than this money provides", with the group and the shortfall. Nothing is reallocated without you.
 
 ### G3.4 · Stored plans
 
@@ -254,7 +268,15 @@ A partial unique index allows **exactly one chosen plan per active goal**. Repla
 - A target that's already met.
 - A target date in the past, exactly on the date, and one cent short.
 - Two goals on one $500 funding source: the second can't be chosen for $500. As forecasts, both are shown, labelled as not combined.
-- Two goals funded from overlapping profiles are checked as one pool.
+- **Re-audit A01 example:**
+  - Goals 1 and 2 need $400 each from {A, B}, with capacity $500.
+  - Goal 3 needs $400 from {B, C}, with capacity of {A, B, C} $1,500 and of {B, C} $1,000 or more.
+  - Result: the group {1, 2} fails at $800 against $500, so the second goal is refused, even though $1,200 fits within $1,500.
+- **Groups that fit:** a group that only fits as a whole, where every subgroup also fits, is accepted.
+- **Separate goals:** goals on accounts that don't overlap are checked independently.
+- **Shared cuts:** the largest cut per category is used, so a dollar is never cut twice.
+- **Size limit:** an 11th chosen goal in one connected group is refused.
+- **Rechecking:** after a history change, a group that no longer fits is flagged and not reallocated.
 - One transfer can't fund two goals.
 - Assignments over the available balance are refused.
 - A stale or undated balance can't back an assignment.
@@ -300,6 +322,7 @@ Checked against revision 3 (`bc7a361`), profiles draft 1 and `a3c76f5`. I agree 
 | G01 | Irregular bills subtracted twice | Reproduced. Nearest rank gives $0, linear interpolation $300, so the method is now named | Agree. *N(m) = A(m) + I(m) − P*, with a provision rule for short history and known bills. Nearest rank specified | G2 |
 | G02 | Cuts on spending that isn't there | Reproduced the $0/$400/$400 example | Agree. Cuts are applied to each real month, then the percentile is taken. Ordering is still guaranteed | G3.1 |
 | G03 | The same future savings promised twice | By design of revision 3 | Agree. Commitments with a combined check across overlapping funding pools, forecasts labelled as not combined, one goal per transfer | G3.2, G3.3 |
+| A01 | Pooled check approves goals that can't all be funded (third audit) | Reproduced: $1,200 within $1,500, but goals 1 and 2 need $800 from accounts that provide $500 | Agree. Every group of chosen goals is checked against the accounts it can draw on, without per-account capacities, which would invent figures. The example is a test. | G3.3 |
 | G04 | Goal scope vs funding source | Agree | A separate goal profile and funding source. Transfers count as contributions. Changes flag the plan | G2 |
 | G05 | Coverage and balance evidence | Agree | Coverage bounds and statement confirmation (profiles F2). Balance freshness from `source_as_of`, available balance, reserved amounts, nulls kept (profiles F3, G3.2) | Profiles F2 and F3, G3.2 |
 | G06 | Uncertainty bounds and finish-date edge cases | Agree. Revision 3's "zero capacity means no finish date" contradicted its own formula | Bounds for every unresolved item replace the 5% thresholds. Finish dates come from each tier's own saving | G2, G3.1 |
