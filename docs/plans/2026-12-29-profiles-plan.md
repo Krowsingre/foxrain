@@ -248,7 +248,7 @@ Goals revision 6 still used older names (`covered`, `no_activity_confirmed`). Fr
 - **Membership and history (fifth audit finding 4):**
   - Reports, review and coverage use a profile's **current** members and filters for **all** dates. Adding an account to a profile shows its whole history in that profile, and a new profile can analyse its accounts' existing history at once. Months are still judged by `monthQualifies`, so incomplete months block and never count as zero.
   - Membership changes are still recorded in `profile_account_history`, but only so you can see what changed and when, and so stored goal plans can be reproduced: a plan keeps the membership it was made with (goals G3.4), and a membership change flags it for a recheck.
-  - ⚑ Design choice to confirm: the alternative, counting each transaction by the membership on its own date, would make a new profile empty of history, so this plan doesn't use it.
+  - Decided (you approved, 1 January 2027): current membership for all dates. The alternative, counting each transaction by the membership on its own date, would make a new profile empty of history, so it isn't used.
 - **Remove bank in the profiles release (P01):**
   - Remove is **unavailable for the whole profiles release**: "Remove bank isn't available yet. It will come back as Disconnect, which keeps your history." It's blocked in the **backend**: `removeBank` and the `bank:remove` handler refuse in every case, including when only Master exists and when every custom profile is archived. Revision 3 refused only "while any custom profile exists", which left it open with Master alone (fourth audit finding 7). Hiding the button isn't the protection.
   - It returns as Disconnect when next-phase 2A and 2B ship.
