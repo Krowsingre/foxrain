@@ -40,6 +40,8 @@ export type Migration = {
   changesRowsIn?: string[];
   /** Tables this migration may fill only if they were empty; otherwise their rows must not change. */
   fillsEmpty?: string[];
+  /** Run with foreign keys off (SQLite's table rebuild). The runner's foreign_key_check inside the transaction still has to pass. */
+  foreignKeysOff?: boolean;
   /** Extra checks after `up`, inside the transaction. Throw to roll back. */
   check?: (db: Sqlite) => void;
   /** Extra checks on the read-only connection after commit. Throw to restore. */
@@ -422,6 +424,8 @@ function upgradeWith(o: Options, ledger: string, db: Sqlite): OpenResult {
 
   // Step 7: migrate and check in one transaction; user_version last.
   const steps = pending(o.migrations, from);
+  const fkOff = steps.some((m) => m.foreignKeysOff);
+  if (fkOff) db.pragma('foreign_keys = OFF');
   try {
     db.transaction(() => {
       for (const m of steps) {
@@ -445,6 +449,7 @@ function upgradeWith(o: Options, ledger: string, db: Sqlite): OpenResult {
       return restore(o, ledger, { ...marker, reason: 'rollback did not match the snapshot' });
     }
   }
+  if (fkOff) db.pragma('foreign_keys = ON');
   hit(o, 'after-commit', { ...ctx, snapshot });
 
   // Step 8.1: checkpoint (and check it worked), then close: this releases the exclusive lock.

@@ -49,7 +49,7 @@ function assertOldOrNew(dir: string) {
   assert.equal(l.integrity, 'ok');
   assert.deepEqual(l.txns, ORIGINAL);
   assert.equal(l.rules, 1);
-  if (l.version === NEXT) assert.ok(l.columns.includes('flow_type'));
+  if (l.version === NEXT) assert.ok(l.columns.includes('test_next_column'));
   else assert.equal(l.version, LEDGER_VERSION);
   return l.version;
 }
@@ -64,7 +64,7 @@ test('a 0.7.2 ledger (version 0) upgrades to the current version with every row 
   assert.deepEqual(r.status === 'ready' && r.upgraded, { from: 0, to: LEDGER_VERSION });
   const l = readLedger(dir);
   assert.equal(l.version, LEDGER_VERSION);
-  assert.equal(l.categories, 2, 'existing categories are not reseeded');
+  assert.equal(l.categories, 2 + 20, 'existing categories are not reseeded; version 6 adds the 20 personal ones');
   assert.deepEqual(l.txns, ORIGINAL);
   assert.equal(snapshots(dir).length, 1);
   assert.equal(existsSync(markerPath(dir)), false);
@@ -84,7 +84,7 @@ test('a new install builds the ledger in one transaction, no snapshot', () => {
   const r = run(dir, 'real');
   assert.equal(r.status, 'ready');
   assert.equal(readLedger(dir).version, LEDGER_VERSION);
-  assert.equal(readLedger(dir).categories, 21, 'starter categories written inside the upgrade');
+  assert.equal(readLedger(dir).categories, 21 + 20, 'starter and personal categories written inside the upgrade');
   assert.equal(snapshots(dir).length, 0);
 });
 

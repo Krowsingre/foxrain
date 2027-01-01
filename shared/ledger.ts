@@ -81,6 +81,47 @@ export interface LedgerDb {
 
 export type SqlValue = string | number | null;
 
+/** Tables added in ledger version 6 (F2, F3). Windows creates them in desktop/src/main/migrations.ts (frozen copy). */
+export const SCHEMA_V6_TABLES = `
+-- F2: every sync attempt, the evidence coverage is worked out from. Never edited.
+CREATE TABLE IF NOT EXISTS sync_log (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id         TEXT NOT NULL,
+  started_at      TEXT NOT NULL,
+  finished_at     TEXT,
+  result          TEXT NOT NULL CHECK (result IN ('ok', 'error')),
+  cursor_before   TEXT,
+  cursor_after    TEXT,
+  history_status  TEXT,
+  error           TEXT
+);
+-- F2: each account's history as intervals with the evidence behind them. Superseded, never deleted.
+CREATE TABLE IF NOT EXISTS coverage_intervals (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  ledger_account_id  INTEGER NOT NULL,
+  from_date          TEXT NOT NULL,
+  to_date            TEXT NOT NULL,
+  state              TEXT NOT NULL CHECK (state IN ('provider_limited', 'unknown_start', 'opened', 'provider_complete',
+                                                    'gap', 'gap_closed', 'confirmed', 'invalidated')),
+  evidence           TEXT,
+  source             TEXT NOT NULL CHECK (source IN ('sync', 'you', 'statement')),
+  recorded_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  superseded_at      TEXT
+);
+-- F3: each balance received, with where it came from and how current the bank said it was.
+CREATE TABLE IF NOT EXISTS account_balances (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  ledger_account_id  INTEGER,
+  account_id         TEXT NOT NULL,
+  current_cents      INTEGER,
+  available_cents    INTEGER,
+  currency_code      TEXT,
+  observed_at        TEXT NOT NULL,
+  source             TEXT NOT NULL CHECK (source IN ('transactions_sync', 'balance_get')),
+  source_as_of       TEXT
+);
+`;
+
 /** Tables added in ledger version 4 (1B). Windows creates them in desktop/src/main/migrations.ts (frozen copy). */
 export const SCHEMA_V4_TABLES = `
 -- 1B.1: a historical review of one account's use, kept so it can be undone.
@@ -236,11 +277,18 @@ CREATE TABLE IF NOT EXISTS account_identity_decisions (
   PRIMARY KEY (plaid_account_a, plaid_account_b)
 );
 
+-- F4: business and personal categories are separate; a name is unique within its scope.
+-- Transfer categories (kind 'transfer') fit transfers whatever the row's use.
 CREATE TABLE IF NOT EXISTS categories (
-  id        INTEGER PRIMARY KEY AUTOINCREMENT,
-  name      TEXT NOT NULL UNIQUE,
-  kind      TEXT NOT NULL CHECK (kind IN ('income', 'expense', 'transfer')),
-  tax_line  TEXT
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  name                TEXT NOT NULL,
+  kind                TEXT NOT NULL CHECK (kind IN ('income', 'expense', 'transfer')),
+  tax_line            TEXT,
+  scope               TEXT NOT NULL DEFAULT 'business' CHECK (scope IN ('business', 'personal')),
+  archived            INTEGER NOT NULL DEFAULT 0,
+  flexibility         TEXT CHECK (flexibility IN ('fixed', 'needed', 'optional', 'irregular')),
+  flexibility_source  TEXT CHECK (flexibility_source IN ('default', 'you')),
+  protected_cents     INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS transactions (
@@ -272,7 +320,13 @@ CREATE TABLE IF NOT EXISTS transactions (
   currency_confirmed_at TEXT,
   -- 1C: 'bank' or 'manual'. A manual entry's entry_key makes a repeated save a no-op.
   origin           TEXT NOT NULL DEFAULT 'bank' CHECK (origin IN ('bank', 'manual')),
-  entry_key        TEXT
+  entry_key        TEXT,
+  -- F1: a flow type you chose ('you') or kept from before F1 ('legacy'). Otherwise it is worked out (FLOW_TYPE).
+  flow_type        TEXT CHECK (flow_type IN ('earned_income', 'refund', 'spending', 'interest_fees', 'debt_principal',
+                                             'financing_in', 'transfer', 'owner_draw', 'undetermined')),
+  flow_type_source TEXT,
+  flow_type_decided_at TEXT,
+  flow_type_confidence TEXT CHECK (flow_type_confidence IN ('consistent', 'uncertain'))
 );
 CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(date);
 
@@ -327,7 +381,8 @@ CREATE TABLE IF NOT EXISTS ledger_meta (
   key    TEXT PRIMARY KEY,
   value  TEXT
 );
-${SCHEMA_V4_TABLES}`;
+${SCHEMA_V4_TABLES}
+${SCHEMA_V6_TABLES}`;
 
 /** The item that manual accounts belong to. It is never synced, listed as a bank, or removed. */
 export const MANUAL_ITEM = 'manual';
@@ -1005,6 +1060,10 @@ export const LEGACY_COLUMNS: [table: string, column: string, type: string][] = [
   ['accounts', 'created_at', 'TEXT'],
   ['transactions', 'origin', "TEXT NOT NULL DEFAULT 'bank' CHECK (origin IN ('bank', 'manual'))"],
   ['transactions', 'entry_key', 'TEXT'],
+  ['transactions', 'flow_type', "TEXT CHECK (flow_type IN ('earned_income', 'refund', 'spending', 'interest_fees', 'debt_principal', 'financing_in', 'transfer', 'owner_draw', 'undetermined'))"],
+  ['transactions', 'flow_type_source', 'TEXT'],
+  ['transactions', 'flow_type_decided_at', 'TEXT'],
+  ['transactions', 'flow_type_confidence', "TEXT CHECK (flow_type_confidence IN ('consistent', 'uncertain'))"],
 ];
 
 /**
@@ -1097,6 +1156,79 @@ async function upgradeToVersion5(db: LedgerDb) {
   await db.exec('PRAGMA user_version = 5');
 }
 
+/** F4: the personal set, added in ledger version 6. Unreviewed, each is treated as Needed but flexible with its whole baseline protected. */
+export const PERSONAL_CATEGORIES: { name: string; kind: 'income' | 'expense' }[] = [
+  { name: 'Housing', kind: 'expense' }, { name: 'Home utilities', kind: 'expense' }, { name: 'Groceries', kind: 'expense' },
+  { name: 'Household essentials', kind: 'expense' }, { name: 'Dining out', kind: 'expense' }, { name: 'Transport', kind: 'expense' },
+  { name: 'Personal insurance', kind: 'expense' }, { name: 'Health', kind: 'expense' }, { name: 'Education and childcare', kind: 'expense' },
+  { name: 'Subscriptions', kind: 'expense' }, { name: 'Shopping', kind: 'expense' }, { name: 'Entertainment', kind: 'expense' },
+  { name: 'Personal care', kind: 'expense' }, { name: 'Gifts and giving', kind: 'expense' }, { name: 'Debt payments (principal)', kind: 'expense' },
+  { name: 'Interest and fees', kind: 'expense' }, { name: 'Taxes and reserves', kind: 'expense' }, { name: 'Irregular and annual expenses', kind: 'expense' },
+  { name: 'Other personal', kind: 'expense' }, { name: 'Personal income', kind: 'income' },
+];
+
+/** Plaid codes that point away from a plain income or expense (F1 migration): a legacy row with one, or with none saved, is uncertain. */
+export const LEGACY_UNCERTAIN = `(plaid_primary IS NULL OR plaid_primary IN ('TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS')
+  OR COALESCE(plaid_detailed, '') LIKE '%CASH_ADVANCE%' OR COALESCE(plaid_detailed, '') LIKE '%LOAN%' OR COALESCE(plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%')`;
+
+/** Ledger version 6 (F1 to F4) on existing rows: keeps every P&L result and claims nothing more. Shared by the iPhone upgrade; Windows has a frozen copy. */
+export const FOUNDATIONS_V6_SQL = [
+  `UPDATE transactions SET flow_type = 'transfer', flow_type_source = 'legacy'
+     WHERE category_id IN (SELECT id FROM categories WHERE kind = 'transfer')
+       AND EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND transactions.transaction_id IN (k.out_id, k.in_id))`,
+  `UPDATE transactions SET flow_type = CASE (SELECT kind FROM categories c WHERE c.id = transactions.category_id) WHEN 'income' THEN 'earned_income' ELSE 'spending' END,
+       flow_type_source = 'legacy', flow_type_confidence = CASE WHEN ${LEGACY_UNCERTAIN} THEN 'uncertain' ELSE 'consistent' END
+     WHERE category_id IN (SELECT id FROM categories WHERE kind IN ('income', 'expense'))`,
+  `UPDATE transactions SET category_source = 'legacy'
+     WHERE use = 'personal' AND category_id IN (SELECT id FROM categories WHERE scope = 'business' AND kind IN ('income', 'expense'))`,
+];
+
+export const CATEGORIES_V6_REBUILD = `
+CREATE TABLE categories_v6 (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  name                TEXT NOT NULL,
+  kind                TEXT NOT NULL CHECK (kind IN ('income', 'expense', 'transfer')),
+  tax_line            TEXT,
+  scope               TEXT NOT NULL DEFAULT 'business' CHECK (scope IN ('business', 'personal')),
+  archived            INTEGER NOT NULL DEFAULT 0,
+  flexibility         TEXT CHECK (flexibility IN ('fixed', 'needed', 'optional', 'irregular')),
+  flexibility_source  TEXT CHECK (flexibility_source IN ('default', 'you')),
+  protected_cents     INTEGER
+);
+INSERT INTO categories_v6 (id, name, kind, tax_line) SELECT id, name, kind, tax_line FROM categories;
+DROP TABLE categories;
+ALTER TABLE categories_v6 RENAME TO categories;`;
+
+export const CATEGORY_INDEXES = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_category_scope_name ON categories(scope, name);`;
+
+/** iPhone only: version 6 (F1 to F4). The categories table is rebuilt once to move uniqueness to (scope, name). */
+async function upgradeToVersion6(db: LedgerDb) {
+  const v = await db.get<{ user_version: number }>('PRAGMA user_version');
+  if ((v?.user_version ?? 0) >= 6) {
+    await db.exec(CATEGORY_INDEXES);
+    return;
+  }
+  // SQLite's table rebuild: foreign keys off around the transaction, foreign_key_check inside it.
+  await db.exec('PRAGMA foreign_keys = OFF');
+  try {
+  await db.transaction(async () => {
+    const cols = await db.all<{ name: string }>('PRAGMA table_info(categories)');
+    if (!cols.some((c) => c.name === 'scope')) await db.exec(CATEGORIES_V6_REBUILD);
+    const broken = await db.all('PRAGMA foreign_key_check');
+    if (broken.length) throw new Error(`The category upgrade left ${broken.length} broken references.`);
+    await db.exec(CATEGORY_INDEXES);
+    for (const c of PERSONAL_CATEGORIES)
+      await db.run("INSERT OR IGNORE INTO categories (name, kind, scope, flexibility, flexibility_source) VALUES (?, ?, 'personal', ?, ?)",
+        c.name, c.kind, c.kind === 'expense' ? 'needed' : null, c.kind === 'expense' ? 'default' : null);
+    for (const q of FOUNDATIONS_V6_SQL) await db.run(q);
+    await db.exec('PRAGMA user_version = 6');
+  });
+  } finally {
+    await db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
 export const MANUAL_INDEXES = `
 CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_entry_key ON transactions(entry_key) WHERE entry_key IS NOT NULL;`;
 
@@ -1108,6 +1240,7 @@ export async function prepareLedger(db: LedgerDb) {
   await upgradeToVersion3(db);
   await upgradeToVersion4(db);
   await upgradeToVersion5(db);
+  await upgradeToVersion6(db);
   await markDuplicates(db);
   await findTransfers(db);
   await findRefunds(db);
@@ -1135,7 +1268,7 @@ export function rebuildSuggestions(db: LedgerDb): Promise<boolean> {
 }
 
 export async function seedCategories(db: LedgerDb) {
-  const row = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM categories');
+  const row = await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM categories WHERE scope = 'business'");
   if (row && row.n > 0) return;
   for (const c of DEFAULT_CATEGORIES) {
     await db.run('INSERT INTO categories (name, kind, tax_line) VALUES (?, ?, ?)', c.name, c.kind, c.tax_line);
