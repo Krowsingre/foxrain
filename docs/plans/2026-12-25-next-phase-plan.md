@@ -36,7 +36,9 @@ These apply to every release.
 | Phase 0 | Built and released: desktop 0.8.0 (PR #12) and fixes in 0.8.1 (PR #13). iPhone not yet covered. |
 | 1A, 1B | Revised here. Not built. |
 | Duplicate reporting policy | **Approved 25 December 2026: option A** (see 1A.2). The re-audit agreed. |
-| 2B | Blocked on a working portable-restore proof (see 2B.0). Not built. |
+| R1 · Start without a server | Added 1 January 2027 by the approved Payday plan (see Payday amendments). Not built. |
+| 1C · Manual accounts | Added 1 January 2027 by the approved Payday plan. Not built. |
+| 2B | Blocked on a working portable-restore proof (see 2B.0). Not built. 2B.1 now also needs the 2A.1 matching logic (see Payday amendments). |
 | 2A | Revised here. Not built. |
 | 2C | Research only. Needs its own specification and randomized failure tests before approval. |
 | 3.1 to 3.5 | Preliminary. Reassessed after Phase 2; each needs its own specification. |
@@ -490,8 +492,25 @@ Added 29 December 2026. This section doesn't change any specification above. It 
 - **2A (disconnect):** while profiles exist, Remove bank stays unavailable until Disconnect ships. Disconnect keeps profile memberships and shows the account as Archived.
 - **2B (backup):** every persistent table, including tables added by later plans (profiles, memberships, preferences, flow types, coverage intervals, the sync log, balances, review items, goals, commitments, contributions), must have a declared policy in the backup allowlist. The test fails if one doesn't.
 
+## Payday amendments (approved 1 January 2027)
+
+The owner approved the [Payday merger plan](https://github.com/Krowsingre/foxrain/blob/claude/payday-revision/docs/plans/2027-01-01-payday/MERGER.md) and its six decisions on 1 January 2027. That plan's §4 sets the order. This section records what it changes here. It approves the plan, not building: each release still needs its own go-ahead, and every gate above still applies.
+
+- **Scope:** paycheck planning (splitting each check into Bills, Savings and Spending, with bill due dates) is now in scope. Category budgets, tax filing, investment advice and automatic bank transfers stay out.
+- **Phase 0:** keep desktop 0.8.1's safe upgrades. Start the iPhone encrypted-driver proof and a device development build in parallel now. TestFlight stays a separate later step that needs the owner's Apple account.
+- **R1 · Start without a server (new, before 1A):** the Windows app opens its local books with no server set, and asks for the server only when a bank action is used. Local rules and category matching run apart from the optional Plaid re-download, and each outcome is reported separately. No schema change. iPhone follows the driver proof. Done when tested offline, with no token, with a cancelled link and with a failed refresh, and an old install with bank settings keeps everything.
+- **First useful milestone (internal testing only):** R1 plus a paycheck estimate that isn't saved. It is not released publicly. The first public Payday saves and resumes.
+- **1A additions:**
+  - A possible-duplicate deposit stays visible as uncertain and can't fund an allocation.
+  - Manual entries are never auto-flagged as duplicates of each other; retries are caught by an idempotency key, and similarities across sources are review candidates.
+  - Undoing a confirmed duplicate gives two labelled actions, **Back to Review** and **Keep both charges**, the same on both platforms. Today Windows Restore keeps both and iPhone Restore sends the row back to Review.
+- **1C · Manual accounts and entries (new, after 1B):** a local account exists apart from any bank link, added through the safe-upgrade runner. Every read path is checked one by one for parity: the list, count, detail, account and bank filters, Review, charts, both exports, pending replacement, duplicate logic and restore. Today the profit and loss, daily totals, `reviewCounts`, `ledgerMonths` and `duplicateCount` read without the bank join, and `markDuplicates` joins accounts without bank items. The re-download never passes a missing provider ID to sync. Done when a $5 manual expense appears exactly once in the unfiltered list, business report, chart, detail and contributing CSV rows; a bank-only filter excludes it; and a bank refresh never changes a manual account's ownership.
+- **1A.1 hooks:** Payday records (reserves, holds, commitments and evidence links) register merge and reversal hooks like profile memberships do.
+- **2B.1:** needs the transaction-continuity matching and review logic from 2A.1 first, because restore leaves the live cursor behind and its first download must match returning rows. The Disconnect and archive controls stay in 2A, later.
+- **2B allowlist:** also covers every Payday table. Saved paydays don't ship until a portable round trip of their records passes.
+
 ## Not in this plan
 
-- Plaid webhooks, budgets and tax filing.
+- Plaid webhooks, category budgets and tax filing. (Paycheck planning is in scope; see Payday amendments.)
 - Multi-currency totals (non-USD rows are excluded and listed).
 - Moving the iPhone app to Expo Router.
