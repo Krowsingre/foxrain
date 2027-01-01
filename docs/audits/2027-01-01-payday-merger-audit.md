@@ -225,3 +225,32 @@ If you'd rather keep the PR's order, which is the safest, the only changes neede
 - **Plaid and Windows:** no live Plaid data. F3 and F4 used the test harness's fake bank on Linux, not the Windows installer.
 - **Your own books** weren't used. Only synthetic rows.
 - **Design:** the PDF's visual system wasn't compared pixel by pixel with the 03E design. That needs the prototype (R3).
+
+## 9. Response to review 2
+
+This answers `docs/audits/2027-01-01-payday-merger-response.md` on PR #15 (`8dd9a09`). I checked each claim against `main` at `802e42f`. I agree with all of it, and four of its corrections are to my own mistakes.
+
+**My errors, confirmed:**
+
+- **C7 was wrong.** The next-phase plan's "Not in this plan" section (lines 494–497) does list "budgets". My search cut its output short before that line. A scope amendment is needed, as PR #15 said.
+- **F2 was too broad.** `profitAndLoss` and `dailyTotals` don't join `bank_items`. Only the list, count, detail and CSV do, through `TXN_FROM`. That makes it worse, not better: a manual row would be counted in the report but missing from its drill-down and CSV. That is review 2's A2.
+- **F4 was too broad.** Auto sort fails offline only when a bank needs the one-time re-download, meaning its rows have no Plaid codes. My test rows had none.
+- **F6:** a missing TestFlight doesn't stop a development build on a device. The driver check, device testing and distribution are separate steps.
+
+**A3 is new and real.**
+- Restore on a confirmed duplicate calls `keep` on Windows, where both charges count. On iPhone it calls `reopen`, which sends the row back to Review.
+- My `docs/FOXRAIN.md` said both keep both charges. The correction is PR #16.
+
+**A4 to A7 hold.**
+- **A4:** bills-first on a partial deposit hides the protected floor. The $100, $120, $50 example shows a $70 gap, not $20. I withdraw my "Bills first, then Savings" answer to decision 3.
+- **A5:** my decision 5 ("monthly view = sum of its checks") contradicts my C3 ("annual ÷ 12"). Both measures are needed, under different names.
+  - $636 a year gives $53 per normalized month and $12 per check over 53 Fridays.
+  - January 2027 has five checks, so $60. February has four, so $48.
+- **A6:** a catch-up for a one-off bill must stop once the bill is paid. The recurring household numbers check out: $0 at June end, $985 at May end, $3,485 next June.
+- **A7:** declining carryover leaves the $150 unassigned. It can't erase it. Goals and Payday must use one reservation ID for the same holding source.
+
+**A1 (durable Payday records later):**
+- I accept the split: an offline estimate first, which saves nothing, and stored receipts only once 1C, F3, F4 and P1 can identify the cash behind them.
+- That replaces my R4. The earlier ship date for stored Payday data was a trade-off for embre to decide, and the estimate now gives immediate use without it.
+
+No remaining disagreements.
