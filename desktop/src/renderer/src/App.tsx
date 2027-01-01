@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness,
-  ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
+  FlowType, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
 } from '../../../../shared/ledger';
-import { autoSortText, freshnessText, provisionalText } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine } from '../../../../shared/format';
+import { FLOW_LABELS, autoSortText, freshnessText, provisionalText } from '../../../../shared/ledger';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -149,7 +149,7 @@ function Shell() {
   });
   const [categories, setCategories] = useState<Category[]>([]);
   const [version, setVersion] = useState(0);
-  const [review, setReview] = useState<ReviewCounts>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, total: 0 });
+  const [review, setReview] = useState<ReviewCounts>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 0, total: 0 });
   const [assessment, setAssessment] = useState<AssessmentRow[]>([]);
   useEffect(() => {
     fx.currencyAssessment().then(setAssessment).catch(() => setAssessment([]));
@@ -720,6 +720,7 @@ function CategorySelect({ id, categories, value, onChange }: { id?: string; cate
 function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () => void }) {
   const [category, setCategory] = useState<number | null>(row.category_id);
   const [use, setUse] = useState<Use>(row.use);
+  const [flow, setFlow] = useState<FlowType | ''>(row.flow_type_source === 'you' ? row.flow_type : '');
   const [note, setNote] = useState(row.note ?? '');
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
@@ -739,6 +740,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   const saveFields = async () => {
     if (category !== row.category_id) await fx.setCategory(row.transaction_id, category);
     if (use !== row.use) await fx.setUse(row.transaction_id, use);
+    if (flow !== (row.flow_type_source === 'you' ? row.flow_type : '')) await fx.setFlowType(row.transaction_id, flow || null);
     if (note !== (row.note ?? '')) await fx.setNote(row.transaction_id, note);
     if (makeRule && changedCategory) {
       const n = await fx.addRule(row.merchant || row.description || name, category!);
@@ -847,6 +849,17 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
         {(['business', 'personal', 'undecided'] as const).map((u) => <option key={u} value={u}>{USE_LABEL[u]}</option>)}
       </select>
       {row.currency_state !== 'confirmed_usd' && <small>Currency: {currencyStateLabel(row.currency_state, row.currency_code)}</small>}
+      <label htmlFor="d-type">Type</label>
+      <select id="d-type" value={flow} onChange={(e) => setFlow(e.target.value as FlowType | '')}>
+        <option value="">{row.flow_type_source === 'you' ? 'Let Foxrain work it out' : `${FLOW_LABELS[row.flow_type]} (worked out)`}</option>
+        {FLOW_TYPE_CHOICES.filter((t) => typeFits(t, row)).map((t) => <option key={t} value={t}>{FLOW_LABELS[t]}</option>)}
+      </select>
+      {flow === '' && row.flow_type_source && row.flow_type_source !== 'you' && (
+        <small>{FLOW_SOURCE_LABEL[row.flow_type_source]}{row.type_question ? ' · Not confirmed' : ''}</small>
+      )}
+      {row.type_question === 1 && flow === '' && row.flow_type !== 'undetermined' && (
+        <button className="link" onClick={() => setFlow(row.flow_type)}>Confirm {FLOW_LABELS[row.flow_type].toLowerCase()}</button>
+      )}
       <label htmlFor="d-note">Note</label>
       <input id="d-note" value={note} onChange={(e) => setNote(e.target.value)} />
       {dv && row.duplicate_status === 'possible' ? (
@@ -874,7 +887,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
 // ---- review ------------------------------------------------------------------------------
 
 function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
-  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency'>('all');
+  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type'>('all');
   const [confirmingCurrency, setConfirmingCurrency] = useState(false);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
@@ -911,7 +924,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               {([
                 ['all', 'All', n], ['uncategorized', 'Uncategorized', ctx.review.uncategorized], ['duplicates', 'Duplicates', ctx.review.duplicates],
                 ['decision', 'Needs a decision', ctx.review.decision], ['transfers', 'Transfers', ctx.review.transfers],
-                ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency],
+                ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency], ['type', 'Type', ctx.review.type],
               ] as const).map(([v, label, count]) => (
                 <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
                   {label}
@@ -1216,6 +1229,7 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               transfers ({x.transfers}), duplicates ({x.duplicates}), needs a decision ({x.undecided}) and other currencies ({x.foreign_currency}). Select a category to see its transactions.
             </p>
           )}
+          {pnl && typeUnconfirmedLine(pnl) && <p className="quiet">{typeUnconfirmedLine(pnl)}</p>}
           {exportOpen && (
             <ExportDialog
               ctx={ctx}

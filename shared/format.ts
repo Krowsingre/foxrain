@@ -1,6 +1,6 @@
 // Formatting, colors, icon paths and chart math shared by the Windows and iPhone
 // apps. Matches design/approved (Krowsingre Publishing). No UI framework code here.
-import type { AccountUse, Category, CategoryKind, CurrencyState, DayTotals, DuplicateAction, Pnl, TxnRow, Use } from './ledger';
+import type { AccountUse, Category, CategoryKind, CurrencyState, DayTotals, DuplicateAction, FlowType, Pnl, TxnRow, Use } from './ledger';
 import { OPEN_LABELS } from './ledger';
 
 export const ICON_PATHS = {
@@ -217,9 +217,32 @@ export function openLines(p: Pnl): string[] {
   return p.open.map((o) => {
     const other = o.not_usd ? `${o.not_usd} in another or unchecked currency, not added` : '';
     if (o.not_usd === o.count) return `${OPEN_LABELS[o.kind]} (${o.count}): ${other}`;
-    return `${OPEN_LABELS[o.kind]} (${o.count}): ${money(o.income_cents)} income · ${money(o.expense_cents)} expenses${other ? ` · ${other}` : ''}`;
+    const [i, e] = o.kind === 'undetermined' ? ['in', 'out'] : ['income', 'expenses'];
+    return `${OPEN_LABELS[o.kind]} (${o.count}): ${money(o.income_cents)} ${i} · ${money(o.expense_cents)} ${e}${other ? ` · ${other}` : ''}`;
   });
 }
+
+/** F1: counted rows whose type isn't confirmed, under a report's totals. Null when there are none. */
+export function typeUnconfirmedLine(p: Pnl): string | null {
+  const t = p.type_unconfirmed;
+  if (!t.count) return null;
+  return `Type not confirmed (${t.count}): ${money(t.income_cents)} income · ${money(t.expense_cents)} expenses, counted`;
+}
+
+/** Types you can pick in the Type menu, in the menu's order. Not known is Foxrain's answer, never a choice. */
+export const FLOW_TYPE_CHOICES: FlowType[] = ['earned_income', 'refund', 'financing_in', 'spending', 'interest_fees', 'debt_principal', 'transfer', 'owner_draw'];
+/** Same direction rules as the ledger's setFlowType, so the menu offers only what it accepts. */
+export function typeFits(t: FlowType, row: TxnRow) {
+  const transferish = row.in_transfer_pair === 1 || row.category_kind === 'transfer';
+  if (t === 'owner_draw') return transferish;
+  if (t === 'transfer') return true;
+  return ['earned_income', 'refund', 'financing_in'].includes(t) ? row.amount_cents < 0 : row.amount_cents > 0;
+}
+
+/** Where a transaction's type came from (F1). */
+export const FLOW_SOURCE_LABEL: Record<string, string> = {
+  you: 'Set by you', pairing: 'From a confirmed pair', legacy: 'From before 0.12', rule: 'From the category',
+};
 
 /** The figures an earlier version reported, while a period still has unchecked currency (1B.5). */
 export function referenceLine(p: Pnl): string | null {

@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { UpdateState } from '../main';
 import type {
-  AccountSuggestion, AccountUse, AssessmentRow, AutoSortResult, BankRow, Category, CategoryKind, CurrencyGroup, CurrencyRequest,
+  AccountSuggestion, AccountUse, AssessmentRow, AutoSortResult, BankRow, Category, FlowType, CategoryKind, CurrencyGroup, CurrencyRequest,
   DayTotals, DuplicateAction, Freshness, ManualAccount, ManualAccountInput, ManualEntryInput, Pnl, RefundLink, Rule, RulePreview, SyncSummary, TransferLink, TxnFilter, TxnRow, Use,
   UseReview, UseReviewPreview, UseReviewRequest,
 } from '../../../shared/ledger';
@@ -51,6 +51,7 @@ const foxrain = {
   setNotDuplicate: (txnId: string, notDuplicate: boolean) => call<void>('ledger:setNotDuplicate', txnId, notDuplicate),
 
   setUse: (id: string, use: Use) => call<void>('ledger:setUse', id, use),
+  setFlowType: (id: string, type: FlowType | null) => call<void>('ledger:setFlowType', id, type),
   setDefaultUse: (accountId: string, use: AccountUse) => call<void>('bank:setDefaultUse', accountId, use),
   useReviewPreview: (r: UseReviewRequest) => call<UseReviewPreview>('bank:useReviewPreview', r),
   applyUseReview: (r: UseReviewRequest & { token: string }) => call<{ id: number; changed: number }>('bank:applyUseReview', r),

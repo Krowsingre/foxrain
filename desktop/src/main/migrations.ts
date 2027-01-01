@@ -561,7 +561,7 @@ export const MIGRATIONS: Migration[] = [
       `);
       const add = db.prepare("INSERT INTO categories (name, kind, scope, flexibility, flexibility_source) VALUES (?, ?, 'personal', ?, ?)");
       for (const [name, kind] of PERSONAL_V6) add.run(name, kind, kind === 'expense' ? 'needed' : null, kind === 'expense' ? 'default' : null);
-      const uncertain = `(plaid_primary IS NULL OR plaid_primary IN ('TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS')
+      const uncertain = `((plaid_primary IS NULL AND origin = 'bank') OR plaid_primary IN ('TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS')
         OR COALESCE(plaid_detailed, '') LIKE '%CASH_ADVANCE%' OR COALESCE(plaid_detailed, '') LIKE '%LOAN%' OR COALESCE(plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%')`;
       db.exec(`
         UPDATE transactions SET flow_type = 'transfer', flow_type_source = 'legacy'

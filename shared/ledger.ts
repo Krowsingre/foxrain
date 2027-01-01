@@ -391,6 +391,9 @@ export const toCents = (amount: number) => Math.round(amount * 100);
 
 export type DuplicateStatus = 'none' | 'possible' | 'confirmed_copy' | 'both_real' | 'legacy_both_real' | 'orphaned';
 
+export const FLOW_TYPES = ['earned_income', 'refund', 'spending', 'interest_fees', 'debt_principal', 'financing_in', 'transfer', 'owner_draw', 'undetermined'] as const;
+export type FlowType = (typeof FLOW_TYPES)[number];
+
 export type TxnRow = {
   transaction_id: string;
   date: string;
@@ -417,6 +420,15 @@ export type TxnRow = {
   /** 1 when your active decision says this row is a copy (counted out). */
   duplicate_confirmed: number;
   duplicate_status: DuplicateStatus;
+  /** F1: the row's flow type as every report uses it, and where it came from. */
+  flow_type: FlowType;
+  flow_type_source: 'you' | 'pairing' | 'legacy' | 'plaid' | 'rule' | null;
+  flow_type_confidence: 'consistent' | 'uncertain' | null;
+  /** 1 while Review asks you to confirm the type. */
+  type_question: number;
+  category_kind: CategoryKind | null;
+  /** 1 when the row is one side of a confirmed transfer pair. */
+  in_transfer_pair: number;
   /** Your decision's state, when there is one: active, needs_review or orphaned. */
   decision_state: string | null;
   decision_source: string | null;
@@ -483,10 +495,47 @@ const POSSIBLE_TRANSFER = `(EXISTS (SELECT 1 FROM transfer_links k WHERE k.statu
 const REFUND_QUESTION = `EXISTS (SELECT 1 FROM refund_links r WHERE r.refund_id = t.transaction_id AND r.status IN ('suggested', 'needs_review'))
   AND NOT EXISTS (SELECT 1 FROM refund_links r WHERE r.refund_id = t.transaction_id AND r.status = 'confirmed')`;
 
+/** Plaid's stored code points away from the category's type (loan, transfer, card payment, cash advance). */
+const plaidDisagrees = (p: string) => `(${p}plaid_primary IN ('TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS')
+  OR COALESCE(${p}plaid_detailed, '') LIKE '%CASH_ADVANCE%' OR COALESCE(${p}plaid_detailed, '') LIKE '%LOAN%' OR COALESCE(${p}plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%')`;
+/**
+ * F1: a row's flow type, decided once and used by every report. In order: one you chose;
+ * a confirmed transfer pair or refund; one kept from before F1 (legacy); then worked out
+ * from the category and Plaid's code. A transfer category without a confirmed pair, or
+ * no category, is undetermined.
+ */
+const FLOW_TYPE = `(CASE
+    WHEN t.flow_type_source = 'you' THEN t.flow_type
+    WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) THEN 'transfer'
+    WHEN EXISTS (SELECT 1 FROM refund_links r WHERE r.status = 'confirmed' AND r.refund_id = t.transaction_id) THEN 'refund'
+    WHEN t.flow_type_source = 'legacy' THEN t.flow_type
+    WHEN c.kind IS NULL OR c.kind = 'transfer' THEN 'undetermined'
+    WHEN c.kind = 'income' THEN 'earned_income'
+    ELSE 'spending' END)`;
+/** Where FLOW_TYPE came from: you, pairing, legacy or rule (from the category). Plaid's code only suggests (F1), so it never sets a type. */
+const FLOW_SOURCE = `(CASE
+    WHEN t.flow_type_source = 'you' THEN 'you'
+    WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) THEN 'pairing'
+    WHEN EXISTS (SELECT 1 FROM refund_links r WHERE r.status = 'confirmed' AND r.refund_id = t.transaction_id) THEN 'pairing'
+    WHEN t.flow_type_source = 'legacy' THEN 'legacy'
+    WHEN c.kind IS NULL OR c.kind = 'transfer' THEN NULL
+    ELSE 'rule' END)`;
+/** Flow types the business P&L counts (F1 table). Debt principal, financing, transfers and draws never are. */
+const PNL_FLOW = `${FLOW_TYPE} IN ('earned_income', 'refund', 'spending', 'interest_fees')`;
+/**
+ * A type worked out from the category that Plaid's code doesn't back up: counted as before in the P&L,
+ * shown as "type not confirmed", with "Confirm type" in Review. Legacy rows carry it from the upgrade;
+ * newer rows get it whenever Plaid's code points elsewhere.
+ */
+const TYPE_UNCONFIRMED = `((${FLOW_SOURCE} = 'legacy' AND t.flow_type_confidence = 'uncertain')
+    OR (${FLOW_SOURCE} = 'rule' AND ${plaidDisagrees('t.')}))`;
+/** Waiting for "Confirm type" in Review: an uncertain legacy type, or a transfer category with no confirmed pair. */
+const TYPE_QUESTION = `${REAL} AND t.pending = 0 AND (${TYPE_UNCONFIRMED} OR (c.kind = 'transfer' AND ${FLOW_TYPE} = 'undetermined'))`;
+
 /** Counted in the headline: posted, business, real, confirmed USD, in an income or expense category. */
-const INCLUDED = `t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND c.kind IN ('income', 'expense')`;
+const INCLUDED = `t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND c.kind IN ('income', 'expense') AND ${PNL_FLOW}`;
 /** Would count if a duplicate question went the other way: shown on the at-risk lines. */
-const AT_RISK = `t.use = 'business' AND t.pending = 0 AND ((${POSSIBLE}) OR (${ORPHANED}) OR (${CHANGED_COPY})) AND ${USD} AND c.kind IN ('income', 'expense')`;
+const AT_RISK = `t.use = 'business' AND t.pending = 0 AND ((${POSSIBLE}) OR (${ORPHANED}) OR (${CHANGED_COPY})) AND ${USD} AND c.kind IN ('income', 'expense') AND ${PNL_FLOW}`;
 /** Waiting for a category in Review. A blank you chose yourself isn't waiting. */
 const NEEDS_CATEGORY = `t.use = 'business' AND t.category_id IS NULL AND ${REAL} AND NOT (${MANUAL_BLANK})`;
 /** Waiting for Business or Personal in Review (1B.1). */
@@ -497,7 +546,7 @@ const DUPLICATE_QUESTION = `${POSSIBLE} OR COALESCE(d.state, '') IN ('needs_revi
 /** Waiting for a currency check (business rows only; personal ones never count). */
 const CURRENCY_QUESTION = `t.use <> 'personal' AND ${REAL} AND ${CURRENCY_UNVERIFIED}`;
 /** Anything waiting in Review. */
-const ANY_QUESTION = `((${NEEDS_CATEGORY}) OR (${DUPLICATE_QUESTION}) OR (${NEEDS_DECISION}) OR (${POSSIBLE_TRANSFER}) OR (${REFUND_QUESTION}) OR (${CURRENCY_QUESTION}))`;
+const ANY_QUESTION = `((${NEEDS_CATEGORY}) OR (${DUPLICATE_QUESTION}) OR (${NEEDS_DECISION}) OR (${POSSIBLE_TRANSFER}) OR (${REFUND_QUESTION}) OR (${CURRENCY_QUESTION}) OR (${TYPE_QUESTION}))`;
 
 /**
  * Each posted row that could change the headline gets one open reason, the first
@@ -510,6 +559,7 @@ const OPEN_REASON = `CASE
     WHEN ${NEEDS_DECISION} THEN 'needs_decision'
     WHEN ${NEEDS_CATEGORY} THEN 'uncategorized'
     WHEN t.use = 'business' AND ${REAL} AND ${USD} AND c.kind IN ('income', 'expense') AND ${POSSIBLE_TRANSFER} THEN 'possible_transfer'
+    WHEN ${REAL} AND c.kind = 'transfer' AND ${FLOW_TYPE} = 'undetermined' THEN 'undetermined'
     ELSE NULL END`;
 /** Signed cents an open row could add: by its category when it has one, else by direction. */
 /** Only US-dollar rows add to these amounts; rows in another or unchecked currency are counted apart (audit A4). */
@@ -533,6 +583,7 @@ const EXCLUSION_REASON = `CASE
     WHEN ${CURRENCY_UNVERIFIED} THEN 'currency_unverified'
     WHEN c.kind = 'transfer' THEN 'transfer'
     WHEN c.kind IS NULL THEN 'uncategorized'
+    WHEN NOT ${PNL_FLOW} THEN 'flow_type'
     ELSE '' END`;
 
 export type TxnFilter = {
@@ -546,7 +597,7 @@ export type TxnFilter = {
   /** Only rows counted in profit and loss. */
   reportOnly?: boolean;
   /** Review lists instead of the ledger. */
-  review?: 'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | null;
+  review?: 'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | null;
   /** Ledger only: include rows marked as duplicates. */
   showDuplicates?: boolean;
   sort?: TxnSort;
@@ -587,6 +638,7 @@ function filterSql(f: TxnFilter) {
   else if (f.review === 'transfers') where.push(POSSIBLE_TRANSFER);
   else if (f.review === 'refunds') where.push(`(${REFUND_QUESTION})`);
   else if (f.review === 'currency') where.push(CURRENCY_QUESTION);
+  else if (f.review === 'type') where.push(`(${TYPE_QUESTION})`);
   else if (f.review === 'all') where.push(ANY_QUESTION);
   else if (!f.showDuplicates && !f.reportOnly) where.push(`NOT (${HIDDEN_IN_LEDGER})`);
   if (f.from) {
@@ -611,7 +663,10 @@ const TXN_COLUMNS = `t.transaction_id, t.date, t.amount_cents, t.merchant, t.des
             t.category_id, t.category_source, t.is_business, t.use, t.use_source, t.currency_code, t.currency_state,
             t.note, t.duplicate_of,
             CASE WHEN ${CONFIRMED_COPY} THEN 1 ELSE 0 END AS duplicate_confirmed,
-            ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source, d.other_transaction_id AS decision_other, t.origin`;
+            ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source, d.other_transaction_id AS decision_other, t.origin,
+            ${FLOW_TYPE} AS flow_type, ${FLOW_SOURCE} AS flow_type_source, t.flow_type_confidence,
+            CASE WHEN ${TYPE_QUESTION} THEN 1 ELSE 0 END AS type_question, c.kind AS category_kind,
+            CASE WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) THEN 1 ELSE 0 END AS in_transfer_pair`;
 
 export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]> {
   const { sql, params } = filterSql(f);
@@ -650,6 +705,7 @@ export async function reviewCounts(db: LedgerDb, from: string, to: string) {
             SUM(CASE WHEN ${POSSIBLE_TRANSFER} THEN 1 ELSE 0 END) AS transfers,
             SUM(CASE WHEN ${REFUND_QUESTION} THEN 1 ELSE 0 END) AS refunds,
             SUM(CASE WHEN ${CURRENCY_QUESTION} THEN 1 ELSE 0 END) AS currency,
+            SUM(CASE WHEN ${TYPE_QUESTION} THEN 1 ELSE 0 END) AS type,
             SUM(CASE WHEN ${ANY_QUESTION} THEN 1 ELSE 0 END) AS total
        ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?`,
     from,
@@ -665,7 +721,7 @@ export async function reviewCounts(db: LedgerDb, from: string, to: string) {
   const v = (k: string) => r?.[k] ?? 0;
   return {
     uncategorized: v('uncategorized'), duplicates: v('duplicates'), decision: v('decision'),
-    transfers: pairs?.transfers ?? 0, refunds: pairs?.refunds ?? 0, currency: v('currency'), total: v('total'),
+    transfers: pairs?.transfers ?? 0, refunds: pairs?.refunds ?? 0, currency: v('currency'), type: v('type'), total: v('total'),
   };
 }
 
@@ -1168,8 +1224,8 @@ export const PERSONAL_CATEGORIES: { name: string; kind: 'income' | 'expense' }[]
 ];
 
 /** Plaid codes that point away from a plain income or expense (F1 migration): a legacy row with one, or with none saved, is uncertain. */
-export const LEGACY_UNCERTAIN = `(plaid_primary IS NULL OR plaid_primary IN ('TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS')
-  OR COALESCE(plaid_detailed, '') LIKE '%CASH_ADVANCE%' OR COALESCE(plaid_detailed, '') LIKE '%LOAN%' OR COALESCE(plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%')`;
+/** A legacy row's type is uncertain when Plaid disagrees, or a bank row has no saved code (before 0.4.0). A manual entry is yours. */
+export const LEGACY_UNCERTAIN = `((plaid_primary IS NULL AND origin = 'bank') OR ${plaidDisagrees('')})`;
 
 /** Ledger version 6 (F1 to F4) on existing rows: keeps every P&L result and claims nothing more. Shared by the iPhone upgrade; Windows has a frozen copy. */
 export const FOUNDATIONS_V6_SQL = [
@@ -1290,6 +1346,8 @@ export async function addCategory(db: LedgerDb, name: string, kind: CategoryKind
 /** Your category choice. Choosing Uncategorized (null) is a decision too: rules and Auto sort leave it blank. */
 export async function setCategory(db: LedgerDb, transaction_id: string, category_id: number | null) {
   await db.transaction(async () => {
+    const before = await db.get<{ kind: CategoryKind | null }>(
+      'SELECT c.kind FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.transaction_id = ?', transaction_id);
     // A side of a confirmed transfer you recategorize reopens the pair: the other side gets
     // back its earlier category and the pair waits in Review (audit A2).
     const pair = await db.get<{ id: number; out_id: string; in_id: string; out_prev_category_id: number | null; out_prev_category_source: string | null;
@@ -1306,6 +1364,7 @@ export async function setCategory(db: LedgerDb, transaction_id: string, category
       category_id,
       transaction_id,
     );
+    await releaseFlowTypeAfterCategory(db, transaction_id, before?.kind ?? null, category_id);
     // Your category answers any open transfer or refund question about this row.
     await db.run("DELETE FROM transfer_links WHERE status IN ('suggested', 'needs_review') AND (out_id = ? OR in_id = ?) AND id IS NOT ?",
       transaction_id, transaction_id, pair?.id ?? null);
@@ -1313,10 +1372,78 @@ export async function setCategory(db: LedgerDb, transaction_id: string, category
   });
 }
 
+/**
+ * F1: a type kept from before F1 belonged to the old category, so a new category releases it.
+ * A type you chose stays, unless the category's kind changes (income, expense or transfer).
+ */
+async function releaseFlowTypeAfterCategory(db: LedgerDb, transaction_id: string, oldKind: CategoryKind | null, category_id: number | null) {
+  const next = category_id == null ? null : await db.get<{ kind: CategoryKind }>('SELECT kind FROM categories WHERE id = ?', category_id);
+  const kindChanged = (next?.kind ?? null) !== oldKind;
+  await db.run(
+    `UPDATE transactions SET flow_type = NULL, flow_type_source = NULL, flow_type_decided_at = NULL, flow_type_confidence = NULL
+      WHERE transaction_id = ? AND (flow_type_source = 'legacy' OR (flow_type_source = 'you' AND ?))`,
+    transaction_id, kindChanged ? 1 : 0);
+}
+
+/** Which types fit a row: money in or money out, and whether it's a transfer. */
+const FLOW_FITS: Record<FlowType, (amount_cents: number, transferish: boolean) => boolean> = {
+  earned_income: (a) => a < 0,
+  refund: (a) => a < 0,
+  financing_in: (a) => a < 0,
+  spending: (a) => a > 0,
+  interest_fees: (a) => a > 0,
+  debt_principal: (a) => a > 0,
+  transfer: () => true,
+  owner_draw: (_a, t) => t,
+  undetermined: () => true,
+};
+
+export const FLOW_LABELS: Record<FlowType, string> = {
+  earned_income: 'Earned income',
+  refund: 'Refund',
+  spending: 'Spending',
+  interest_fees: 'Interest and fees',
+  debt_principal: 'Loan principal',
+  financing_in: 'Loan or credit received',
+  transfer: 'Transfer between your accounts',
+  owner_draw: 'Owner draw',
+  undetermined: 'Not known',
+};
+
+/**
+ * F1: sets a row's type yourself ("Confirm type", or the Type menu). null hands it back to
+ * Foxrain, which works it out from pairing and the category. Refuses a type that doesn't fit
+ * the money's direction, and an owner draw on a row that isn't a transfer.
+ */
+export async function setFlowType(db: LedgerDb, transaction_id: string, type: FlowType | null, now: Date = new Date()) {
+  if (type === null) {
+    await db.run(
+      'UPDATE transactions SET flow_type = NULL, flow_type_source = NULL, flow_type_decided_at = NULL, flow_type_confidence = NULL WHERE transaction_id = ?',
+      transaction_id);
+    return;
+  }
+  if (!FLOW_TYPES.includes(type)) throw new Error('Unknown type.');
+  const row = await db.get<{ amount_cents: number; kind: CategoryKind | null; paired: number }>(
+    `SELECT t.amount_cents, c.kind,
+            EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) AS paired
+       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.transaction_id = ?`, transaction_id);
+  if (!row) throw new Error('That transaction is gone.');
+  const transferish = row.kind === 'transfer' || row.paired === 1;
+  if (!FLOW_FITS[type](row.amount_cents, transferish)) {
+    throw new Error(type === 'owner_draw' ? 'An owner draw has to be a transfer.' : row.amount_cents < 0 ? 'That type is for money going out.' : 'That type is for money coming in.');
+  }
+  await db.run(
+    "UPDATE transactions SET flow_type = ?, flow_type_source = 'you', flow_type_decided_at = ?, flow_type_confidence = NULL WHERE transaction_id = ?",
+    type, now.toISOString(), transaction_id);
+}
+
 /** "Let rules and auto sort choose": hands a category back to the rules, which fill it now if one matches. */
 export async function releaseCategory(db: LedgerDb, transaction_id: string) {
   await db.transaction(async () => {
+    const before = await db.get<{ kind: CategoryKind | null }>(
+      'SELECT c.kind FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.transaction_id = ?', transaction_id);
     await db.run('UPDATE transactions SET category_id = NULL, category_source = NULL WHERE transaction_id = ?', transaction_id);
+    await releaseFlowTypeAfterCategory(db, transaction_id, before?.kind ?? null, null);
     await writeRulePlan(db, await planRules(db));
   });
 }
@@ -2054,7 +2181,7 @@ export type Pnl = {
   /** What makes it provisional, as counts. */
   provisional_reasons: {
     possible_duplicates: number; orphaned_duplicates: number; changed_decisions: number; uncategorized: number; stale_banks: number;
-    needs_decision: number; possible_transfers: number; unknown_currency: number; changed_links: number;
+    needs_decision: number; possible_transfers: number; unknown_currency: number; changed_links: number; undetermined: number;
   };
   /** Everything unresolved in the period, each row once, with separate income and expense amounts (1B.4). */
   open: OpenItem[];
@@ -2062,20 +2189,108 @@ export type Pnl = {
   reference: ReferenceFigures | null;
   /** Business transactions not yet categorized (not in the totals above). */
   uncategorized: { count: number; money_in_cents: number; money_out_cents: number };
+  /** F1: counted rows whose type isn't confirmed (Plaid's code points elsewhere). In the totals above, as before. */
+  type_unconfirmed: { count: number; income_cents: number; expense_cents: number };
   /** Other rows in the period left out of the totals, and why. */
   excluded: { personal: number; pending: number; duplicates: number; transfers: number; undecided: number; foreign_currency: number };
 };
 
-export type OpenKind = 'possible_duplicate' | 'unknown_currency' | 'needs_decision' | 'uncategorized' | 'possible_transfer';
+/**
+ * F1 cash flow for a set of accounts (all of them when none are given). Economic figures come
+ * from flow types; cash change is what the depository accounts in the set actually gained or
+ * lost. Only posted, real, US-dollar rows are added; the rest are counted apart.
+ */
+export type CashFlow = {
+  earned_income_cents: number;
+  refunds_cents: number;
+  spending_cents: number;
+  interest_fees_cents: number;
+  debt_principal_cents: number;
+  /** Loans and credit received: a separate line, never income. */
+  financing_in_cents: number;
+  /** Earned income plus refunds, minus spending, interest and fees, and loan principal. */
+  operating_surplus_cents: number;
+  /** Operating surplus with uncertain income counted as $0 (F1: it might be a loan advance). */
+  operating_surplus_lower_cents: number;
+  /** Transfers and owner draws whose other side is outside the set. Internal ones are left out. */
+  moved_in_cents: number;
+  moved_out_cents: number;
+  /** Every posted row on the set's depository accounts. Card accounts are left out: their balance is money owed. */
+  cash_change_cents: number;
+  /** Counted rows whose type isn't confirmed. Spending here is never offered as a cut. */
+  type_unconfirmed: { count: number; income_cents: number; expense_cents: number };
+  /** Rows not counted because their type isn't known, or they may be duplicates, by direction. */
+  at_risk: { count: number; money_in_cents: number; money_out_cents: number };
+  /** Rows in another or unchecked currency, not added. */
+  not_usd: number;
+};
+
+export async function cashFlow(db: LedgerDb, from: string, to: string, accountIds?: string[]): Promise<CashFlow> {
+  const ids = accountIds ?? (await db.all<{ account_id: string }>('SELECT account_id FROM accounts')).map((r) => r.account_id);
+  const inSet = (col: string) => (ids.length ? `${col} IN (${ids.map(() => '?').join(', ')})` : '0');
+  // The other side of a confirmed pair, if any: inside the set means the money never left it.
+  const other = `(SELECT CASE WHEN k.out_id = t.transaction_id THEN (SELECT o.account_id FROM transactions o WHERE o.transaction_id = k.in_id)
+                             ELSE (SELECT o.account_id FROM transactions o WHERE o.transaction_id = k.out_id) END
+                    FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id))`;
+  const f = FLOW_TYPE;
+  const sum = (type: string, expr: string) => `SUM(CASE WHEN ${f} = '${type}' THEN ${expr} ELSE 0 END)`;
+  const r = await db.get<Record<string, number | null>>(
+    `SELECT ${sum('earned_income', '-t.amount_cents')} AS earned,
+            ${sum('refund', '-t.amount_cents')} AS refunds,
+            ${sum('spending', 't.amount_cents')} AS spending,
+            ${sum('interest_fees', 't.amount_cents')} AS fees,
+            ${sum('debt_principal', 't.amount_cents')} AS principal,
+            ${sum('financing_in', '-t.amount_cents')} AS financing,
+            SUM(CASE WHEN ${f} IN ('transfer', 'owner_draw') AND t.amount_cents < 0 AND COALESCE(${inSet(other)}, 0) = 0 THEN -t.amount_cents ELSE 0 END) AS moved_in,
+            SUM(CASE WHEN ${f} IN ('transfer', 'owner_draw') AND t.amount_cents > 0 AND COALESCE(${inSet(other)}, 0) = 0 THEN t.amount_cents ELSE 0 END) AS moved_out,
+            SUM(CASE WHEN a.type = 'depository' THEN -t.amount_cents ELSE 0 END) AS cash,
+            SUM(CASE WHEN ${TYPE_UNCONFIRMED} THEN 1 ELSE 0 END) AS tu_count,
+            SUM(CASE WHEN ${TYPE_UNCONFIRMED} AND ${f} IN ('earned_income', 'refund') THEN -t.amount_cents ELSE 0 END) AS tu_in,
+            SUM(CASE WHEN ${TYPE_UNCONFIRMED} AND ${f} IN ('spending', 'interest_fees', 'debt_principal') THEN t.amount_cents ELSE 0 END) AS tu_out
+       ${TXN_FROM}
+      WHERE t.pending = 0 AND ${REAL} AND ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}`,
+    ...ids, ...ids, ...ids, from, to, ...ids,
+  );
+  const risk = await db.get<Record<string, number | null>>(
+    `SELECT COUNT(*) AS n, SUM(CASE WHEN t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS mi, SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS mo
+       ${TXN_FROM}
+      WHERE t.pending = 0 AND ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}
+        AND ((${REAL} AND ${f} = 'undetermined') OR (${POSSIBLE}) OR (${ORPHANED}))`,
+    from, to, ...ids);
+  const nu = await db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n ${TXN_FROM} WHERE t.pending = 0 AND ${REAL} AND NOT ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}`,
+    from, to, ...ids);
+  const v = (k: string) => r?.[k] ?? 0;
+  const operating = v('earned') + v('refunds') - v('spending') - v('fees') - v('principal');
+  return {
+    earned_income_cents: v('earned'),
+    refunds_cents: v('refunds'),
+    spending_cents: v('spending'),
+    interest_fees_cents: v('fees'),
+    debt_principal_cents: v('principal'),
+    financing_in_cents: v('financing'),
+    operating_surplus_cents: operating,
+    operating_surplus_lower_cents: operating - v('tu_in'),
+    moved_in_cents: v('moved_in'),
+    moved_out_cents: v('moved_out'),
+    cash_change_cents: v('cash'),
+    type_unconfirmed: { count: v('tu_count'), income_cents: v('tu_in'), expense_cents: v('tu_out') },
+    at_risk: { count: risk?.n ?? 0, money_in_cents: risk?.mi ?? 0, money_out_cents: risk?.mo ?? 0 },
+    not_usd: nu?.n ?? 0,
+  };
+}
+
+export type OpenKind = 'possible_duplicate' | 'unknown_currency' | 'needs_decision' | 'uncategorized' | 'possible_transfer' | 'undetermined';
 /** income_cents and expense_cents add US-dollar rows only; not_usd counts the rest, whose amounts aren't added. */
 export type OpenItem = { kind: OpenKind; count: number; income_cents: number; expense_cents: number; not_usd: number };
-export const OPEN_KINDS: OpenKind[] = ['uncategorized', 'needs_decision', 'possible_transfer', 'possible_duplicate', 'unknown_currency'];
+export const OPEN_KINDS: OpenKind[] = ['uncategorized', 'needs_decision', 'possible_transfer', 'undetermined', 'possible_duplicate', 'unknown_currency'];
 export const OPEN_LABELS: Record<OpenKind, string> = {
   uncategorized: 'Uncategorized',
   needs_decision: 'Needs a decision',
   possible_transfer: 'Possible transfers',
   possible_duplicate: 'Possible duplicates',
   unknown_currency: 'Currency not checked',
+  undetermined: 'Type not known',
 };
 
 /** Days without a successful sync after which a bank needs attention (1A.6). */
@@ -2105,6 +2320,9 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
             SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND t.category_id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS u_in,
             SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND t.category_id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS u_out,
             SUM(CASE WHEN ${REAL} AND t.use = 'personal' THEN 1 ELSE 0 END) AS personal,
+            SUM(CASE WHEN ${INCLUDED} AND ${TYPE_UNCONFIRMED} THEN 1 ELSE 0 END) AS tu_count,
+            SUM(CASE WHEN ${INCLUDED} AND ${TYPE_UNCONFIRMED} THEN ${INCOME_OF} ELSE 0 END) AS tu_in,
+            SUM(CASE WHEN ${INCLUDED} AND ${TYPE_UNCONFIRMED} THEN ${EXPENSE_OF} ELSE 0 END) AS tu_out,
             SUM(CASE WHEN ${NEEDS_DECISION} THEN 1 ELSE 0 END) AS undecided,
             SUM(CASE WHEN ${REAL} AND t.use = 'business' AND t.pending = 1 THEN 1 ELSE 0 END) AS pending,
             SUM(CASE WHEN NOT ${REAL} THEN 1 ELSE 0 END) AS duplicates,
@@ -2123,8 +2341,10 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
   const stale = (await freshness(db, now)).needsAttention.length;
   const openRows = await db.all<OpenItem>(
     `SELECT reason AS kind, COUNT(*) AS count, SUM(oin) AS income_cents, SUM(oout) AS expense_cents, SUM(nu) AS not_usd FROM (
-       SELECT ${OPEN_REASON} AS reason, ${OPEN_IN} AS oin, ${OPEN_OUT} AS oout, CASE WHEN ${USD} THEN 0 ELSE 1 END AS nu
-         ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?
+       SELECT reason, CASE WHEN reason = 'undetermined' THEN (CASE WHEN usd = 1 AND am < 0 THEN -am ELSE 0 END) ELSE oin END AS oin,
+              CASE WHEN reason = 'undetermined' THEN (CASE WHEN usd = 1 AND am > 0 THEN am ELSE 0 END) ELSE oout END AS oout, 1 - usd AS nu FROM (
+         SELECT ${OPEN_REASON} AS reason, ${OPEN_IN} AS oin, ${OPEN_OUT} AS oout, t.amount_cents AS am, CASE WHEN ${USD} THEN 1 ELSE 0 END AS usd
+           ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?)
      ) WHERE reason IS NOT NULL GROUP BY reason`, from, to);
   const open = OPEN_KINDS.map((k) => openRows.find((r) => r.kind === k)).filter((r): r is OpenItem => !!r);
   const openCount = (k: OpenKind) => open.find((o) => o.kind === k)?.count ?? 0;
@@ -2140,6 +2360,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
     possible_transfers: openCount('possible_transfer'),
     unknown_currency: openCount('unknown_currency'),
     changed_links: v('changed_links'),
+    undetermined: openCount('undetermined'),
   };
   return {
     income,
@@ -2158,6 +2379,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
     open,
     reference: v('unverified_any') > 0 ? await referenceFigures(db, from, to) : null,
     uncategorized: { count: v('u_count'), money_in_cents: v('u_in'), money_out_cents: v('u_out') },
+    type_unconfirmed: { count: v('tu_count'), income_cents: v('tu_in'), expense_cents: v('tu_out') },
     excluded: {
       personal: v('personal'), pending: v('pending'), duplicates: v('duplicates'), transfers: v('transfers'),
       undecided: v('undecided'), foreign_currency: v('foreign_currency'),
@@ -2178,6 +2400,7 @@ export function provisionalText(p: Pnl): string[] {
     ...n(r.possible_transfers, 'possible transfer', 'possible transfers'),
     ...n(r.changed_links, 'transfer or refund changed by the bank', 'transfers or refunds changed by the bank'),
     ...n(r.unknown_currency, 'transaction whose currency isn’t checked', 'transactions whose currency isn’t checked'),
+    ...n(r.undetermined, 'transfer whose type isn’t known', 'transfers whose type isn’t known'),
     ...n(r.stale_banks, 'bank needs attention', 'banks need attention'),
   ];
 }

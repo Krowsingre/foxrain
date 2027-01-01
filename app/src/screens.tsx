@@ -9,12 +9,12 @@ import type {
   ManualAccount, ManualAccountKind, Pnl,
   RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, Use, UseReview, UseReviewPreview,
 } from '../../shared/ledger';
-import { autoSortText, freshnessText, provisionalText } from '../../shared/ledger';
+import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, type FlowType } from '../../shared/ledger';
 import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
-  MANUAL_KIND_LABEL, entryKey, parseCents,
+  MANUAL_KIND_LABEL, entryKey, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -310,7 +310,7 @@ const categoryOptions = (cats: Category[]) =>
 // ---- Review ---------------------------------------------------------------------
 
 export function ReviewPage({ ctx }: { ctx: Ctx }) {
-  const [tab, setTab] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency'>('all');
+  const [tab, setTab] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type'>('all');
   const [confirmingCurrency, setConfirmingCurrency] = useState(false);
   const [legacy, setLegacy] = useState<TxnRow[]>([]);
   const [pairing, setPairing] = useState<TxnRow | null>(null);
@@ -327,6 +327,7 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
               { id: 'duplicates', label: 'Duplicates', count: r.duplicates }, { id: 'decision', label: 'Needs a decision', count: r.decision },
               { id: 'transfers', label: 'Transfers', count: r.transfers }, { id: 'refunds', label: 'Refunds', count: r.refunds },
               { id: 'currency', label: 'Currency', count: r.currency },
+              { id: 'type', label: 'Type', count: r.type },
             ]}
             value={tab}
             onChange={setTab}
@@ -569,6 +570,7 @@ export function ReportsPage({ ctx }: { ctx: Ctx }) {
           <P small quiet style={{ marginTop: 6, paddingBottom: 14 }}>{provisionalText(pnl).join(' · ')}</P>
         </View>
       )}
+      {pnl && typeUnconfirmedLine(pnl) && <P small quiet style={{ marginTop: 10 }}>{typeUnconfirmedLine(pnl)}</P>}
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
         <Btn kind="primary" icon="export" label="CSV" onPress={csv} style={{ flex: 1 }} />
         {ctx.review.total > 0 && <Btn label={`Review ${ctx.review.total} unresolved`} onPress={() => ctx.go('review')} style={{ flex: 2 }} />}
@@ -1049,6 +1051,7 @@ function UseReviewSheet({ ctx, account, onClose }: { ctx: Ctx; account: { accoun
 export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; onClose: () => void }) {
   const [category, setCategory] = useState<number | null>(null);
   const [use, setUse] = useState<Use>('business');
+  const [flow, setFlow] = useState<FlowType | ''>('');
   const [note, setNote] = useState('');
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
@@ -1058,6 +1061,7 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
     setEditing(false);
     setCategory(row.category_id);
     setUse(row.use);
+    setFlow(row.flow_type_source === 'you' ? row.flow_type : '');
     setNote(row.note ?? '');
     setMakeRule(false);
     setKept(null);
@@ -1075,6 +1079,7 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
   const saveFields = async () => {
     if (category !== row.category_id) await books.setCategory(row.transaction_id, category);
     if (use !== row.use) await books.setUse(row.transaction_id, use);
+    if (flow !== (row.flow_type_source === 'you' ? row.flow_type : '')) await books.setFlowType(row.transaction_id, flow || null);
     if (note !== (row.note ?? '')) await books.setNote(row.transaction_id, note);
     if (makeRule && changedCategory) return books.addRule(row.merchant || row.description || name, category!);
     return null;
@@ -1139,6 +1144,16 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
       )}
       <Choice<Use> label="Use" value={use} options={(['business', 'personal', 'undecided'] as const).map((u) => ({ value: u, label: USE_LABEL[u] }))} onChange={setUse} />
       {row.currency_state !== 'confirmed_usd' && <P small style={{ marginTop: 6 }}>Currency: {currencyStateLabel(row.currency_state, row.currency_code)}</P>}
+      <Choice<FlowType | ''> label="Type" value={flow}
+        options={[{ value: '', label: row.flow_type_source === 'you' ? 'Let Foxrain work it out' : `${FLOW_LABELS[row.flow_type]} (worked out)` },
+          ...FLOW_TYPE_CHOICES.filter((t) => typeFits(t, row)).map((t) => ({ value: t, label: FLOW_LABELS[t] }))]}
+        onChange={setFlow} />
+      {flow === '' && row.flow_type_source && row.flow_type_source !== 'you' && (
+        <P small style={{ marginTop: 6 }}>{FLOW_SOURCE_LABEL[row.flow_type_source]}{row.type_question ? ' · Not confirmed' : ''}</P>
+      )}
+      {row.type_question === 1 && flow === '' && row.flow_type !== 'undetermined' && (
+        <Btn kind="link" label={`Confirm ${FLOW_LABELS[row.flow_type].toLowerCase()}`} onPress={() => setFlow(row.flow_type)} style={{ alignSelf: 'flex-start' }} />
+      )}
       <Text style={s.label}>Note</Text>
       <TextInput style={s.input} value={note} onChangeText={setNote} accessibilityLabel="Note" />
       {dv && row.duplicate_status === 'possible' ? (
