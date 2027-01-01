@@ -212,3 +212,6 @@ dialog .flex { margin: 10px 0 6px; }
 
 /* Books read-only after an upgrade problem, or saved by a newer Foxrain */
 .ledger-notice { position: fixed; top: 0; left: 0; right: 0; z-index: 1000; padding: 8px 16px; background: #fbe9e3; color: #7a2410; border-bottom: 1px solid #e8b9aa; font-size: 13px; text-align: center; }
+.account-use { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; }
+.account-use label { display: flex; align-items: center; gap: 6px; margin: 0; }
+.account-use select { width: auto; }

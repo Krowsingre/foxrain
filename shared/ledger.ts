@@ -452,7 +452,7 @@ const EXCLUSION_REASON = `CASE
     WHEN ${CONFIRMED_COPY} THEN 'confirmed_duplicate'
     WHEN ${POSSIBLE} THEN 'possible_duplicate'
     WHEN t.use = 'personal' THEN 'personal'
-    WHEN t.use = 'undecided' THEN 'undecided_use'
+    WHEN t.use = 'undecided' AND COALESCE(c.kind, '') <> 'transfer' THEN 'undecided_use'
     WHEN t.pending = 1 THEN 'pending'
     WHEN ${CURRENCY_FOREIGN} THEN 'currency_foreign'
     WHEN ${CURRENCY_UNVERIFIED} THEN 'currency_unverified'
@@ -1641,11 +1641,11 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
             SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS u_in,
             SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS u_out,
             SUM(CASE WHEN ${REAL} AND t.use = 'personal' THEN 1 ELSE 0 END) AS personal,
-            SUM(CASE WHEN ${REAL} AND t.use = 'undecided' THEN 1 ELSE 0 END) AS undecided,
+            SUM(CASE WHEN ${NEEDS_DECISION} THEN 1 ELSE 0 END) AS undecided,
             SUM(CASE WHEN ${REAL} AND t.use = 'business' AND t.pending = 1 THEN 1 ELSE 0 END) AS pending,
             SUM(CASE WHEN NOT ${REAL} THEN 1 ELSE 0 END) AS duplicates,
             SUM(CASE WHEN ${REAL} AND t.use = 'business' AND t.pending = 0 AND ${CURRENCY_FOREIGN} THEN 1 ELSE 0 END) AS foreign_currency,
-            SUM(CASE WHEN ${REAL} AND t.use = 'business' AND t.pending = 0 AND c.kind = 'transfer' THEN 1 ELSE 0 END) AS transfers,
+            SUM(CASE WHEN ${REAL} AND t.use <> 'personal' AND t.pending = 0 AND c.kind = 'transfer' THEN 1 ELSE 0 END) AS transfers,
             SUM(CASE WHEN ${REAL} AND t.pending = 0 AND ${CURRENCY_UNVERIFIED} AND t.use <> 'personal' THEN 1 ELSE 0 END) AS unverified_any,
             SUM(CASE WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'needs_review' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id))
                        OR EXISTS (SELECT 1 FROM refund_links r WHERE r.status = 'needs_review' AND r.reason = 'changed' AND r.refund_id = t.transaction_id)

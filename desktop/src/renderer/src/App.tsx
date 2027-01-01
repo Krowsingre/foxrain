@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
-  AccountSuggestion, BankRow, Category, CategoryKind, DayTotals, DuplicateAction, Freshness, Pnl, Rule, RulePreview,
-  TxnFilter, TxnRow, TxnSort,
+  AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness,
+  Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
 } from '../../../../shared/ledger';
 import { autoSortText, freshnessText, provisionalText } from '../../../../shared/ledger';
-import { duplicateView, provisionalLines } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, openLines, provisionalLines, referenceLine } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -21,6 +21,7 @@ declare global {
 }
 
 const fx = window.foxrain;
+type ReviewCounts = Awaited<ReturnType<FoxrainBridge['reviewCounts']>>;
 
 export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
@@ -125,7 +126,7 @@ export type Ctx = {
   version: number;
   /** Runs fn now if a server is set; otherwise asks for the server first, then runs it. */
   needServer: (fn: () => void) => void;
-  review: { uncategorized: number; duplicates: number; total: number };
+  review: ReviewCounts;
   refresh: () => Promise<void>;
   toast: (t: Toast | string) => void;
   open: (r: TxnRow) => void;
@@ -148,7 +149,11 @@ function Shell() {
   });
   const [categories, setCategories] = useState<Category[]>([]);
   const [version, setVersion] = useState(0);
-  const [review, setReview] = useState({ uncategorized: 0, duplicates: 0, total: 0 });
+  const [review, setReview] = useState<ReviewCounts>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, total: 0 });
+  const [assessment, setAssessment] = useState<AssessmentRow[]>([]);
+  useEffect(() => {
+    fx.currencyAssessment().then(setAssessment).catch(() => setAssessment([]));
+  }, []);
   const [toastState, setToast] = useState<Toast | null>(null);
   const [editing, setEditing] = useState<TxnRow | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
@@ -313,6 +318,12 @@ function Shell() {
       </main>
       {editing && <TxnDialog ctx={ctx} row={editing} onClose={() => setEditing(null)} />}
       {prefsOpen && <PrefsDialog ctx={ctx} update={update} onClose={() => setPrefsOpen(false)} />}
+      {assessment.length > 0 && (
+        <AssessmentDialog rows={assessment} onClose={() => {
+          setAssessment([]);
+          fx.markAssessmentSeen().catch(() => undefined);
+        }} />
+      )}
       {serverAsk && (
         <ServerDialog
           onClose={() => setServerAsk(null)}
@@ -465,7 +476,7 @@ function TxnTable({ ctx, rows, total, more, sort, setSort, emptyText }: {
               <span className="tile" style={{ background: `${color}15`, color }} aria-hidden="true">{name[0]?.toUpperCase()}</span>
               <strong>
                 {name}
-                {r.pending ? <small>Pending</small> : !r.is_business ? <small>Personal</small> : null}
+                {r.pending ? <small>Pending</small> : r.use !== 'business' ? <small>{USE_LABEL[r.use]}</small> : null}
               </strong>
             </span>
             <span className="tag">
@@ -694,7 +705,7 @@ function CategorySelect({ id, categories, value, onChange }: { id?: string; cate
 
 function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () => void }) {
   const [category, setCategory] = useState<number | null>(row.category_id);
-  const [business, setBusiness] = useState(!!row.is_business);
+  const [use, setUse] = useState<Use>(row.use);
   const [note, setNote] = useState(row.note ?? '');
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
@@ -711,7 +722,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
 
   const saveFields = async () => {
     if (category !== row.category_id) await fx.setCategory(row.transaction_id, category);
-    if (business !== !!row.is_business) await fx.setBusiness(row.transaction_id, business);
+    if (use !== row.use) await fx.setUse(row.transaction_id, use);
     if (note !== (row.note ?? '')) await fx.setNote(row.transaction_id, note);
     if (makeRule && changedCategory) {
       const n = await fx.addRule(row.merchant || row.description || name, category!);
@@ -774,7 +785,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
                     <h3>{label as string}</h3>
                     <small>{longDate(t.date)}</small>
                     <small>{accountLabel(t)}{t.institution_name ? ` · ${t.institution_name}` : ''}</small>
-                    <small>{t.category_id == null ? 'Uncategorized' : cats.get(t.category_id)} · {t.is_business ? 'Business' : 'Personal'}</small>
+                    <small>{t.category_id == null ? 'Uncategorized' : cats.get(t.category_id)} · {USE_LABEL[t.use]}</small>
                     <small>{t.pending ? 'Pending' : 'Posted'} · {signed(t.amount_cents)}</small>
                   </div>
                 );
@@ -794,10 +805,10 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
         </label>
       )}
       <label htmlFor="d-use">Use</label>
-      <select id="d-use" value={business ? 'b' : 'p'} onChange={(e) => setBusiness(e.target.value === 'b')}>
-        <option value="b">Business</option>
-        <option value="p">Personal</option>
+      <select id="d-use" value={use} onChange={(e) => setUse(e.target.value as Use)}>
+        {(['business', 'personal', 'undecided'] as const).map((u) => <option key={u} value={u}>{USE_LABEL[u]}</option>)}
       </select>
+      {row.currency_state !== 'confirmed_usd' && <small>Currency: {currencyStateLabel(row.currency_state, row.currency_code)}</small>}
       <label htmlFor="d-note">Note</label>
       <input id="d-note" value={note} onChange={(e) => setNote(e.target.value)} />
       {dv && row.duplicate_status === 'possible' ? (
@@ -819,7 +830,8 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
 // ---- review ------------------------------------------------------------------------------
 
 function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
-  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates'>('all');
+  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency'>('all');
+  const [confirmingCurrency, setConfirmingCurrency] = useState(false);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
   const filter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, review: view, search, sort: sort.by, descending: sort.descending };
@@ -852,7 +864,11 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
         <>
           <div className="tools">
             <div className="tabs" role="tablist">
-              {([['all', 'All', n], ['uncategorized', 'Uncategorized', ctx.review.uncategorized], ['duplicates', 'Duplicates', ctx.review.duplicates]] as const).map(([v, label, count]) => (
+              {([
+                ['all', 'All', n], ['uncategorized', 'Uncategorized', ctx.review.uncategorized], ['duplicates', 'Duplicates', ctx.review.duplicates],
+                ['decision', 'Needs a decision', ctx.review.decision], ['transfers', 'Transfers', ctx.review.transfers],
+                ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency],
+              ] as const).map(([v, label, count]) => (
                 <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
                   {label}
                   {count > 0 && <i>{count}</i>}
@@ -864,7 +880,17 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               <input type="search" aria-label="Search review" placeholder="Search transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
             </label>
           </div>
-          <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to review" />
+          {view === 'transfers' && <TransferList ctx={ctx} />}
+          {view === 'refunds' && <RefundList ctx={ctx} />}
+          {view === 'currency' && (
+            <div className="tools">
+              <button className="btn" onClick={() => setConfirmingCurrency(true)}>Confirm currency</button>
+            </div>
+          )}
+          {view !== 'transfers' && view !== 'refunds' && (
+            <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to review" />
+          )}
+          {confirmingCurrency && <CurrencyDialog ctx={ctx} onClose={() => setConfirmingCurrency(false)} />}
           {view === 'duplicates' && legacy.length > 0 && (
             <>
               <h3 className="sub">Decisions from before 0.9</h3>
@@ -920,6 +946,169 @@ function LegacyDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: (
   );
 }
 
+/** Open transfer suggestions (1B.2). Nothing is paired until you confirm. */
+function TransferList({ ctx }: { ctx: Ctx }) {
+  const [links, setLinks] = useState<TransferLink[] | null>(null);
+  useEffect(() => {
+    fx.transferLinks().then(setLinks);
+  }, [ctx.version]);
+  const decide = async (id: number, a: 'confirm' | 'reject') => {
+    try {
+      await fx.decideTransfer(id, a);
+      await ctx.refresh();
+      ctx.toast(a === 'confirm' ? 'Marked as a transfer' : 'Not a transfer');
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  if (!links) return null;
+  if (links.length === 0) return <p className="quiet">No possible transfers</p>;
+  return (
+    <div className="box">
+      {links.map((l) => (
+        <div key={l.id} className="line">
+          <div>
+            {merchantName(l.out)} {signed(l.out.amount_cents)} → {l.in ? `${merchantName(l.in)} ${signed(l.in.amount_cents)}` : ''}
+            <small>
+              {shortDate(l.out.date)} {accountLabel(l.out)}{l.in ? ` → ${shortDate(l.in.date)} ${accountLabel(l.in)}` : ''}
+              {l.status === 'needs_review' ? ' · Changed by the bank' : l.ambiguous ? ' · More than one match' : ''}
+            </small>
+          </div>
+          <span className="actions">
+            <button className="btn" onClick={() => decide(l.id, 'confirm')}>Transfer</button>
+            <button className="btn" onClick={() => decide(l.id, 'reject')}>Not a transfer</button>
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const REFUND_REASON: Record<string, string> = {
+  too_large: 'Larger than any purchase',
+  income_merchant: 'You also have income from this merchant',
+  income_category: 'In an income category',
+  changed: 'Changed by the bank',
+};
+
+/** Open refund suggestions and flags (1B.3). */
+function RefundList({ ctx }: { ctx: Ctx }) {
+  const [links, setLinks] = useState<RefundLink[] | null>(null);
+  useEffect(() => {
+    fx.refundLinks().then(setLinks);
+  }, [ctx.version]);
+  const decide = async (id: number, a: 'confirm' | 'reject') => {
+    try {
+      await fx.decideRefund(id, a);
+      await ctx.refresh();
+      ctx.toast(a === 'confirm' ? 'Marked as a refund' : 'Not a refund');
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  if (!links) return null;
+  if (links.length === 0) return <p className="quiet">No possible refunds</p>;
+  return (
+    <div className="box">
+      {links.map((l) => (
+        <div key={l.id} className="line">
+          <div>
+            {merchantName(l.refund)} {signed(l.refund.amount_cents)}
+            {l.purchase && <> · refund of {signed(l.purchase.amount_cents)} on {shortDate(l.purchase.date)}{l.purchase_category ? ` (${l.purchase_category})` : ''}</>}
+            <small>
+              {shortDate(l.refund.date)} · {accountLabel(l.refund)}
+              {l.reason ? ` · ${REFUND_REASON[l.reason]}` : ''}
+              {l.later_month ? ` · Reduces ${monthLabel(l.later_month)}` : ''}
+            </small>
+          </div>
+          {l.purchase && (
+            <span className="actions">
+              <button className="btn" onClick={() => decide(l.id, 'confirm')}>Refund</button>
+              <button className="btn" onClick={() => decide(l.id, 'reject')}>Not a refund</button>
+            </span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Confirm currency for an account and date range (1B.5). */
+function CurrencyDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
+  const [accounts, setAccounts] = useState<Awaited<ReturnType<FoxrainBridge['allAccounts']>>>([]);
+  const [account, setAccount] = useState('');
+  const [from, setFrom] = useState(ctx.period.from);
+  const [to, setTo] = useState(ctx.period.to);
+  const [code, setCode] = useState('USD');
+  const [preview, setPreview] = useState<{ groups: CurrencyGroup[]; will_change: number } | null>(null);
+  useEffect(() => {
+    fx.allAccounts().then((a) => {
+      setAccounts(a);
+      setAccount((x) => x || a[0]?.account_id || '');
+    });
+  }, []);
+  useEffect(() => {
+    setPreview(null);
+    if (account && from <= to) fx.currencyPreview({ account_id: account, from, to }).then(setPreview);
+  }, [account, from, to]);
+  const confirm = async () => {
+    try {
+      const n = await fx.confirmCurrency({ account_id: account, from, to, code });
+      onClose();
+      await ctx.refresh();
+      ctx.toast(`${n} transaction${n === 1 ? '' : 's'} confirmed as ${code.toUpperCase()}`);
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <Dialog title="Confirm currency" onClose={onClose}>
+      <label htmlFor="cc-acct">Account</label>
+      <select id="cc-acct" value={account} onChange={(e) => setAccount(e.target.value)}>
+        {accounts.map((a) => <option key={a.account_id} value={a.account_id}>{a.institution_name ?? 'Bank'} · {a.name}{a.mask ? ` · ${a.mask}` : ''}</option>)}
+      </select>
+      <label htmlFor="cc-from">From</label>
+      <input id="cc-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+      <label htmlFor="cc-to">To</label>
+      <input id="cc-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+      {preview && (
+        <div className="box">
+          {preview.groups.map((g) => (
+            <div key={`${g.state}-${g.code}`} className="line">
+              <span>{currencyStateLabel(g.state, g.code)}<small>{g.count} transaction{g.count === 1 ? '' : 's'} · {money(g.money_in_cents)} in · {money(g.money_out_cents)} out</small></span>
+              <strong>{g.will_change ? `${g.will_change} will change` : 'Left alone'}</strong>
+            </div>
+          ))}
+          {preview.groups.length === 0 && <div className="line"><span className="quiet">No transactions in this range</span></div>}
+        </div>
+      )}
+      <label htmlFor="cc-code">Currency</label>
+      <input id="cc-code" value={code} maxLength={3} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+      <button className="btn primary wide" disabled={!preview?.will_change} onClick={confirm}>
+        Confirm {preview?.will_change ?? 0} as {code || '…'}
+      </button>
+    </Dialog>
+  );
+}
+
+/** Shown once, on the first open after the 1B upgrade (embre chose after, not before). */
+function AssessmentDialog({ rows, onClose }: { rows: AssessmentRow[]; onClose: () => void }) {
+  return (
+    <Dialog title="Currency check" onClose={onClose}>
+      <p className="quiet">These transactions don’t count in totals until their currency is checked. The next sync checks linked banks. For other banks, use Review › Currency › Confirm currency.</p>
+      <div className="box">
+        {rows.map((r) => (
+          <div key={`${r.year}-${r.item_id}`} className="line">
+            <span>{r.year} · {r.institution_name ?? 'Bank'}<small>{r.rows} transaction{r.rows === 1 ? '' : 's'} · {r.linked ? 'Linked' : 'Not linked'}</small></span>
+            <strong>{money(r.income_cents)} income · {money(r.expense_cents)} expenses</strong>
+          </div>
+        ))}
+      </div>
+      <button className="btn primary wide" onClick={onClose}>OK</button>
+    </Dialog>
+  );
+}
+
 // ---- reports -------------------------------------------------------------------------------
 
 function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
@@ -946,7 +1135,8 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
           {pnl?.provisional && (
             <section className="box provisional">
               <h3>Provisional</h3>
-              {provisionalLines(pnl).map((l) => <div key={l} className="line"><span>{l}</span></div>)}
+              {[...provisionalLines(pnl), ...openLines(pnl)].map((l) => <div key={l} className="line"><span>{l}</span></div>)}
+              {referenceLine(pnl) && <div className="line"><span>{referenceLine(pnl)}</span></div>}
               <div className="line"><span className="quiet">{provisionalText(pnl).join(' · ')}</span></div>
             </section>
           )}
@@ -973,7 +1163,7 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
             <p className="quiet">
               Excludes personal ({x.personal}), pending ({x.pending}), uncategorized ({pnl.uncategorized.count}
               {pnl.uncategorized.count > 0 && `: ${money(pnl.uncategorized.money_in_cents)} in, ${money(pnl.uncategorized.money_out_cents)} out`}),
-              transfers ({x.transfers}) and duplicates ({x.duplicates}). Select a category to see its transactions.
+              transfers ({x.transfers}), duplicates ({x.duplicates}), needs a decision ({x.undecided}) and other currencies ({x.foreign_currency}). Select a category to see its transactions.
             </p>
           )}
           {exportOpen && (
@@ -1141,6 +1331,7 @@ function CategoryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 function BanksPage({ ctx }: { ctx: Ctx }) {
   const [banks, setBanks] = useState<BankRow[] | null>(null);
   const [removing, setRemoving] = useState<BankRow | null>(null);
+  const [reviewing, setReviewing] = useState<{ account_id: string; label: string } | null>(null);
   const [fresh, setFresh] = useState<Freshness | null>(null);
   const [suggestions, setSuggestions] = useState<AccountSuggestion[]>([]);
   useEffect(() => {
@@ -1152,6 +1343,10 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
   const answer = (s: AccountSuggestion, d: 'same' | 'different') => ctx.run('', async () => {
     await fx.decideAccounts(s.a.account_id, s.b.account_id, d);
     ctx.toast(d === 'same' ? 'Marked as the same account' : 'Marked as different accounts');
+  });
+  const setDefault = (account_id: string, use: AccountUse) => ctx.run('', async () => {
+    await fx.setDefaultUse(account_id, use);
+    ctx.toast(`New transactions: ${ACCOUNT_USE_LABEL[use]}`);
   });
   const syncOne = (b: BankRow) => ctx.needServer(() => ctx.run('Syncing…', async () => {
     const n = await fx.syncBank(b.item_id);
@@ -1187,6 +1382,21 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
                   {b.last_success_at ? `Last updated ${syncedAt(b.last_success_at)}` : 'Not updated yet'}
                   {stale.has(b.item_id) ? ' · Needs attention' : ''}
                 </small>
+                {b.account_list.map((a) => {
+                  const label = a.mask ? `${a.name} · ${a.mask}` : a.name;
+                  return (
+                    <div key={a.account_id} className="account-use">
+                      <span>{label}</span>
+                      <label>
+                        New transactions
+                        <select aria-label={`New transactions on ${label}`} value={a.default_use} onChange={(e) => setDefault(a.account_id, e.target.value as AccountUse)}>
+                          {(['business', 'personal', 'ask'] as const).map((u) => <option key={u} value={u}>{ACCOUNT_USE_LABEL[u]}</option>)}
+                        </select>
+                      </label>
+                      <button className="link" onClick={() => setReviewing({ account_id: a.account_id, label })}>Review past transactions for this account</button>
+                    </div>
+                  );
+                })}
               </div>
               <div className="actions">
                 <button className="btn" disabled={!!ctx.busy} onClick={() => syncOne(b)}>{b.last_error ? 'Retry' : 'Sync'}</button>
@@ -1219,6 +1429,7 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
         </section>
       ))}
       <p className="quiet sub">Each device keeps its own books. Changes made here don’t reach your iPhone.</p>
+      {reviewing && <UseReviewDialog ctx={ctx} account={reviewing} onClose={() => setReviewing(null)} />}
       {removing && (
         <Dialog title={`Remove ${removing.institution_name ?? 'bank'}?`} onClose={() => setRemoving(null)}>
           <p className="quiet">
@@ -1242,6 +1453,86 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
         </Dialog>
       )}
     </>
+  );
+}
+
+/** Review past transactions for one account (1B.1): preview first, nothing changes until you confirm, and undoable. */
+function UseReviewDialog({ ctx, account, onClose }: { ctx: Ctx; account: { account_id: string; label: string }; onClose: () => void }) {
+  const [from, setFrom] = useState(ctx.period.from);
+  const [to, setTo] = useState(ctx.period.to);
+  const [target, setTarget] = useState<Use>('undecided');
+  const [includeMine, setIncludeMine] = useState(false);
+  const [preview, setPreview] = useState<UseReviewPreview | null>(null);
+  const [history, setHistory] = useState<UseReview[]>([]);
+  const req = { account_id: account.account_id, from, to, target, includeMine };
+  useEffect(() => {
+    setPreview(null);
+    if (from <= to) fx.useReviewPreview(req).then(setPreview);
+  }, [from, to, target, includeMine, ctx.version]);
+  useEffect(() => {
+    fx.useReviews(account.account_id).then(setHistory);
+  }, [account.account_id, ctx.version]);
+  const apply = async () => {
+    try {
+      const r = await fx.applyUseReview(req);
+      await ctx.refresh();
+      ctx.toast({ text: `${r.changed} transaction${r.changed === 1 ? '' : 's'} set to ${USE_LABEL[target]}`, undo: async () => {
+        await fx.undoUseReview(r.id);
+        await ctx.refresh();
+      } });
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  const undo = async (id: number) => {
+    try {
+      const r = await fx.undoUseReview(id);
+      await ctx.refresh();
+      ctx.toast(`${r.restored} restored${r.kept ? ` · ${r.kept} you changed since left alone` : ''}`);
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <Dialog title={account.label} onClose={onClose}>
+      <label htmlFor="ur-from">From</label>
+      <input id="ur-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+      <label htmlFor="ur-to">To</label>
+      <input id="ur-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+      <label htmlFor="ur-target">Set to</label>
+      <select id="ur-target" value={target} onChange={(e) => setTarget(e.target.value as Use)}>
+        {(['undecided', 'business', 'personal'] as const).map((u) => <option key={u} value={u}>{USE_LABEL[u]}</option>)}
+      </select>
+      <label className="check">
+        <input type="checkbox" checked={includeMine} onChange={(e) => setIncludeMine(e.target.checked)} />
+        Include ones I set myself
+      </label>
+      {preview && (
+        <div className="box">
+          {preview.groups.map((g) => (
+            <div key={`${g.use}-${g.source}`} className="line">
+              <span>{USE_LABEL[g.use]} · {USE_SOURCE_LABEL[g.source] ?? g.source}<small>{g.count} transaction{g.count === 1 ? '' : 's'} · {money(g.money_in_cents)} in · {money(g.money_out_cents)} out</small></span>
+              <strong>{g.will_change ? `${g.will_change} will change` : 'Left alone'}</strong>
+            </div>
+          ))}
+          {preview.groups.length === 0 && <div className="line"><span className="quiet">No transactions in this range</span></div>}
+        </div>
+      )}
+      <button className="btn primary wide" disabled={!preview?.will_change} onClick={apply}>
+        Set {preview?.will_change ?? 0} to {USE_LABEL[target]}
+      </button>
+      {history.filter((h) => !h.undone_at).length > 0 && (
+        <>
+          <h3 className="sub">Earlier reviews</h3>
+          {history.filter((h) => !h.undone_at).map((h) => (
+            <div key={h.id} className="line">
+              <span>{shortDate(h.date_from)} to {shortDate(h.date_to)} · {USE_LABEL[h.target]}<small>{h.rows_changed} changed · {syncedAt(h.applied_at)}</small></span>
+              <button className="btn" onClick={() => undo(h.id)}>Undo</button>
+            </div>
+          ))}
+        </>
+      )}
+    </Dialog>
   );
 }
 

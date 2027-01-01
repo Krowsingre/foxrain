@@ -544,6 +544,8 @@ test('1B done-when: a month with a refund, a card payment, an equal-amount non-t
   assert.equal(p.expense_cents, 65000);
   assert.equal(p.net_cents, 85000);
   assert.deepEqual([p.open, p.provisional], [[], false]);
+  // The card side of the payment is on an Ask card: it's listed as a transfer, not as undecided.
+  assert.deepEqual([p.excluded.transfers, p.excluded.undecided, p.excluded.personal, p.excluded.foreign_currency], [2, 0, 1, 1]);
   // The CSV rebuilds the same gross figures from its rows.
   const csv = (await L.reportCsv(db, ...DEC, NOW)).csv.split('\r\n');
   const head = csv.findIndex((l) => l.startsWith('"Date"'));

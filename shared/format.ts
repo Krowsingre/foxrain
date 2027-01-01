@@ -1,6 +1,7 @@
 // Formatting, colors, icon paths and chart math shared by the Windows and iPhone
 // apps. Matches design/approved (Krowsingre Publishing). No UI framework code here.
-import type { Category, CategoryKind, DayTotals, DuplicateAction, Pnl, TxnRow } from './ledger';
+import type { AccountUse, Category, CategoryKind, CurrencyState, DayTotals, DuplicateAction, Pnl, TxnRow, Use } from './ledger';
+import { OPEN_LABELS } from './ledger';
 
 export const ICON_PATHS = {
   ledger: 'M4 4h16v16H4zM4 9h16M9 9v11M12 13h5m-5 3h5',
@@ -194,3 +195,33 @@ export function provisionalLines(p: Pnl): string[] {
   if (p.at_risk.expense_cents) out.push(`Possible duplicate expenses: ${money(p.at_risk.expense_cents)} · Expenses including them: ${money(p.including_at_risk.expense_cents)}`);
   return out;
 }
+
+// ---- Phase 1B labels, shared by both apps -------------------------------------------------
+
+export const USE_LABEL: Record<Use, string> = { business: 'Business', personal: 'Personal', undecided: 'Needs a decision' };
+export const ACCOUNT_USE_LABEL: Record<AccountUse, string> = { business: 'Business', personal: 'Personal', ask: 'Ask' };
+
+export function currencyStateLabel(state: CurrencyState, code: string | null): string {
+  switch (state) {
+    case 'confirmed_usd': return 'USD';
+    case 'confirmed_foreign': return `${code ?? 'Other'} (not counted)`;
+    case 'unknown': return 'Unknown';
+    case 'backfill_failed': return 'Check failed, retried next sync';
+    default: return 'Waiting for the next sync';
+  }
+}
+
+/** One line per open item in a period, with income and expenses apart (1B.4). Empty when clean. */
+export function openLines(p: Pnl): string[] {
+  return p.open.map((o) => `${OPEN_LABELS[o.kind]} (${o.count}): ${money(o.income_cents)} income · ${money(o.expense_cents)} expenses`);
+}
+
+/** The figures an earlier version reported, while a period still has unchecked currency (1B.5). */
+export function referenceLine(p: Pnl): string | null {
+  const r = p.reference;
+  if (!r) return null;
+  return `As reported by Foxrain ${r.app_version} on ${r.captured_at.slice(0, 10)}: ${money(r.income_cents)} income · ${money(r.expense_cents)} expenses · ${money(r.net_cents)} net`;
+}
+
+/** Where a transaction's Business or Personal came from. */
+export const USE_SOURCE_LABEL: Record<string, string> = { you: 'Set by you', account: 'Account default', legacy: 'From before 0.10', none: 'Not set' };
