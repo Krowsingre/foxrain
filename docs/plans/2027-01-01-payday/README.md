@@ -2,6 +2,8 @@
 
 1 January 2027 · Krowsingre Publishing · Proposal 1 · **For review, documentation only**
 
+> **Review 2** · [Independent audit of the revised sequence](../../audits/2027-01-01-payday-merger-response.md) evaluates [Claude’s recommendations](https://github.com/Krowsingre/foxrain/blob/5cbbece9e99e30c75c5db8d57f578c83fc5970ac/docs/audits/2027-01-01-payday-merger-audit.md) against this proposal. Read both before revising the release order or calculation rules.
+
 ## Start here
 
 The owner likes Payday’s iPhone design and wants a first-time Foxrain user to get a useful result just as quickly. Preserve both products’ capabilities. A person should be able to plan a paycheck without learning bookkeeping, keep books without setting up paychecks, or do both without entering the same information twice.
