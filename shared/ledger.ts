@@ -414,7 +414,8 @@ const AT_RISK = `t.use = 'business' AND t.pending = 0 AND ((${POSSIBLE}) OR (${O
 /** Waiting for a category in Review. A blank you chose yourself isn't waiting. */
 const NEEDS_CATEGORY = `t.use = 'business' AND t.category_id IS NULL AND ${REAL} AND NOT (${MANUAL_BLANK})`;
 /** Waiting for Business or Personal in Review (1B.1). */
-const NEEDS_DECISION = `t.use = 'undecided' AND ${REAL}`;
+/** Waiting for Business or Personal. A row filed as a transfer counts in neither, so it isn't asked. */
+const NEEDS_DECISION = `t.use = 'undecided' AND ${REAL} AND COALESCE(c.kind, '') <> 'transfer'`;
 /** Waiting for a duplicate answer in Review. */
 const DUPLICATE_QUESTION = `${POSSIBLE} OR COALESCE(d.state, '') IN ('needs_review', 'orphaned')`;
 /** Waiting for a currency check (business rows only; personal ones never count). */
