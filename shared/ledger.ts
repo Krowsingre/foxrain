@@ -233,6 +233,8 @@ export type TxnRow = {
   /** Your decision's state, when there is one: active, needs_review or orphaned. */
   decision_state: string | null;
   decision_source: string | null;
+  /** The other row your decision names; the one to compare against when reconfirming. */
+  decision_other: string | null;
 };
 
 export type TxnSort = 'date' | 'description' | 'category' | 'account' | 'amount';
@@ -367,7 +369,7 @@ const TXN_COLUMNS = `t.transaction_id, t.date, t.amount_cents, t.merchant, t.des
             t.account_id, a.name AS account_name, a.mask AS account_mask, a.item_id, b.institution_name,
             t.category_id, t.category_source, t.is_business, t.note, t.duplicate_of,
             CASE WHEN ${CONFIRMED_COPY} THEN 1 ELSE 0 END AS duplicate_confirmed,
-            ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source`;
+            ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source, d.other_transaction_id AS decision_other`;
 
 export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]> {
   const { sql, params } = filterSql(f);
