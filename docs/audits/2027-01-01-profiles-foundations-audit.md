@@ -40,7 +40,7 @@ Labels: **Reproduced** = run against the real encrypted driver (better-sqlite3-m
 - Statement differences showed "$1000.00". They now show "$1,000.00". Test added.
 - History left out the interval before the bank's history window. F2 says every uncovered interval gets "Check against my statement", so it's listed now as "Before the bank's history window · Up to <date>".
 
-**Tests, reproduced** (`desktop/test/foundations-f1` to `-f4`, 30 tests):
+**Tests, reproduced** (`desktop/test/foundations-f1` to `-f4`, 33 tests with the review ones in §4a):
 
 - **F1:**
   - a $500 transfer inside and across an account set;
@@ -77,7 +77,7 @@ Labels: **Reproduced** = run against the real encrypted driver (better-sqlite3-m
   - a changed use keeps the category and gets listed and suggested;
   - the Windows upgrade and the iPhone upgrade path each keep ids and the business P&L ($1,000 / $25 / $975), and keep the legacy mixed row's category and list it.
 
-Full suite: 205 of 205. The desktop, app and server typechecks pass.
+Full suite: 208 of 208. The desktop, app and server typechecks pass.
 
 ## 3. Interpretations (within the plan; listed so they can be checked)
 
@@ -102,6 +102,15 @@ Full suite: 205 of 205. The desktop, app and server typechecks pass.
 
 1. **Review tab name.** F4 names the list "Personal transactions with business categories". The tab is called **Category use**, and it also lists business rows with personal categories (the same problem the other way round). Each row says which: "A personal transaction with a business category." or "A business transaction with a personal category."
 2. **Manual entries from before the upgrade.** F1 says a row with no saved Plaid code is `uncertain`, and gives "rows from before 0.4.0" as the example. Manual entries (1C) have no Plaid code either, but you typed them, so they're upgraded as `consistent` and are not asked again.
+
+## 4a. Review findings (Codex on PR 27)
+
+All four were reproduced: each new test fails before the fix and passes after it (`foundations-f1.test.ts`, "PR 27 review").
+
+- **Pending to posted lost a type you set.** `carryOver` now moves your type with the row, so a loan marked on a pending deposit isn't counted as income once it posts.
+- **A type could disagree with its category.** The P&L takes a counted row's effect from its category's kind. Earned income now needs an income category, and Refund, Spending, and Interest and fees need an expense category; otherwise the type is refused with that reason. Changing the category later releases your type if the kind changes (as before).
+- **Deleting a category a transfer could restore.** Confirming a transfer saves each side's earlier category. Those saved references, and the one a confirmed refund saves, now count as uses, so such a category can only be archived.
+- **Renaming "Transfer between accounts"** broke confirming transfers, which find it by name. That one category can't be renamed or archived now ("Foxrain uses this category for transfers, so it can't be renamed or archived."). Renaming a starter business category still works. Auto sort then no longer fills that category, because Plaid's codes map to the starter names (Inferred).
 
 ## 5. Checked against earlier decisions
 

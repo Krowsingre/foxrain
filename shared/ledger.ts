@@ -946,9 +946,11 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
 async function carryOver(db: LedgerDb, fromId: string, toId: string) {
   const old = await db.get<{ category_id: number | null; category_source: string | null; is_business: number; note: string | null;
     use: Use; use_source: string | null; use_decided_at: string | null;
-    currency_code: string | null; currency_state: CurrencyState; currency_source: string | null; currency_confirmed_at: string | null }>(
+    currency_code: string | null; currency_state: CurrencyState; currency_source: string | null; currency_confirmed_at: string | null;
+    flow_type: FlowType | null; flow_type_source: string | null; flow_type_decided_at: string | null }>(
     `SELECT category_id, category_source, is_business, note, use, use_source, use_decided_at,
-            currency_code, currency_state, currency_source, currency_confirmed_at FROM transactions WHERE transaction_id = ?`,
+            currency_code, currency_state, currency_source, currency_confirmed_at,
+            flow_type, flow_type_source, flow_type_decided_at FROM transactions WHERE transaction_id = ?`,
     fromId,
   );
   if (!old || fromId === toId) return;
@@ -966,6 +968,11 @@ async function carryOver(db: LedgerDb, fromId: string, toId: string) {
     old.category_source, old.category_id, old.category_source,
     toId,
   );
+  // A type you set follows the row (F1), like the category you chose.
+  if (old.flow_type_source === 'you') {
+    await db.run("UPDATE transactions SET flow_type = ?, flow_type_source = 'you', flow_type_decided_at = ?, flow_type_confidence = NULL WHERE transaction_id = ?",
+      old.flow_type, old.flow_type_decided_at, toId);
+  }
   // A decision follows the row, unless the posted row already has its own.
   await db.run(
     `UPDATE duplicate_decisions SET transaction_id = ? WHERE transaction_id = ?
@@ -1403,14 +1410,19 @@ export async function addCategory(db: LedgerDb, name: string, kind: CategoryKind
 }
 
 /** F4: renaming keeps the id, so every row, rule and plan keeps it. */
+/** Foxrain files confirmed transfers under this category by name, so it can't be renamed or archived. */
+const FIXED_CATEGORY_TEXT = 'Foxrain uses this category for transfers, so it can’t be renamed or archived.';
 export async function renameCategory(db: LedgerDb, id: number, name: string) {
-  const c = await db.get<{ scope: CategoryScope }>('SELECT scope FROM categories WHERE id = ?', id);
+  const c = await db.get<{ scope: CategoryScope; name: string }>('SELECT scope, name FROM categories WHERE id = ?', id);
   if (!c) throw new Error('That category is gone.');
+  if (c.name === TRANSFER_CATEGORY && name.trim() !== c.name) throw new Error(FIXED_CATEGORY_TEXT);
   await db.run('UPDATE categories SET name = ? WHERE id = ?', await checkCategoryName(db, name, c.scope, id), id);
 }
 
 /** F4: a used category is archived: hidden from pickers and automatic sorting, kept on its rows. */
 export async function setCategoryArchived(db: LedgerDb, id: number, archived: boolean) {
+  const c = await db.get<{ name: string }>('SELECT name FROM categories WHERE id = ?', id);
+  if (archived && c?.name === TRANSFER_CATEGORY) throw new Error(FIXED_CATEGORY_TEXT);
   await db.run('UPDATE categories SET archived = ? WHERE id = ?', archived ? 1 : 0, id);
 }
 
@@ -1418,7 +1430,9 @@ export async function setCategoryArchived(db: LedgerDb, id: number, archived: bo
 export async function categoryUse(db: LedgerDb, id: number): Promise<number> {
   const r = await db.get<{ n: number }>(
     `SELECT (SELECT COUNT(*) FROM transactions WHERE category_id = ?) + (SELECT COUNT(*) FROM rules WHERE category_id = ?)
-          + (SELECT COUNT(*) FROM transaction_splits WHERE category_id = ?) AS n`, id, id, id);
+          + (SELECT COUNT(*) FROM transaction_splits WHERE category_id = ?)
+          + (SELECT COUNT(*) FROM transfer_links WHERE out_prev_category_id = ? OR in_prev_category_id = ?)
+          + (SELECT COUNT(*) FROM refund_links WHERE prev_category_id = ?) AS n`, id, id, id, id, id, id);
   return r?.n ?? 0;
 }
 
@@ -1550,6 +1564,8 @@ export const FLOW_LABELS: Record<FlowType, string> = {
  * Foxrain, which works it out from pairing and the category. Refuses a type that doesn't fit
  * the money's direction, and an owner draw on a row that isn't a transfer.
  */
+/** The category kind a type counted in the P&L needs (earned income in an income category, and so on). */
+const KIND_FOR_TYPE: Partial<Record<FlowType, CategoryKind>> = { earned_income: 'income', refund: 'expense', spending: 'expense', interest_fees: 'expense' };
 export async function setFlowType(db: LedgerDb, transaction_id: string, type: FlowType | null, now: Date = new Date()) {
   if (type === null) {
     await db.run(
@@ -1566,6 +1582,11 @@ export async function setFlowType(db: LedgerDb, transaction_id: string, type: Fl
   const transferish = row.kind === 'transfer' || row.paired === 1;
   if (!FLOW_FITS[type](row.amount_cents, transferish)) {
     throw new Error(type === 'owner_draw' ? 'An owner draw has to be a transfer.' : row.amount_cents < 0 ? 'That type is for money going out.' : 'That type is for money coming in.');
+  }
+  // The P&L takes a counted row's effect from its category's kind, so a counted type has to agree with it.
+  const needs = KIND_FOR_TYPE[type];
+  if (needs && row.kind && row.kind !== 'transfer' && row.kind !== needs) {
+    throw new Error(needs === 'income' ? 'That type needs an income category.' : 'That type needs an expense category.');
   }
   await db.run(
     "UPDATE transactions SET flow_type = ?, flow_type_source = 'you', flow_type_decided_at = ?, flow_type_confidence = NULL WHERE transaction_id = ?",

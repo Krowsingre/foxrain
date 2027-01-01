@@ -295,3 +295,52 @@ test('F1 upgrade: a manual entry from 1C is yours, not uncertain', async () => {
   s.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+// ---- Codex review on PR 27 ----------------------------------------------------------------
+
+test('PR 27 review: a type you set on a pending row follows it to the posted row', async () => {
+  const { db, close } = await books();
+  await withRows(db, { i1: [tx('pend', { amount: -500, pending: true, name: 'DEPOSIT' })] });
+  await L.setCategory(db, 'pend', await catId(db, 'Other income'));
+  await L.setFlowType(db, 'pend', 'financing_in');
+  await L.syncAll(db, {
+    sync: async (item: string) => ({ item_id: item, next_cursor: 'c2', has_more: false, accounts: ACCOUNTS[item as 'i1'] ?? [],
+      added: item === 'i1' ? [tx('post', { amount: -500, name: 'DEPOSIT', pending_transaction_id: 'pend' })] : [], modified: [], removed: item === 'i1' ? [{ transaction_id: 'pend' }] : [] }),
+    removeItem: async () => ({ ok: true }),
+  } as unknown as L.Api);
+  const r = await row(db, 'post');
+  assert.deepEqual([r.flow_type, r.flow_type_source], ['financing_in', 'you']);
+  assert.equal((await L.profitAndLoss(db, ...DEC, NOW)).income_cents, 0, 'the loan is never income');
+  close();
+});
+
+test('PR 27 review: a counted type has to agree with the category, so the P&L and cash flow agree', async () => {
+  const { db, close } = await books();
+  await withRows(db, { i1: [tx('cr', { amount: -500 }), tx('ex', { amount: -200 })] });
+  await L.setCategory(db, 'cr', await catId(db, 'Other income'));
+  await L.setCategory(db, 'ex', await catId(db, 'Supplies'));
+  await assert.rejects(L.setFlowType(db, 'cr', 'refund'), /expense category/);
+  await assert.rejects(L.setFlowType(db, 'ex', 'earned_income'), /income category/);
+  await L.setFlowType(db, 'cr', 'financing_in');
+  const p = await L.profitAndLoss(db, ...DEC, NOW);
+  const cf = await L.cashFlow(db, ...DEC);
+  assert.deepEqual([p.income_cents, cf.earned_income_cents, cf.financing_in_cents], [0, 0, 50000]);
+  close();
+});
+
+test('PR 27 review: a category a transfer may restore counts as used; the transfer category keeps its name', async () => {
+  const { db, close } = await books();
+  await L.addCategory(db, 'Moves', 'expense', 'business');
+  const moves = await catId(db, 'Moves');
+  await L.addRule(db, 'T-out', moves);
+  await withRows(db, { i1: [MOVE(), ARRIVE()] });
+  assert.equal((await row(db, 'T-out')).category_id, moves, 'sorted by the rule');
+  await pair(db, 'T-out', 'T-in');
+  assert.notEqual((await row(db, 'T-out')).category_id, moves, 'filed as a transfer');
+  assert.ok((await L.categoryUse(db, moves)) > 0);
+  await assert.rejects(L.deleteCategory(db, moves), /Archive it instead/);
+  const transfer = await catId(db, 'Transfer between accounts');
+  await assert.rejects(L.renameCategory(db, transfer, 'Moves between accounts'), /transfers/);
+  await assert.rejects(L.setCategoryArchived(db, transfer, true), /transfers/);
+  close();
+});
