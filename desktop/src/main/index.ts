@@ -228,6 +228,12 @@ function handlers() {
 
   // Phase 1B: use, transfers, refunds, currency.
   ipcMain.handle('ledger:setUse', async (_e, id: string, use: ledger.Use) => ledger.setUse(await getWritableDb(), id, use));
+  ipcMain.handle('ledger:historyItems', async () => {
+    const db = await getWritableDb();
+    await ledger.serialized(() => ledger.refreshCoverage(db));
+    return ledger.historyItems(db);
+  });
+  ipcMain.handle('ledger:checkStatement', async (_e, s: ledger.StatementCheck) => ledger.checkStatement(await getWritableDb(), s));
   ipcMain.handle('ledger:setFlowType', async (_e, id: string, type: ledger.FlowType | null) => ledger.setFlowType(await getWritableDb(), id, type));
   ipcMain.handle('bank:setDefaultUse', async (_e, accountId: string, use: ledger.AccountUse) =>
     ledger.setAccountDefaultUse(await getWritableDb(), accountId, use));

@@ -9,12 +9,12 @@ import type {
   ManualAccount, ManualAccountKind, Pnl,
   RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, Use, UseReview, UseReviewPreview,
 } from '../../shared/ledger';
-import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, type FlowType } from '../../shared/ledger';
+import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, type FlowType, type HistoryItem } from '../../shared/ledger';
 import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
-  MANUAL_KIND_LABEL, entryKey, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine,
+  MANUAL_KIND_LABEL, entryKey, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, HISTORY_STATE_LABEL, incompleteHistoryLine,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -310,11 +310,16 @@ const categoryOptions = (cats: Category[]) =>
 // ---- Review ---------------------------------------------------------------------
 
 export function ReviewPage({ ctx }: { ctx: Ctx }) {
-  const [tab, setTab] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type'>('all');
+  const [tab, setTab] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | 'history'>('all');
   const [confirmingCurrency, setConfirmingCurrency] = useState(false);
   const [legacy, setLegacy] = useState<TxnRow[]>([]);
   const [pairing, setPairing] = useState<TxnRow | null>(null);
-  useEffect(() => { books.legacyDecisions().then(setLegacy).catch(() => setLegacy([])); }, [ctx.version]);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [checking, setChecking] = useState<HistoryItem | null>(null);
+  useEffect(() => {
+    books.legacyDecisions().then(setLegacy).catch(() => setLegacy([]));
+    books.historyItems().then(setHistory).catch(() => setHistory([]));
+  }, [ctx.version]);
   const r = ctx.review;
   const header = (
     <>
@@ -328,6 +333,7 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
               { id: 'transfers', label: 'Transfers', count: r.transfers }, { id: 'refunds', label: 'Refunds', count: r.refunds },
               { id: 'currency', label: 'Currency', count: r.currency },
               { id: 'type', label: 'Type', count: r.type },
+              { id: 'history', label: 'History', count: history.length },
             ]}
             value={tab}
             onChange={setTab}
@@ -354,6 +360,27 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
       )}
     </>
   );
+  if (tab === 'history') {
+    return (
+      <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
+        {header}
+        {history.length === 0 ? <P quiet>No history to check.</P> : (
+          <View style={s.box}>
+            {history.map((h, i) => (
+              <View key={`${h.ledger_account_id}-${h.from_date}-${h.state}`} style={[s.line, i > 0 && s.lineSep]}>
+                <View style={{ flex: 1 }}>
+                  <P>{h.institution_name ?? 'Manual'} · {h.account_name}{h.account_mask ? ` · ${h.account_mask}` : ''}</P>
+                  <P small>{HISTORY_STATE_LABEL[h.state]} · {h.from_date ? `${shortDate(h.from_date)} to ${shortDate(h.to_date)}` : `Up to ${shortDate(h.to_date)}`}</P>
+                </View>
+                <Btn label="Check" onPress={() => setChecking(h)} a11y="Check against my statement" />
+              </View>
+            ))}
+          </View>
+        )}
+        <StatementSheet ctx={ctx} item={checking} onClose={() => setChecking(null)} />
+      </ScrollView>
+    );
+  }
   if (tab === 'transfers' || tab === 'refunds') {
     return (
       <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
@@ -472,6 +499,57 @@ function RefundList({ ctx }: { ctx: Ctx }) {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Confirm currency for an account and date range (1B.5). */
+/** F2: "Check against my statement": four figures from the statement, and the count if it shows one. */
+function StatementSheet({ ctx, item, onClose }: { ctx: Ctx; item: HistoryItem | null; onClose: () => void }) {
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [f, setF] = useState({ opening: '', closing: '', in: '', out: '', count: '' });
+  const [diffs, setDiffs] = useState<string[]>([]);
+  useEffect(() => {
+    if (!item) return;
+    setFrom(item.from_date ?? '');
+    setTo(item.to_date);
+    setF({ opening: '', closing: '', in: '', out: '', count: '' });
+    setDiffs([]);
+  }, [item]);
+  if (!item) return null;
+  const field = (k: keyof typeof f, label: string, numeric = false) => (
+    <>
+      <Text style={s.label}>{label}</Text>
+      <TextInput style={s.input} value={f[k]} onChangeText={(v) => setF({ ...f, [k]: v })} keyboardType={numeric ? 'number-pad' : 'decimal-pad'} accessibilityLabel={label} />
+    </>
+  );
+  const check = () => ctx.run('', async () => {
+    const [opening, closing, moneyIn, moneyOut] = [f.opening, f.closing, f.in, f.out].map(parseCents);
+    if ([opening, closing, moneyIn, moneyOut].some((v) => v == null)) throw new Error('Enter each amount in dollars and cents.');
+    const count = f.count.trim() ? Number(f.count) : null;
+    if (count != null && !Number.isInteger(count)) throw new Error('Enter the number of transactions as a whole number.');
+    const r = await books.checkStatement({ ledger_account_id: item.ledger_account_id, from, to, opening_cents: opening!, closing_cents: closing!,
+      money_in_cents: moneyIn!, money_out_cents: moneyOut!, count });
+    if (r.matched) {
+      onClose();
+      await ctx.refresh();
+      ctx.toast('Statement matches');
+    } else setDiffs(r.differences);
+  });
+  return (
+    <Sheet visible title="Check against my statement" onClose={onClose}>
+      <P small>{item.institution_name ?? 'Manual'} · {item.account_name}{item.account_mask ? ` · ${item.account_mask}` : ''}</P>
+      <Text style={s.label}>From</Text>
+      <TextInput style={s.input} value={from} onChangeText={setFrom} placeholder="YYYY-MM-DD" autoCorrect={false} />
+      <Text style={s.label}>To</Text>
+      <TextInput style={s.input} value={to} onChangeText={setTo} placeholder="YYYY-MM-DD" autoCorrect={false} />
+      {field('opening', 'Opening balance')}
+      {field('closing', 'Closing balance')}
+      {field('in', 'Total money in')}
+      {field('out', 'Total money out')}
+      {field('count', 'Number of transactions (optional)', true)}
+      {diffs.map((d) => <P key={d} small style={{ marginTop: 8 }}>{d}</P>)}
+      <Btn kind="primary" label="Check" onPress={check} style={{ marginTop: 14 }} />
+    </Sheet>
+  );
+}
+
 function CurrencySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClose: () => void }) {
   const [accounts, setAccounts] = useState<Awaited<ReturnType<typeof books.allAccounts>>>([]);
   const [account, setAccount] = useState('');
@@ -571,6 +649,7 @@ export function ReportsPage({ ctx }: { ctx: Ctx }) {
         </View>
       )}
       {pnl && typeUnconfirmedLine(pnl) && <P small quiet style={{ marginTop: 10 }}>{typeUnconfirmedLine(pnl)}</P>}
+      {pnl && incompleteHistoryLine(pnl) && <P small quiet style={{ marginTop: 10 }}>{incompleteHistoryLine(pnl)}</P>}
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
         <Btn kind="primary" icon="export" label="CSV" onPress={csv} style={{ flex: 1 }} />
         {ctx.review.total > 0 && <Btn label={`Review ${ctx.review.total} unresolved`} onPress={() => ctx.go('review')} style={{ flex: 2 }} />}

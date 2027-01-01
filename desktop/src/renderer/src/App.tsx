@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness,
-  FlowType, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
+  FlowType, HistoryItem, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
 } from '../../../../shared/ledger';
 import { FLOW_LABELS, autoSortText, freshnessText, provisionalText } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, HISTORY_STATE_LABEL, incompleteHistoryLine } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -887,17 +887,20 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
 // ---- review ------------------------------------------------------------------------------
 
 function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
-  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type'>('all');
+  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | 'history'>('all');
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [checking, setChecking] = useState<HistoryItem | null>(null);
   const [confirmingCurrency, setConfirmingCurrency] = useState(false);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
-  const filter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, review: view, search, sort: sort.by, descending: sort.descending };
+  const filter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, review: view === 'history' ? 'all' : view, search, sort: sort.by, descending: sort.descending };
   const { rows, total, more } = useRows(filter, [ctx.version]);
   const n = ctx.review.total;
   const [legacy, setLegacy] = useState<TxnRow[]>([]);
   const [pairing, setPairing] = useState<TxnRow | null>(null);
   useEffect(() => {
     fx.legacyDecisions().then(setLegacy);
+    fx.historyItems().then(setHistory).catch(() => setHistory([]));
   }, [ctx.version]);
   return (
     <>
@@ -924,7 +927,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               {([
                 ['all', 'All', n], ['uncategorized', 'Uncategorized', ctx.review.uncategorized], ['duplicates', 'Duplicates', ctx.review.duplicates],
                 ['decision', 'Needs a decision', ctx.review.decision], ['transfers', 'Transfers', ctx.review.transfers],
-                ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency], ['type', 'Type', ctx.review.type],
+                ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency], ['type', 'Type', ctx.review.type], ['history', 'History', history.length],
               ] as const).map(([v, label, count]) => (
                 <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
                   {label}
@@ -944,7 +947,23 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               <button className="btn" onClick={() => setConfirmingCurrency(true)}>Confirm currency</button>
             </div>
           )}
-          {view !== 'transfers' && view !== 'refunds' && (
+          {view === 'history' && (
+            history.length === 0 ? <p className="quiet">No history to check</p> : (
+              <div className="box">
+                {history.map((h) => (
+                  <div key={`${h.ledger_account_id}-${h.from_date}-${h.state}`} className="line">
+                    <div>
+                      {h.institution_name ?? 'Manual'} · {h.account_name}{h.account_mask ? ` · ${h.account_mask}` : ''}
+                      <small>{HISTORY_STATE_LABEL[h.state]} · {h.from_date ? `${shortDate(h.from_date)} to ${shortDate(h.to_date)}` : `Up to ${shortDate(h.to_date)}`}</small>
+                    </div>
+                    <button className="btn" onClick={() => setChecking(h)}>Check against my statement</button>
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+          {checking && <StatementDialog ctx={ctx} item={checking} onClose={() => setChecking(null)} />}
+          {view !== 'transfers' && view !== 'refunds' && view !== 'history' && (
             <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to review" />
           )}
           {confirmingCurrency && <CurrencyDialog ctx={ctx} onClose={() => setConfirmingCurrency(false)} />}
@@ -1091,6 +1110,57 @@ function RefundList({ ctx }: { ctx: Ctx }) {
 }
 
 /** Confirm currency for an account and date range (1B.5). */
+/** F2: "Check against my statement": four figures from the statement, and the count if it shows one. */
+function StatementDialog({ ctx, item, onClose }: { ctx: Ctx; item: HistoryItem; onClose: () => void }) {
+  const [from, setFrom] = useState(item.from_date ?? '');
+  const [to, setTo] = useState(item.to_date);
+  const [f, setF] = useState({ opening: '', closing: '', in: '', out: '', count: '' });
+  const [diffs, setDiffs] = useState<string[]>([]);
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
+  const check = async () => {
+    const [opening, closing, moneyIn, moneyOut] = [f.opening, f.closing, f.in, f.out].map(parseCents);
+    if ([opening, closing, moneyIn, moneyOut].some((v) => v == null)) return ctx.toast('Enter each amount in dollars and cents');
+    const count = f.count.trim() ? Number(f.count) : null;
+    if (count != null && !Number.isInteger(count)) return ctx.toast('Enter the number of transactions as a whole number');
+    try {
+      const r = await fx.checkStatement({ ledger_account_id: item.ledger_account_id, from, to, opening_cents: opening!, closing_cents: closing!,
+        money_in_cents: moneyIn!, money_out_cents: moneyOut!, count });
+      if (r.matched) {
+        onClose();
+        await ctx.refresh();
+        ctx.toast('Statement matches');
+      } else setDiffs(r.differences);
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <Dialog title="Check against my statement" onClose={onClose}>
+      <small>{item.institution_name ?? 'Manual'} · {item.account_name}{item.account_mask ? ` · ${item.account_mask}` : ''}</small>
+      <label htmlFor="st-from">From</label>
+      <input id="st-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+      <label htmlFor="st-to">To</label>
+      <input id="st-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+      <label htmlFor="st-open">Opening balance</label>
+      <input id="st-open" inputMode="decimal" value={f.opening} onChange={set('opening')} />
+      <label htmlFor="st-close">Closing balance</label>
+      <input id="st-close" inputMode="decimal" value={f.closing} onChange={set('closing')} />
+      <label htmlFor="st-in">Total money in</label>
+      <input id="st-in" inputMode="decimal" value={f.in} onChange={set('in')} />
+      <label htmlFor="st-out">Total money out</label>
+      <input id="st-out" inputMode="decimal" value={f.out} onChange={set('out')} />
+      <label htmlFor="st-count">Number of transactions (optional)</label>
+      <input id="st-count" inputMode="numeric" value={f.count} onChange={set('count')} />
+      {diffs.length > 0 && (
+        <div className="box">
+          {diffs.map((d) => <div key={d} className="line"><span>{d}</span></div>)}
+        </div>
+      )}
+      <button className="btn primary wide" onClick={check}>Check</button>
+    </Dialog>
+  );
+}
+
 function CurrencyDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [accounts, setAccounts] = useState<Awaited<ReturnType<FoxrainBridge['allAccounts']>>>([]);
   const [account, setAccount] = useState('');
@@ -1230,6 +1300,7 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
             </p>
           )}
           {pnl && typeUnconfirmedLine(pnl) && <p className="quiet">{typeUnconfirmedLine(pnl)}</p>}
+          {pnl && incompleteHistoryLine(pnl) && <p className="quiet">{incompleteHistoryLine(pnl)}</p>}
           {exportOpen && (
             <ExportDialog
               ctx={ctx}

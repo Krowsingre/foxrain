@@ -65,6 +65,12 @@ export const books = {
   // Phase 1B
   setUse: async (id: string, u: ledger.Use) => ledger.setUse(await getDb(), id, u),
   setFlowType: async (id: string, t: ledger.FlowType | null) => ledger.setFlowType(await getDb(), id, t),
+  historyItems: async () => {
+    const db = await getDb();
+    await ledger.serialized(() => ledger.refreshCoverage(db));
+    return ledger.historyItems(db);
+  },
+  checkStatement: async (st: ledger.StatementCheck) => ledger.checkStatement(await getDb(), st),
   setDefaultUse: async (account_id: string, u: ledger.AccountUse) => ledger.setAccountDefaultUse(await getDb(), account_id, u),
   useReviewPreview: async (r: ledger.UseReviewRequest) => ledger.useReviewPreview(await getDb(), r),
   applyUseReview: async (r: ledger.UseReviewApply) => ledger.applyUseReview(await getDb(), r),

@@ -40,6 +40,8 @@ export type SyncResult = {
   added: PlaidTransaction[];
   modified: PlaidTransaction[];
   removed: { transaction_id: string }[];
+  /** F2: Plaid's NOT_READY, INITIAL_UPDATE_COMPLETE or HISTORICAL_UPDATE_COMPLETE. Missing from servers before 0.12. */
+  transactions_update_status?: string | null;
 };
 
 export type Platform = 'ios' | 'desktop';
@@ -835,7 +837,9 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
       'SELECT sync_cursor FROM bank_items WHERE item_id = ?',
       item_id,
     );
-    const { pages, cursor } = await fetchUpdate(api, item_id, fromStart ? null : row?.sync_cursor ?? null);
+    const started_at = new Date().toISOString();
+    const cursorBefore = fromStart ? null : row?.sync_cursor ?? null;
+    const { pages, cursor } = await fetchUpdate(api, item_id, cursorBefore);
     let changes = 0;
 
     await db.transaction(async () => {
@@ -908,6 +912,8 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
       await applyPlaidCategories(db);
       await findTransfers(db);
       await findRefunds(db);
+      await logSync(db, { item_id, started_at, result: 'ok', cursor_before: cursorBefore, cursor_after: cursor,
+        history_status: pages[pages.length - 1]?.transactions_update_status ?? null });
     });
     return changes;
   });
@@ -988,16 +994,21 @@ export type SyncSummary = {
 export async function syncBank(db: LedgerDb, api: Api, item_id: string): Promise<number> {
   if (item_id === MANUAL_ITEM) throw new Error('Manual accounts are never synced.');
   await db.run("UPDATE bank_items SET last_attempt_at = datetime('now') WHERE item_id = ?", item_id);
+  const started_at = new Date().toISOString();
   let n: number;
   try {
     n = await syncItem(db, api, item_id);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     await db.run('UPDATE bank_items SET last_error = ? WHERE item_id = ?', message.slice(0, 300), item_id);
+    const cur = await db.get<{ sync_cursor: string | null }>('SELECT sync_cursor FROM bank_items WHERE item_id = ?', item_id);
+    await logSync(db, { item_id, started_at, result: 'error', cursor_before: cur?.sync_cursor ?? null, cursor_after: null, history_status: null, error: message });
     if (await backfillDue(db, item_id)) await failCurrencyBackfill(db, item_id);
+    await serialized(() => refreshCoverage(db));
     throw e;
   }
   await checkCurrency(db, api, item_id);
+  await serialized(() => refreshCoverage(db));
   return n;
 }
 
@@ -2188,6 +2199,8 @@ export type Pnl = {
   reference: ReferenceFigures | null;
   /** Business transactions not yet categorized (not in the totals above). */
   uncategorized: { count: number; money_in_cents: number; money_out_cents: number };
+  /** F2: months in the period whose history isn't complete on every account, as YYYY-MM. */
+  incomplete_months: string[];
   /** F1: counted rows whose type isn't confirmed (Plaid's code points elsewhere). In the totals above, as before. */
   type_unconfirmed: { count: number; income_cents: number; expense_cents: number };
   /** Other rows in the period left out of the totals, and why. */
@@ -2379,6 +2392,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
     reference: v('unverified_any') > 0 ? await referenceFigures(db, from, to) : null,
     uncategorized: { count: v('u_count'), money_in_cents: v('u_in'), money_out_cents: v('u_out') },
     type_unconfirmed: { count: v('tu_count'), income_cents: v('tu_in'), expense_cents: v('tu_out') },
+    incomplete_months: await incompleteMonths(db, from, to),
     excluded: {
       personal: v('personal'), pending: v('pending'), duplicates: v('duplicates'), transfers: v('transfers'),
       undecided: v('undecided'), foreign_currency: v('foreign_currency'),
@@ -3296,4 +3310,283 @@ export function removeBank(db: LedgerDb, api: Api, item_id: string): Promise<voi
       await recheckLinks(db); // a transfer or refund that lost one side goes back to Review
     });
   });
+}
+
+// ---- F2 · account coverage ------------------------------------------------------------------
+// Each account's history as intervals, each with the evidence behind it (profiles plan F2).
+// Worked out from the sync log and the rows received, never edited by hand. A statement you
+// check adds a confirmed interval that holds only while the rows it matched stay the same.
+
+export type CoverageState = 'provider_limited' | 'unknown_start' | 'opened' | 'provider_complete' | 'gap' | 'gap_closed' | 'confirmed' | 'invalidated';
+export type CoverageInterval = { id?: number; ledger_account_id: number; from_date: string; to_date: string; state: CoverageState; evidence: string | null; source: 'sync' | 'you' | 'statement' };
+
+/** Plaid history window: Foxrain asks for 730 days before the first link. */
+export const HISTORY_WINDOW_DAYS = 730;
+/** The start of time for an interval with no earlier bound. */
+const EARLIEST = '1900-01-01';
+const COVERED: CoverageState[] = ['provider_complete', 'gap_closed', 'confirmed', 'opened'];
+
+const dayMs = 86_400_000;
+const toDay = (d: Date) => d.toISOString().slice(0, 10);
+export function addDays(date: string, n: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return toDay(new Date(Date.UTC(y, m - 1, d) + n * dayMs));
+}
+
+/** Records one sync attempt. Called from syncItem (ok) and syncBank (error). */
+async function logSync(db: LedgerDb, e: { item_id: string; started_at: string; result: 'ok' | 'error'; cursor_before: string | null; cursor_after: string | null; history_status: string | null; error?: string | null }) {
+  await db.run(
+    `INSERT INTO sync_log (item_id, started_at, finished_at, result, cursor_before, cursor_after, history_status, error)
+     VALUES (?, ?, datetime('now'), ?, ?, ?, ?, ?)`,
+    e.item_id, e.started_at, e.result, e.cursor_before, e.cursor_after, e.history_status, e.error?.slice(0, 300) ?? null);
+}
+
+/** The intervals a ledger account's evidence supports today. */
+async function deriveCoverage(db: LedgerDb, ledger_account_id: number, now: Date): Promise<CoverageInterval[]> {
+  const today = toDay(now);
+  const out: CoverageInterval[] = [];
+  const push = (from: string, to: string, state: CoverageState, evidence: object, source: 'sync' | 'you' = 'sync') => {
+    if (from <= to) out.push({ ledger_account_id, from_date: from, to_date: to, state, evidence: JSON.stringify(evidence), source });
+  };
+  // The account first linked holds the evidence. A later link of the same account (a reconnect)
+  // restarted its cursor, so it can't close anything: that waits for next-phase 2A.1.
+  const first = await db.get<{ account_id: string; item_id: string; source: string; linked_at: string; opening_balance_date: string | null }>(
+    `SELECT a.account_id, a.item_id, a.source, b.linked_at, a.opening_balance_date FROM accounts a JOIN bank_items b ON b.item_id = a.item_id
+      WHERE a.ledger_account_id = ? ORDER BY b.linked_at, a.account_id LIMIT 1`, ledger_account_id);
+  if (!first) return out;
+  if (first.source === 'manual') {
+    const open = first.opening_balance_date;
+    if (open) {
+      push(EARLIEST, addDays(open, -1), 'opened', { opening_balance_date: open }, 'you');
+      push(open, today, 'unknown_start', { entered_by_hand: true });
+    } else push(EARLIEST, today, 'unknown_start', { entered_by_hand: true });
+    return out;
+  }
+  const windowStart = addDays(first.linked_at.slice(0, 10), -HISTORY_WINDOW_DAYS);
+  push(EARLIEST, addDays(windowStart, -1), 'provider_limited', { window_start: windowStart, linked_at: first.linked_at });
+  const e = (await db.get<{ d: string | null }>("SELECT MIN(date) AS d FROM transactions WHERE account_id = ? AND pending = 0", first.account_id))?.d ?? null;
+  if (!e) {
+    push(windowStart, today, 'unknown_start', { earliest_received: null });
+    return out;
+  }
+  push(windowStart, addDays(e, -1), 'unknown_start', { earliest_received: e });
+  const logs = await db.all<{ id: number; result: 'ok' | 'error'; finished_at: string; cursor_before: string | null; cursor_after: string | null; history_status: string | null }>(
+    'SELECT id, result, finished_at, cursor_before, cursor_after, history_status FROM sync_log WHERE item_id = ? ORDER BY id', first.item_id);
+  const h = logs.findIndex((l) => l.result === 'ok' && l.history_status === 'HISTORICAL_UPDATE_COMPLETE');
+  if (h < 0) {
+    const last = [...logs].reverse().find((l) => l.result === 'ok');
+    push(e, today, 'unknown_start', { earliest_received: e, history_status: last?.history_status ?? null });
+    return out;
+  }
+  let start = e.slice(0, 10) < windowStart ? windowStart : e;
+  let coveredTo = logs[h].finished_at.slice(0, 10);
+  let cursor = logs[h].cursor_after;
+  let evidence: number[] = [logs[h].id];
+  let gap: { from: string; failed: number[] } | null = null;
+  for (const l of logs.slice(h + 1)) {
+    const day = l.finished_at.slice(0, 10);
+    if (l.result === 'error') {
+      if (!gap) {
+        push(start, coveredTo, 'provider_complete', { sync_log: evidence });
+        gap = { from: addDays(coveredTo, 1), failed: [] };
+      }
+      gap.failed.push(l.id);
+      continue;
+    }
+    const continued = l.cursor_before != null && l.cursor_before === cursor;
+    if (gap) {
+      push(gap.from, day, continued ? 'gap_closed' : 'gap', continued ? { failed: gap.failed, closed_by: l.id } : { failed: gap.failed, restarted_by: l.id });
+      start = addDays(day, 1);
+      evidence = [l.id];
+      gap = null;
+    } else evidence.push(l.id);
+    coveredTo = day;
+    cursor = l.cursor_after;
+  }
+  if (gap) {
+    push(start, coveredTo, 'provider_complete', { sync_log: evidence });
+    push(gap.from, today, 'gap', { failed: gap.failed });
+  } else {
+    push(start, coveredTo, 'provider_complete', { sync_log: evidence });
+    push(addDays(coveredTo, 1), today, 'gap', { not_synced_since: coveredTo });
+  }
+  return out;
+}
+
+/** A fingerprint of the posted rows a statement check matched: each row's id, date and amount. */
+async function rowsFingerprint(db: LedgerDb, ledger_account_id: number, from: string, to: string) {
+  const rows = await db.all<{ transaction_id: string; date: string; amount_cents: number }>(
+    `SELECT t.transaction_id, t.date, t.amount_cents FROM transactions t JOIN accounts a ON a.account_id = t.account_id ${DUP_JOIN}
+      WHERE a.ledger_account_id = ? AND t.pending = 0 AND ${REAL} AND t.date >= ? AND t.date <= ? ORDER BY t.transaction_id`,
+    ledger_account_id, from, to);
+  // FNV-1a over the rows, as hex: the same on both apps without a crypto library.
+  let hash = 0x811c9dc5;
+  const text = rows.map((r) => `${r.transaction_id}|${r.date}|${r.amount_cents}`).join('\n');
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return {
+    rows,
+    fingerprint: `${rows.length}:${hash.toString(16).padStart(8, '0')}`,
+    money_in_cents: rows.reduce((a, r) => a + (r.amount_cents < 0 ? -r.amount_cents : 0), 0),
+    money_out_cents: rows.reduce((a, r) => a + (r.amount_cents > 0 ? r.amount_cents : 0), 0),
+  };
+}
+
+/**
+ * Works out every account's intervals again from its evidence, superseding the old set when it
+ * changed, and marks a checked statement invalidated when its rows changed. Runs after a sync,
+ * and before the History list is shown.
+ */
+export async function refreshCoverage(db: LedgerDb, now: Date = new Date()) {
+  const ids = (await db.all<{ id: number }>('SELECT DISTINCT ledger_account_id AS id FROM accounts WHERE ledger_account_id IS NOT NULL')).map((r) => r.id);
+  await db.transaction(async () => {
+    for (const id of ids) {
+      const next = await deriveCoverage(db, id, now);
+      const cur = await db.all<CoverageInterval>(
+        "SELECT ledger_account_id, from_date, to_date, state, evidence, source FROM coverage_intervals WHERE ledger_account_id = ? AND superseded_at IS NULL AND source <> 'statement' ORDER BY from_date",
+        id);
+      if (JSON.stringify(cur) !== JSON.stringify(next)) {
+        await db.run("UPDATE coverage_intervals SET superseded_at = datetime('now') WHERE ledger_account_id = ? AND superseded_at IS NULL AND source <> 'statement'", id);
+        for (const i of next) {
+          await db.run('INSERT INTO coverage_intervals (ledger_account_id, from_date, to_date, state, evidence, source) VALUES (?, ?, ?, ?, ?, ?)',
+            i.ledger_account_id, i.from_date, i.to_date, i.state, i.evidence, i.source);
+        }
+      }
+    }
+    const checked = await db.all<{ id: number; ledger_account_id: number; from_date: string; to_date: string; evidence: string }>(
+      "SELECT id, ledger_account_id, from_date, to_date, evidence FROM coverage_intervals WHERE state = 'confirmed' AND superseded_at IS NULL");
+    for (const c of checked) {
+      const was = JSON.parse(c.evidence) as { fingerprint: string };
+      const nowPrint = await rowsFingerprint(db, c.ledger_account_id, c.from_date, c.to_date);
+      if (nowPrint.fingerprint === was.fingerprint) continue;
+      await db.run("UPDATE coverage_intervals SET superseded_at = datetime('now') WHERE id = ?", c.id);
+      await db.run(
+        "INSERT INTO coverage_intervals (ledger_account_id, from_date, to_date, state, evidence, source) VALUES (?, ?, ?, 'invalidated', ?, 'statement')",
+        c.ledger_account_id, c.from_date, c.to_date, JSON.stringify({ confirmation: was, confirmation_id: c.id, now: nowPrint.fingerprint }));
+    }
+  });
+}
+
+/** A checked statement still counts only while its rows are unchanged, even before refreshCoverage records it. */
+async function stillConfirmed(db: LedgerDb, c: { ledger_account_id: number; from_date: string; to_date: string; evidence: string | null }) {
+  const was = JSON.parse(c.evidence ?? '{}') as { fingerprint?: string };
+  return was.fingerprint === (await rowsFingerprint(db, c.ledger_account_id, c.from_date, c.to_date)).fingerprint;
+}
+
+export type MonthCheck =
+  | { status: 'qualifies' }
+  | { status: 'blocked'; reasons: { ledger_account_id: number; state: CoverageState | 'none'; from: string; to: string }[] };
+
+/**
+ * The one month-qualification function for reports and goals (F2): a month qualifies only if
+ * every day is covered on every account given. Covered means provider_complete, gap_closed,
+ * a statement you checked whose rows haven't changed, or a day before the account opened.
+ */
+export async function monthQualifies(db: LedgerDb, ledgerAccountIds: number[], month: string): Promise<MonthCheck> {
+  const first = `${month}-01`;
+  const last = addDays(addDays(first, 32).slice(0, 8) + '01', -1);
+  const reasons: { ledger_account_id: number; state: CoverageState | 'none'; from: string; to: string }[] = [];
+  for (const id of ledgerAccountIds) {
+    const rows = await db.all<CoverageInterval>(
+      `SELECT ledger_account_id, from_date, to_date, state, evidence, source FROM coverage_intervals
+        WHERE ledger_account_id = ? AND superseded_at IS NULL AND to_date >= ? AND from_date <= ? ORDER BY from_date`, id, first, last);
+    const confirmed: CoverageInterval[] = [];
+    for (const r of rows.filter((x) => x.state === 'confirmed')) if (await stillConfirmed(db, r)) confirmed.push(r);
+    const derived = rows.filter((x) => x.source !== 'statement');
+    let run: { state: CoverageState | 'none'; from: string; to: string } | null = null;
+    for (let d = first; d <= last; d = addDays(d, 1)) {
+      const covered = confirmed.some((c) => c.from_date <= d && d <= c.to_date);
+      const base = derived.find((x) => x.from_date <= d && d <= x.to_date);
+      const state: CoverageState | 'none' = covered ? 'confirmed' : base?.state ?? 'none';
+      const ok = covered || (base != null && COVERED.includes(base.state));
+      if (!ok) {
+        if (run && run.state === state && addDays(run.to, 1) === d) run.to = d;
+        else {
+          if (run) reasons.push({ ledger_account_id: id, ...run });
+          run = { state, from: d, to: d };
+        }
+      }
+    }
+    if (run) reasons.push({ ledger_account_id: id, ...run });
+  }
+  return reasons.length ? { status: 'blocked', reasons } : { status: 'qualifies' };
+}
+
+/** Months in a period whose history isn't complete on every account (F2), for the report's note. */
+export async function incompleteMonths(db: LedgerDb, from: string, to: string): Promise<string[]> {
+  const ids = (await db.all<{ id: number }>('SELECT DISTINCT ledger_account_id AS id FROM accounts WHERE ledger_account_id IS NOT NULL')).map((r) => r.id);
+  if (!ids.length) return [];
+  const out: string[] = [];
+  for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = addDays(`${m}-28`, 7).slice(0, 7)) {
+    if ((await monthQualifies(db, ids, m)).status === 'blocked') out.push(m);
+  }
+  return out;
+}
+
+export type HistoryItem = {
+  ledger_account_id: number; account_name: string; account_mask: string | null; institution_name: string | null;
+  state: 'unknown_start' | 'gap' | 'invalidated'; from_date: string | null; to_date: string;
+};
+
+/**
+ * Review's History list: intervals a statement check could cover. Before the request window
+ * (provider_limited) isn't listed: no statement from then would make Plaid's history longer.
+ */
+export async function historyItems(db: LedgerDb): Promise<HistoryItem[]> {
+  const rows = await db.all<{ ledger_account_id: number; from_date: string; to_date: string; state: HistoryItem['state']; name: string; mask: string | null; institution_name: string | null }>(
+    `SELECT c.ledger_account_id, c.from_date, c.to_date, c.state, a.name, a.mask, b.institution_name
+       FROM coverage_intervals c
+       JOIN accounts a ON a.account_id = (SELECT x.account_id FROM accounts x WHERE x.ledger_account_id = c.ledger_account_id ORDER BY x.account_id LIMIT 1)
+       JOIN bank_items b ON b.item_id = a.item_id
+      WHERE c.superseded_at IS NULL AND c.state IN ('unknown_start', 'gap', 'invalidated')
+      ORDER BY a.name, c.from_date`);
+  const confirmed = await db.all<CoverageInterval>("SELECT ledger_account_id, from_date, to_date, state, evidence, source FROM coverage_intervals WHERE state = 'confirmed' AND superseded_at IS NULL");
+  const out: HistoryItem[] = [];
+  for (const r of rows) {
+    // A gap your statement check already covers isn't asked again.
+    const covering = confirmed.find((c) => c.ledger_account_id === r.ledger_account_id && c.from_date <= r.from_date && r.to_date <= c.to_date);
+    if (r.state !== 'invalidated' && covering && (await stillConfirmed(db, covering))) continue;
+    out.push({ ledger_account_id: r.ledger_account_id, account_name: r.name, account_mask: r.mask, institution_name: r.institution_name,
+      state: r.state, from_date: r.from_date === EARLIEST ? null : r.from_date, to_date: r.to_date });
+  }
+  return out;
+}
+
+export type StatementCheck = {
+  ledger_account_id: number; from: string; to: string;
+  opening_cents: number; closing_cents: number; money_in_cents: number; money_out_cents: number; count?: number | null;
+};
+export type StatementResult =
+  | { matched: true }
+  | { matched: false; foxrain: { money_in_cents: number; money_out_cents: number; count: number }; differences: string[] };
+
+/**
+ * "Check against my statement" (F2): records confirmed only when money in and money out each
+ * match to the cent, the balances agree with them, and the count matches when you gave one.
+ */
+export async function checkStatement(db: LedgerDb, s: StatementCheck, now: Date = new Date()): Promise<StatementResult> {
+  if (!isDate(s.from) || !isDate(s.to) || s.from > s.to) throw new Error('Enter the statement’s first and last dates, as YYYY-MM-DD.');
+  for (const v of [s.opening_cents, s.closing_cents, s.money_in_cents, s.money_out_cents]) {
+    if (!Number.isInteger(v)) throw new Error('Enter each amount in dollars and cents.');
+  }
+  if (s.money_in_cents < 0 || s.money_out_cents < 0) throw new Error('Enter money in and money out as amounts, without a minus sign.');
+  const f = await rowsFingerprint(db, s.ledger_account_id, s.from, s.to);
+  const diffs: string[] = [];
+  const m = (c: number) => `$${(c / 100).toFixed(2)}`;
+  if (f.money_in_cents !== s.money_in_cents) diffs.push(`Money in: statement ${m(s.money_in_cents)}, Foxrain ${m(f.money_in_cents)}`);
+  if (f.money_out_cents !== s.money_out_cents) diffs.push(`Money out: statement ${m(s.money_out_cents)}, Foxrain ${m(f.money_out_cents)}`);
+  if (s.closing_cents - s.opening_cents !== s.money_in_cents - s.money_out_cents) {
+    diffs.push(`Balances: ${m(s.opening_cents)} to ${m(s.closing_cents)} doesn’t match money in less money out`);
+  }
+  if (s.count != null && s.count !== f.rows.length) diffs.push(`Transactions: statement ${s.count}, Foxrain ${f.rows.length}`);
+  if (diffs.length) return { matched: false, foxrain: { money_in_cents: f.money_in_cents, money_out_cents: f.money_out_cents, count: f.rows.length }, differences: diffs };
+  await db.run(
+    "INSERT INTO coverage_intervals (ledger_account_id, from_date, to_date, state, evidence, source) VALUES (?, ?, ?, 'confirmed', ?, 'statement')",
+    s.ledger_account_id, s.from, s.to,
+    JSON.stringify({ opening_cents: s.opening_cents, closing_cents: s.closing_cents, money_in_cents: s.money_in_cents, money_out_cents: s.money_out_cents,
+      count: s.count ?? null, confirmed_at: now.toISOString(), fingerprint: f.fingerprint }));
+  // A confirmation that replaces an invalidated one answers it.
+  await db.run(
+    `UPDATE coverage_intervals SET superseded_at = datetime('now') WHERE state = 'invalidated' AND superseded_at IS NULL
+        AND ledger_account_id = ? AND from_date >= ? AND to_date <= ?`, s.ledger_account_id, s.from, s.to);
+  return { matched: true };
 }

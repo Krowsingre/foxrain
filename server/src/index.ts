@@ -108,6 +108,7 @@ type SyncResponse = {
   removed: unknown[];
   next_cursor: string;
   has_more: boolean;
+  transactions_update_status?: string;
 };
 
 async function sync(env: Env, itemId: string, cursor: string | null) {
@@ -125,6 +126,8 @@ async function sync(env: Env, itemId: string, cursor: string | null) {
     removed: r.removed,
     next_cursor: r.next_cursor,
     has_more: r.has_more,
+    // F2: how much history Plaid has (NOT_READY, INITIAL_UPDATE_COMPLETE, HISTORICAL_UPDATE_COMPLETE).
+    transactions_update_status: r.transactions_update_status ?? null,
   };
 }
 

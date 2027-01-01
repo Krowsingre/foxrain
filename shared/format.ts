@@ -239,6 +239,19 @@ export function typeFits(t: FlowType, row: TxnRow) {
   return ['earned_income', 'refund', 'financing_in'].includes(t) ? row.amount_cents < 0 : row.amount_cents > 0;
 }
 
+/** F2: a history interval's plain label. */
+export const HISTORY_STATE_LABEL: Record<'unknown_start' | 'gap' | 'invalidated', string> = {
+  unknown_start: 'Before the first transaction received',
+  gap: 'Sync missed',
+  invalidated: 'Checked statement changed',
+};
+
+/** F2: the report's note for months whose history isn't complete. Null when every month is. */
+export function incompleteHistoryLine(p: Pnl): string | null {
+  if (!p.incomplete_months.length) return null;
+  return `History incomplete: ${p.incomplete_months.map(monthLabel).join(', ')}`;
+}
+
 /** Where a transaction's type came from (F1). */
 export const FLOW_SOURCE_LABEL: Record<string, string> = {
   you: 'Set by you', pairing: 'From a confirmed pair', legacy: 'From before 0.12', rule: 'From the category',
