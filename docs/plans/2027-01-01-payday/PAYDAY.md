@@ -14,7 +14,7 @@ Enter each bill once, including its amount, frequency and next due date. Tell Fo
 | **Savings** | An agreed amount for future needs. It can be a fixed sum, a percentage of actual take-home pay or a sum of goal allocations. The same commitment can appear in several views and is funded once. |
 | **Spending** | The remainder of this check after Bills and Savings. It includes everyday necessities unless already covered by a bill. A protected minimum is a floor inside Spending. |
 
-Daily purchase tracking is optional. A plan based only on pay and bills can give a paycheck allowance. But it makes no claim that the money is safe to spend until the bill list, the starting bill funds (an amount, an explicit $0, or Unknown) and protected needs are all known. Unknown stays distinct from $0. With one bill entered, the result is an estimate of the costs entered so far, and is labelled that way. A manual balance alone never establishes Remaining spending (MERGER §6.4). Reporting how much remains today requires actual activity or an explicit balance check of the relevant spending funds.
+Daily purchase tracking is optional. A plan based only on pay and bills can give a paycheck allowance. But it makes no claim that the money is safe to spend until the bill list, the starting bill funds (an amount, an explicit $0, or Unknown) and protected needs are all known. Unknown stays distinct from $0. With one bill entered, the result is an estimate of the costs entered so far, and is labelled that way. A manual balance alone never establishes Remaining spending (MERGER §6.4). Reporting how much remains today requires enough recorded activity for the period (§5). A manual balance without that activity never establishes Remaining spending.
 
 ## Where it came from
 
@@ -104,18 +104,30 @@ They reconcile over the cycle to the cent, but not month by month. Never subtrac
   - Rounding the total cumulatively gives check totals of **41, 40, 41, 40, 41** cents.
   - Rounding each bill cumulatively and adding gives **40, 41, 41, 41, 40**.
   - The first check has no tie, so a tie-break can't reconcile the two.
-- Rule (proposed; tests must prove it):
-  1. Each check's total comes from the cumulative rounding of all bills together.
-  2. Within a check, each bill's running total is either its exact running share rounded down or rounded up, and never goes below its previous running total.
-  3. Bills get the extra cent in order of largest fractional remainder, then stable bill ID.
-  4. So every check total matches step 1, and every bill's total matches its amount.
-  5. Confirmed allocations are frozen. Only later checks are redistributed.
-- Tests:
-  - the $1.01 / $1.02 case;
-  - reversed input order, with the same result;
-  - two one-cent bills over two checks, one cent per check;
+- **Rule (revision 4).** This replaces revision 3's greedy rule, which audit 4 showed can reach a check with no valid allocation.
+  - Each check's total comes from the cumulative rounding of all bills together.
+  - **Hard constraints:**
+    - each bill's running total never decreases;
+    - it never exceeds the bill;
+    - the running totals add up to the check total;
+    - at the last check, each bill ends at its amount.
+  - **Band:** prefer keeping each bill's running total within its exact share rounded down or up.
+  - **Future feasibility comes first.** A choice is allowed only if the rest of the schedule can still meet the hard constraints and the band. This is checked over the remaining checks, for example as a bounded integer flow.
+  - **Then preferences:** among the allowed choices, bills get the extra cent by largest fractional remainder, then stable bill ID.
+  - If no choice keeps the band everywhere, the hard constraints alone decide, with the smallest deviation from the exact shares. The hard constraints can always be met.
+  - Confirmed allocations are frozen. An edit is rebased on each bill's remaining need over the remaining checks. A confirmed cent is never silently taken back.
+- **Audit 4 counterexample:** bills A, B, C of $1.01, $1.04 and $5.00, with deposits of $333, $1 and $666.
+  - Revision 3's rule gives 34, 35, 166 at the first check, and the second check then can't balance.
+  - This rule gives running totals (34, 34, 167), then (34, 34, 167), then (101, 104, 500).
+  - Per-check totals: 235, 0 and 470.
+- **Tests:**
+  - the counterexample, in both input orders;
+  - $1.01 / $1.02 over five equal checks: check totals 41, 40, 41, 40, 41 in either order;
+  - 1, 1 and 3 cents over six equal checks, with IDs A, B, C;
+  - two one-cent bills over two checks;
   - a one-cent bill over three checks;
-  - a frozen first check followed by a bill edit.
+  - **frozen edit:** freeze PAY-16's first check (20 and 21 cents), then cut the first bill from 101 to 100 cents. The remaining 80 and 81 cents spread over four equal checks as 40, 41, 40, 40, and the first receipt is unchanged.
+- This rule was checked with a script. It reproduces the audit's valid sequence and the frozen-edit totals. It found an allocation in all 4,004 small schedules the audit used (three bills of 1 to 12 cents, 2 to 12 equal checks). That's evidence, not proof, so the fallback stays.
 
 **What the annual check covers.** The rule that the cycle's shares equal its bill cost covers **ordinary funding plus advances applied to that obligation, each once**. It excludes continuing reserves and buffers.
 - A confirmed advance is credited to its obligation immediately, even before the bill is paid.
