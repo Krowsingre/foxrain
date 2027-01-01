@@ -6,14 +6,14 @@ import { ActivityIndicator, Alert, AppState, Pressable, Text, TextInput, View } 
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { expo as appConfig } from './app.json';
-import type { Category, TxnRow } from '../shared/ledger';
+import type { AssessmentRow, Category, TxnRow } from '../shared/ledger';
 import { errorText, isoDate, monthLabel, periodFor } from '../shared/format';
 import type { IconName } from '../shared/format';
 import { getAppToken, setAppToken } from './src/api';
 import { books, linkBank } from './src/bank';
 import { Btn, C, Icon, Logo, P, s } from './src/ui';
 import {
-  BanksPage, LedgerPage, PrefsSheet, ReportsPage, ReviewPage, RulesPage, TxnSheet, type Ctx, type LedgerScope, type Page,
+  AssessmentSheet, BanksPage, LedgerPage, PrefsSheet, ReportsPage, ReviewPage, RulesPage, TxnSheet, type Ctx, type LedgerScope, type Page,
 } from './src/screens';
 
 export default function App() {
@@ -89,7 +89,9 @@ function Shell() {
   const [periodId, setPeriodId] = useState(isoDate(new Date()).slice(0, 7));
   const [months, setMonths] = useState<string[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [review, setReview] = useState({ uncategorized: 0, duplicates: 0, total: 0 });
+  const [review, setReview] = useState<Ctx['review']>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, total: 0 });
+  const [assessment, setAssessment] = useState<AssessmentRow[]>([]);
+  useEffect(() => { books.currencyAssessment().then(setAssessment).catch(() => setAssessment([])); }, []);
   const [lastSync, setLastSync] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState('');
@@ -211,6 +213,7 @@ function Shell() {
 
       <TxnSheet ctx={ctx} row={openRow} onClose={() => setOpenRow(null)} />
       <PrefsSheet ctx={ctx} open={prefs} onClose={() => setPrefs(false)} version={appVersion} />
+      <AssessmentSheet rows={assessment} onClose={() => { setAssessment([]); books.markAssessmentSeen().catch(() => undefined); }} />
     </View>
   );
 }

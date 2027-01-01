@@ -220,7 +220,7 @@ export function openLines(p: Pnl): string[] {
 export function referenceLine(p: Pnl): string | null {
   const r = p.reference;
   if (!r) return null;
-  return `As reported by Foxrain ${r.app_version} on ${r.captured_at.slice(0, 10)}: ${money(r.income_cents)} income · ${money(r.expense_cents)} expenses · ${money(r.net_cents)} net`;
+  return `Before the currency check (saved ${r.captured_at.slice(0, 10)}): ${money(r.income_cents)} income · ${money(r.expense_cents)} expenses · ${money(r.net_cents)} net`;
 }
 
 /** Where a transaction's Business or Personal came from. */
