@@ -269,3 +269,20 @@ test('1C upgrade (Windows): version 4 books get the new columns; every row keeps
   s.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('1C audit: Review, months and duplicate counts include a manual entry exactly once', async () => {
+  const { db, close } = await books();
+  const { cash } = await fin09(db);
+  const before = await L.reviewCounts(db, DEC[0], DEC[1]);
+  const e = await L.addManualEntry(db, { entry_key: key(), account_id: cash, date: '2026-11-20', amount_cents: 700, direction: 'out', description: 'Parking', category_id: null, use: 'business' });
+  const nov = await L.reviewCounts(db, '2026-11-01', '2026-11-30');
+  assert.equal(nov.uncategorized, 1, 'an uncategorized manual entry waits in Review');
+  assert.equal(nov.total, 1);
+  assert.deepEqual(await L.reviewCounts(db, DEC[0], DEC[1]), before, 'other months unchanged');
+  assert.ok((await L.ledgerMonths(db)).includes('2026-11'), 'its month is listed');
+  assert.equal(await L.duplicateCount(db), 0);
+  const p = await L.profitAndLoss(db, '2026-11-01', '2026-11-30', NOW);
+  assert.equal(p.uncategorized.count, 1);
+  assert.equal((await L.transactions(db, { from: '2026-11-01', to: '2026-11-30' })).filter((r) => r.transaction_id === e).length, 1);
+  close();
+});

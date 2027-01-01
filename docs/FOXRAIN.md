@@ -4,7 +4,7 @@
 
 1 January 2027 · Krowsingre Publishing · Written for another LLM picking up this project with no earlier context.
 
-Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A) and 0.10.0 (Phase 1B), neither released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
+Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A), 0.10.0 (Phase 1B) and 0.11.0 (Phase 1C), none released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
 
 This document has two parts that must not be confused:
 
@@ -75,7 +75,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 ### Transfers (Phase 1B)
 - Foxrain suggests pairs between two of your accounts: money out and the same amount in, to the cent, within 5 days, both posted, neither categorized by you. It also needs at least one piece of evidence: Plaid's transfer or credit card payment codes on either row; either row's description naming the other account (its last four digits or its name); or money into a credit card from a non-card account with "payment", "autopay" or "pymt" in a description. Equal amounts alone are never enough. Nothing is paired until you choose **Transfer** or **Not a transfer** in Review's Transfers tab.
 - A row with more than one possible match is marked "More than one match" and never treated as a pair. A row can be in one confirmed pair only. A rejected pair isn't suggested again.
-- Confirming files both rows under Transfer between accounts (source `transfer`), so neither counts as income or expense. If the bank changes or removes either row, the pair goes back to Review and the earlier categories are put back.
+- Confirming files both rows under Transfer between accounts (source `transfer`), so neither counts as income or expense. If the bank changes or removes either row, or you recategorize one side, the pair goes back to Review and the earlier categories are put back. Confirming rechecks the pair first (opposite equal amounts, both posted, within 5 days, same checked currency, different accounts); a pair that no longer matches stays in Review. A row can't be both a confirmed transfer and a confirmed refund.
 
 ### Refunds (Phase 1B)
 - Money in whose description or merchant contains "refund", "reversal", "reversed" or "chargeback", or whose Plaid code says refund, is suggested as a refund of the latest earlier expense from the same merchant that still has room for it. **Refund** gives it the purchase's category (source `refund`), so it reduces that category's expenses; **Not a refund** is remembered.
@@ -86,7 +86,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - Each transaction stores Plaid's currency code and a state: confirmed USD, confirmed other currency, unknown, waiting for the check, or check failed. Only confirmed USD counts. Other currencies are left out and listed. Unknown or unchecked ones are left out of the headline and shown as open items, and the period is Provisional. An unknown currency is never assumed to be USD.
 - The upgrade to 0.10 marks every existing row as waiting. The first sync of each linked bank downloads its full history once, only to read currencies (it adds no rows, deletes none and doesn't move the sync position). Rows the bank no longer returns become unknown. If that download fails they're marked check failed and it runs again on the next sync.
 - **Confirm currency** (Review › Currency) confirms an account's transactions for a date range as USD or another three-letter code, after showing counts and amounts by current state. Rows already confirmed are left alone. It records that you confirmed it and when. This is how a bank that can't sync any more is resolved.
-- The upgrade saves the totals the earlier version reported for each month and year. While a period still has unchecked rows, Reports shows them as "Before the currency check".
+- The upgrade saves the totals the earlier version reported for each month and year. While a period still has unchecked rows, Reports shows them as "Before the currency check", with the date they were saved and the months they cover.
 - On the first open after the upgrade, a **Currency check** window lists, by year and bank, the transactions waiting for the check with their income and expenses, and whether each bank is still linked.
 
 ### Rules
@@ -108,6 +108,16 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 ### Accounts
 - Each Plaid account points at a permanent ledger account. Two accounts with the same `persistent_account_id` from Plaid are the same account automatically.
 - Two accounts on different links with the same bank, name and last four digits are only a suggestion. Banks shows "Card · 0916 may be linked twice" with both links side by side (bank, date range, transaction count) and how many rows match. You choose **Same account** or **Different accounts**, and your answer is remembered. Nothing is removed or merged without it. The match count pairs rows one to one. Once you say two accounts are different, no later answer or Plaid id joins them, even through a third link.
+
+### Manual accounts (Phase 1C, desktop 0.11.0)
+- A manual account exists on its own, with no bank link: a name, a type (Cash, Bank or Card), a three-letter currency (USD by default), an optional opening balance with its date, and a default for new transactions (Business, Personal or Ask). They're kept under one local entry that is never a bank.
+- An opening balance sets the starting position only. It is never a transaction and never counts as income. The balance shown is the opening balance minus the entries dated on or after it; with no opening balance, no balance is shown.
+- **Add entry** (Ledger) records money out or money in on a manual account: date, amount, description, category, Use and note. Use starts from the account's default, and Ask puts the entry in Review. An entry is never pending and its currency is the account's, confirmed.
+- **Transfer to / Transfer from** another manual account makes the two rows at once, filed as a confirmed transfer, so it's neither income nor spending.
+- Entries appear exactly once everywhere bank rows do: the list and its count, detail, filters (manual accounts have their own group; a bank filter leaves them out), Review, profit and loss, the daily chart and both CSVs.
+- Only entries you added can be edited (date, amount, description) or deleted. Editing or deleting one side of a transfer sends the pair back to Review. A manual account can be removed only while it has no entries.
+- Manual accounts are never synced, never offered in Remove bank, never suggested as the same account as a bank one, and never matched as duplicates; saving the same entry twice adds it once. A bank sync never changes a manual account or its entries.
+- Linking a manual account to a bank later isn't built (it is planned in the Payday plan).
 
 ### Duplicates
 - Foxrain flags a possible duplicate when two transactions on the same ledger account have the same date, amount, merchant, description and pending state. Accounts at different banks are never compared, even with the same name and last four digits.
@@ -164,14 +174,16 @@ The left menu holds Ledger, Review (with a count), Reports, Rules, Banks and Pre
   - **Find transactions** filters: category (including Uncategorized), one account or all of a bank's accounts, and sort order. Clicking a report line opens the ledger limited to the rows in profit and loss.
   - Columns you can sort by: Date, Description, Category, Account, Amount.
   - Period picker (months or a custom range), Sync all, Export CSV.
+- **Add entry** opens the manual entry form (or offers **Add manual account** when there is none).
 - **Transaction dialog:** category, Use (Business, Personal or Needs a decision), note, the currency when it isn't confirmed USD, and the duplicate actions. Then **Save changes**.
-- **Review:** tabs for All, Uncategorized, Duplicates, Needs a decision, Transfers, Refunds and Currency, with search and Auto sort. Transfers and Refunds list the suggested pairs with their two buttons. Currency has **Confirm currency**.
+- **Review:** tabs for All, Uncategorized, Duplicates, Needs a decision, Transfers, Refunds and Currency, with search and Auto sort. Transfers and Refunds list the suggested pairs for the chosen period with their two buttons, and their tab counts count pairs. Currency has **Confirm currency**.
 - **Reports:** profit and loss summary and lines, the Provisional box with open items, Export CSV, and a link to unresolved Review items.
 - **Rules:** your rules and categories, plus **New rule** (with its preview count) and **New category**.
 - **Banks:**
   - **Link bank** opens Plaid's web Link; bank logins open in a pop-up.
   - For each bank: its accounts, number of transactions, when it last synced or its last error, Sync or Retry, and Remove.
   - For each account: **New transactions** (Business, Personal or Ask) and **Review past transactions for this account**.
+  - **Manual accounts:** each with its type, transaction count, balance and opening balance, **Edit**, **View ledger**, and **Remove** while it has no entries. **Add manual account**.
 - **Preferences:**
   - Updates: **Update on launch** and **Check for updates**, showing "Current version".
   - Server: the saved address with **Change server**, or **Set up server** when none is set. Setup refuses a blank address or token.
@@ -219,8 +231,9 @@ Code: `desktop/src/main/safe-upgrade.ts`, `migrations.ts`, `ledger-startup.ts`.
   - Bank login uses Plaid's native Link SDK.
 - The Report CSV is shared through the iOS share sheet. There is no filtered-list CSV.
 - Preferences has the app token, Confirmed duplicates with Restore (back to Review, unlike Windows), and About. There is no in-app updater.
+- Phase 1C's manual accounts and entries are on the iPhone too (Banks and Ledger), sharing the same ledger code; not run on a phone.
 - Phase 1B's screens are on the iPhone too: the Use choice, Review's seven tabs with Transfers, Refunds and Confirm currency, the open items on Reports, account defaults and past review on Banks, and the Currency check sheet on first open. They share the ledger code with Windows but haven't been run on a phone.
-- **Not protected by Phase 0.** The iPhone still applies the schema and `prepareLedger` directly on every open (which is also where it runs the 1B upgrade). It stays that way until its encrypted driver passes the same checks.
+- **Not protected by Phase 0.** The iPhone still applies the schema and `prepareLedger` directly on every open (which is also where it runs the 1B and 1C upgrades). It stays that way until its encrypted driver passes the same checks.
 - `app/src/config.ts` holds a placeholder server address that must be set before building.
 
 ## 5. What Foxrain does not do today
@@ -245,7 +258,7 @@ These plans are written and audited by a separate reviewer LLM. The owner, embre
 
 | Plan | File | Status |
 | --- | --- | --- |
-| Next-phase plan, revision 5 | [`docs/plans/2026-12-25-next-phase-plan.md`](plans/2026-12-25-next-phase-plan.md) on `main` | Merged. Phase 0, R1, 1A and 1B built. The rest isn't built. |
+| Next-phase plan, revision 5 | [`docs/plans/2026-12-25-next-phase-plan.md`](plans/2026-12-25-next-phase-plan.md) on `main` | Merged. Phase 0, R1, 1A, 1B and 1C built. The rest isn't built. |
 | Profiles plan, revision 5 | `docs/plans/2026-12-29-profiles-plan.md`, branch `claude/profiles-plan`, draft PR #11 | Plan only, awaiting audit |
 | Savings goals plan, revision 8 | `docs/plans/2026-12-28-savings-goals-plan.md`, branch `claude/savings-goals-plan`, draft PR #10 | Plan only, awaiting audit |
 
@@ -256,6 +269,7 @@ The plans are the authority. What follows is a summary. Where it differs from a 
 1. Phase 0, safe upgrades. **Done.**
 2. Phase 1A, fix wrong totals. **Built in desktop 0.9.0.**
 3. Phase 1B, classification you can trust. **Built in desktop 0.10.0** (described in Part 1).
+3a. Phase 1C, manual accounts and entries. **Built in desktop 0.11.0** (described in Part 1).
 4. Profiles foundations F1 to F4, then profiles P1 to P5.
 5. Savings goals G2 to G4.
 6. Alongside or after those: Phase 2B backup, then 2A disconnect, then the Phase 3 bookkeeping releases. 2C cross-device sync is research only.

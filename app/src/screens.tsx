@@ -405,7 +405,7 @@ function LegacySheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; onCl
 /** Open transfer suggestions (1B.2). Nothing is paired until you confirm. */
 function TransferList({ ctx }: { ctx: Ctx }) {
   const [links, setLinks] = useState<TransferLink[] | null>(null);
-  useEffect(() => { books.transferLinks().then(setLinks).catch(() => setLinks([])); }, [ctx.version]);
+  useEffect(() => { books.transferLinks({ from: ctx.period.from, to: ctx.period.to }).then(setLinks).catch(() => setLinks([])); }, [ctx.version, ctx.period.from, ctx.period.to]);
   const decide = (id: number, a: 'confirm' | 'reject') => ctx.run('', async () => {
     await books.decideTransfer(id, a);
     ctx.toast(a === 'confirm' ? 'Marked as a transfer' : 'Not a transfer');
@@ -441,7 +441,7 @@ const REFUND_REASON: Record<string, string> = {
 /** Open refund suggestions and flags (1B.3). */
 function RefundList({ ctx }: { ctx: Ctx }) {
   const [links, setLinks] = useState<RefundLink[] | null>(null);
-  useEffect(() => { books.refundLinks().then(setLinks).catch(() => setLinks([])); }, [ctx.version]);
+  useEffect(() => { books.refundLinks({ from: ctx.period.from, to: ctx.period.to }).then(setLinks).catch(() => setLinks([])); }, [ctx.version, ctx.period.from, ctx.period.to]);
   const decide = (id: number, a: 'confirm' | 'reject') => ctx.run('', async () => {
     await books.decideRefund(id, a);
     ctx.toast(a === 'confirm' ? 'Marked as a refund' : 'Not a refund');
@@ -477,18 +477,24 @@ function CurrencySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClos
   const [from, setFrom] = useState(ctx.period.from);
   const [to, setTo] = useState(ctx.period.to);
   const [code, setCode] = useState('USD');
-  const [preview, setPreview] = useState<{ groups: CurrencyGroup[]; will_change: number } | null>(null);
+  const [preview, setPreview] = useState<{ groups: CurrencyGroup[]; will_change: number; token: string } | null>(null);
+  const [reload, setReload] = useState(0);
   useEffect(() => {
     if (!open) return;
     books.allAccounts().then((a) => { setAccounts(a); setAccount((x) => x || a[0]?.account_id || ''); }).catch(() => setAccounts([]));
   }, [open]);
   useEffect(() => {
+    // A preview that arrives after the choices changed is dropped (audit A5).
+    let live = true;
     setPreview(null);
-    if (open && account && DATE.test(from) && DATE.test(to) && from <= to) books.currencyPreview({ account_id: account, from, to }).then(setPreview).catch(() => setPreview(null));
-  }, [open, account, from, to]);
+    if (open && account && DATE.test(from) && DATE.test(to) && from <= to)
+      books.currencyPreview({ account_id: account, from, to }).then((p) => live && setPreview(p)).catch(() => live && setPreview(null));
+    return () => { live = false; };
+  }, [open, account, from, to, reload]);
   if (!open) return null;
   const confirm = () => ctx.run('', async () => {
-    const n = await books.confirmCurrency({ account_id: account, from, to, code });
+    if (!preview) return;
+    const n = await books.confirmCurrency({ account_id: account, from, to, code, token: preview.token }).catch((e) => { setReload((x) => x + 1); throw e; });
     onClose();
     ctx.toast(`${n} ${n === 1 ? 'transaction' : 'transactions'} confirmed as ${code.toUpperCase()}`);
   });
@@ -981,17 +987,23 @@ function UseReviewSheet({ ctx, account, onClose }: { ctx: Ctx; account: { accoun
   const [includeMine, setIncludeMine] = useState(false);
   const [preview, setPreview] = useState<UseReviewPreview | null>(null);
   const [history, setHistory] = useState<UseReview[]>([]);
+  const [reload, setReload] = useState(0);
   const req = account && { account_id: account.account_id, from, to, target, includeMine };
   useEffect(() => {
+    // A preview that arrives after the choices changed is dropped (audit A5).
+    let live = true;
     setPreview(null);
-    if (req && DATE.test(from) && DATE.test(to) && from <= to) books.useReviewPreview(req).then(setPreview).catch(() => setPreview(null));
-  }, [account?.account_id, from, to, target, includeMine, ctx.version]);
+    if (req && DATE.test(from) && DATE.test(to) && from <= to)
+      books.useReviewPreview(req).then((p) => live && setPreview(p)).catch(() => live && setPreview(null));
+    return () => { live = false; };
+  }, [account?.account_id, from, to, target, includeMine, ctx.version, reload]);
   useEffect(() => {
     if (account) books.useReviews(account.account_id).then(setHistory).catch(() => setHistory([]));
   }, [account?.account_id, ctx.version]);
   if (!account || !req) return null;
   const apply = () => ctx.run('', async () => {
-    const r = await books.applyUseReview(req);
+    if (!preview) return;
+    const r = await books.applyUseReview({ ...req, token: preview.token }).catch((e) => { setReload((x) => x + 1); throw e; });
     ctx.toast({ text: `${r.changed} set to ${USE_LABEL[target]}`, undo: async () => { await books.undoUseReview(r.id); await ctx.refresh(); } });
   });
   const undo = (id: number) => ctx.run('', async () => {
