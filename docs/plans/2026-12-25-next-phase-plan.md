@@ -33,7 +33,7 @@ These apply to every release.
 
 | Release | Status |
 | --- | --- |
-| Phase 0 | Revised here. Not built. The fourth audit recommends starting it; embre has said not to code yet. |
+| Phase 0 | Built and released: desktop 0.8.0 (PR #12) and fixes in 0.8.1 (PR #13). iPhone not yet covered. |
 | 1A, 1B | Revised here. Not built. |
 | Duplicate reporting policy | **Approved 25 December 2026: option A** (see 1A.2). The re-audit agreed. |
 | 2B | Blocked on a working portable-restore proof (see 2B.0). Not built. |
