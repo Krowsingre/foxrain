@@ -1,8 +1,8 @@
 # Foxrain with Payday | Product and development handoff
 
-1 January 2027 · Krowsingre Publishing · Proposal revision 2 · **For review, documentation only**
+1 January 2027 · Krowsingre Publishing · Proposal revision 3 · **For review, documentation only**
 
-> **Revision 2** applies [Claude's audit](https://github.com/Krowsingre/foxrain/blob/claude/payday-merger-audit/docs/audits/2027-01-01-payday-merger-audit.md) and [review 2](../../audits/2027-01-01-payday-merger-response.md), findings A1 to A7. The changes are listed in [MERGER §7](MERGER.md#7-revision-2-changes). Nothing here is approved to build.
+> **Revision 2** applies [Claude's audit](https://github.com/Krowsingre/foxrain/blob/claude/payday-merger-audit/docs/audits/2027-01-01-payday-merger-audit.md) and [review 2](../../audits/2027-01-01-payday-merger-response.md), findings A1 to A7. **Revision 3** applies audit 3 (the review on PR #17), sections 1 to 6. The changes are listed in [MERGER §7 and §8](MERGER.md#7-revision-2-changes). Nothing here is approved to build.
 
 > **Review 2** · [Independent audit of the revised sequence](../../audits/2027-01-01-payday-merger-response.md) evaluates [Claude’s recommendations](https://github.com/Krowsingre/foxrain/blob/5cbbece9e99e30c75c5db8d57f578c83fc5970ac/docs/audits/2027-01-01-payday-merger-audit.md) against this proposal. Read both before revising the release order or calculation rules.
 
@@ -64,7 +64,7 @@ After local device protection, show **Welcome to Foxrain** and “What would you
 
 The June sample household stays in the external clickable prototype only. The approved design handoff bars shipping the prototype's fictional data, so the app has no sample mode unless the owner decides otherwise.
 
-These are shortcuts. All other tasks remain available. Create Master automatically with no extra profiles. With one profile, avoid an unnecessary selection step. Do not require registration, bank setup, server secrets, a business decision, prior history, custom rules, a budget, a goal, daily logging, notification permission or cloud setup. Persist drafts. Existing users retain their records and preferences and can skip first-run guidance.
+These are shortcuts. All other tasks remain available. Create Master automatically with no extra profiles. With one profile, avoid an unnecessary selection step. Do not require registration, bank setup, server secrets, a business decision, prior history, custom rules, a budget, a goal, daily logging, notification permission or cloud setup. Drafts: in the estimate that isn't saved, inputs stay in memory while you move between tabs. Closing the app leaves nothing behind: no draft, form, planning record or backup entry. Saved drafts start with saved paydays (MERGER §4), and even then a draft posts no cash. Only shortcuts that have been delivered are offered. Existing users retain their records and preferences and can skip first-run guidance.
 
 ### Offline feature contract
 

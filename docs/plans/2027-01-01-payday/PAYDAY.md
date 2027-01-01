@@ -14,7 +14,7 @@ Enter each bill once, including its amount, frequency and next due date. Tell Fo
 | **Savings** | An agreed amount for future needs. It can be a fixed sum, a percentage of actual take-home pay or a sum of goal allocations. The same commitment can appear in several views and is funded once. |
 | **Spending** | The remainder of this check after Bills and Savings. It includes everyday necessities unless already covered by a bill. A protected minimum is a floor inside Spending. |
 
-Daily purchase tracking is optional. A plan based only on pay and bills can give a paycheck allowance. Reporting how much remains today requires actual activity or an explicit balance check of the relevant spending funds.
+Daily purchase tracking is optional. A plan based only on pay and bills can give a paycheck allowance. But it makes no claim that the money is safe to spend until the bill list, the starting bill funds (an amount, an explicit $0, or Unknown) and protected needs are all known. Unknown stays distinct from $0. With one bill entered, the result is an estimate of the costs entered so far, and is labelled that way. A manual balance alone never establishes Remaining spending (MERGER §6.4). Reporting how much remains today requires actual activity or an explicit balance check of the relevant spending funds.
 
 ## Where it came from
 
@@ -36,7 +36,7 @@ The narration, spreadsheet frames and worked examples use different figures. The
 
 Ask for take-home pay, frequency and next payday. Preview the next three dates in the household time zone. Support weekly, every two weeks, every four weeks, twice monthly and monthly. Allow multiple income sources, irregular or one-off deposits and date overrides. Show expected and actual amounts separately. A future estimate cannot be spent or recorded as received automatically.
 
-One pay source and one bill are enough for a first estimate. Save unfinished setup. Before a coverage claim, ask the user to review the bills list and enter existing bill funds, including an explicit zero. In a manual plan, create an internal planning record under Master without requiring a bank or a second profile. A planning record alone adds no cash to the ledger.
+One pay source and one bill are enough for a first estimate. Unfinished setup is kept only once saved paydays exist (README First launch). Before that, it lives in memory only. Before a coverage claim, ask the user to review the bills list and enter existing bill funds, including an explicit zero. In a manual plan with saved paydays, create an internal planning record under Master without requiring a bank or a second profile. The estimate that isn't saved creates no record. A planning record alone adds no cash to the ledger.
 
 ### 2. Add bills once
 
@@ -99,7 +99,29 @@ for each deposit in stable date and ID order
 
 They reconcile over the cycle to the cent, but not month by month. Never subtract both from capacity. Example: $636 a year with 53 equal Friday checks in 2027 gives a $53 monthly provision and $12 per check. January (five checks) plans $60, and February (four checks) plans $48.
 
-When allocating by bill as well as by check, settle tie pennies in one fixed order (bill ID). Two one-cent bills split across two checks put one cent on each check, not two cents on the first.
+**Cents across bills and checks.** A tie-break by bill ID alone isn't enough.
+- Example: $1.01 and $1.02 across five equal checks.
+  - Rounding the total cumulatively gives check totals of **41, 40, 41, 40, 41** cents.
+  - Rounding each bill cumulatively and adding gives **40, 41, 41, 41, 40**.
+  - The first check has no tie, so a tie-break can't reconcile the two.
+- Rule (proposed; tests must prove it):
+  1. Each check's total comes from the cumulative rounding of all bills together.
+  2. Within a check, each bill's running total is either its exact running share rounded down or rounded up, and never goes below its previous running total.
+  3. Bills get the extra cent in order of largest fractional remainder, then stable bill ID.
+  4. So every check total matches step 1, and every bill's total matches its amount.
+  5. Confirmed allocations are frozen. Only later checks are redistributed.
+- Tests:
+  - the $1.01 / $1.02 case;
+  - reversed input order, with the same result;
+  - two one-cent bills over two checks, one cent per check;
+  - a one-cent bill over three checks;
+  - a frozen first check followed by a bill edit.
+
+**What the annual check covers.** The rule that the cycle's shares equal its bill cost covers **ordinary funding plus advances applied to that obligation, each once**. It excludes continuing reserves and buffers.
+- A confirmed advance is credited to its obligation immediately, even before the bill is paid.
+- Example: a one-off $1,200 bill funded by $100 ordinary plus a $1,100 advance reconciles to $1,200, with nothing collected later.
+- The advance is shown as its own line, so "$1,200 funded, nothing more to collect" can be explained.
+- Goals G2's normalization includes only the costs that G2's one-off rules keep. A cost that G2 excludes isn't forced to match a historical provision.
 
 Initialize cumulativePay to zero. If P is zero or unknown, ask for income and show obligations without dividing. On a missed check, revised bill or adjusted split, freeze confirmed entries. Reprice the remaining ordinary bill need over the remaining expected deposits. Keep top-ups and buffers distinct from ordinary shares. Every catch-up is one of two kinds, chosen and shown before confirming:
 - An **advance** for a named obligation is credited once against that obligation's remaining need. Later ordinary shares for it stop when it's paid.
@@ -107,7 +129,15 @@ Initialize cumulativePay to zero. If P is zero or unknown, ask for income and sh
 
 Example: a one-off $1,200 bill is due right after the first of 12 monthly checks. It's paid by the usual $100 plus a $1,100 advance. The 11 remaining checks then collect nothing for it, unless the user keeps a reserve on purpose. Preserve surplus as a reserve, show its effect, and require confirmation before releasing it. If revised ordinary need is negative, schedule zero additional ordinary funding and surface the excess for review.
 
-Group same-day checks for display. Charge a fixed savings target and fixed buffer once per funding pool and payday date. For partial arrivals, deduct amounts already recorded for that date and recompute only the outstanding portion. Never assume that the second check cleared. Flag a shortfall if it is delayed.
+Group same-day checks for display.
+
+**Intended payday group.** Charge a fixed savings target and fixed buffer once per funding pool and **intended payday group**, not per arrival date. Each expected paycheck occurrence keeps its ID. Its parts keep their own actual clearance times.
+- Example: a $1,000 Friday paycheck arrives as $600 on Friday and $400 on Saturday. With $100 fixed savings and a $20 buffer, the remainder is **$880**. Charging both dates would leave $760.
+- The late part can be retried, reversed and reapplied without charging again.
+- A genuinely separate Saturday payday gets its own group.
+- Percentage targets round the cumulative amount and post the difference. At 10%, two five-cent parts owe one cent in total, not two.
+
+For partial arrivals, deduct amounts already recorded for that group and recompute only the outstanding portion. Never assume that the second check cleared. Flag a shortfall if it is delayed.
 
 ### C. Test dated coverage
 
@@ -131,6 +161,18 @@ Check dated bills and protected necessities **together**, before any discretiona
 - Take away what a scheduled bill already covers. For example, $400 of monthly groceries with $100 covered by a scheduled bill leaves $300 to protect, once across the month.
 - Spread the $300 over that month's eligible checks, earlier needs first. Two equal checks could protect $150 each if timing allows.
 - Never add $300 to each check, and never drop the whole category because one bill exists.
+
+**Keep restricted money separate.** Bills money and protected necessities live in different places: necessities sit inside Spending. So one combined gap can't decide a Bills top-up.
+- Example: $100 is already restricted to Bills, $20 has just cleared, an $80 bill is due and $50 of necessities are needed.
+  - Bills is covered, with $20 of restricted surplus.
+  - Necessities are short by **$30**.
+  - Pooling everything would report only $10.
+- Show each shortage separately. Offer to release restricted surplus only if that's allowed, and only when the user confirms.
+- Never turn a necessities shortage into an extra Bills charge.
+
+**Dating necessities.** When only a monthly floor is known, it's spread evenly by day across the month, unless the user dates a need.
+- Example: $100 of groceries needed on February 2 with the next payday on February 10. It's funded from the January 27 check if eligible. Otherwise the February 2 shortfall is shown.
+- A month with no checks is funded from amounts set aside earlier, carried forward exactly once.
 
 There is one protected-amount record, shared with Goals. Goals sees it per category per month, and Payday sees it per check.
 
