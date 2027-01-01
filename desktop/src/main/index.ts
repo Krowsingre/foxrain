@@ -13,6 +13,7 @@ import * as ledger from '../../../shared/ledger';
 import { MIGRATIONS } from './migrations';
 import { MESSAGES, WriteGate } from './safe-upgrade';
 import { failedMessage, openBooks, type Books, type BooksState } from './ledger-startup';
+import { readSettings as readServerSettings, serverConfigured as serverSaved } from './server-settings';
 
 const dataDir = () => app.getPath('userData');
 const file = (name: string) => join(dataDir(), name);
@@ -29,15 +30,7 @@ function readSecret(name: string): string | null {
   return safeStorage.decryptString(readFileSync(file(name)));
 }
 
-type Settings = { serverUrl: string };
-
-function readSettings(): Settings | null {
-  try {
-    return JSON.parse(readFileSync(file('settings.json'), 'utf8')) as Settings;
-  } catch {
-    return null;
-  }
-}
+const readSettings = () => readServerSettings(dataDir());
 
 type Prefs = { checkUpdatesOnLaunch: boolean };
 const DEFAULT_PREFS: Prefs = { checkUpdatesOnLaunch: true };
@@ -139,9 +132,14 @@ function wrap(sqlite: InstanceType<typeof Database>): ledger.LedgerDb {
   };
 }
 
+/** A server address and app token are saved. The books open without them; only bank actions need them. */
+function serverConfigured(): boolean {
+  return serverSaved(dataDir());
+}
+
 function api(): ledger.Api {
   const settings = readSettings();
-  if (!settings) throw new Error('Server not set up yet.');
+  if (!settings || !existsSync(file('app-token'))) throw new Error('Server not set up yet.');
   return ledger.createApi(settings.serverUrl, async () => readSecret('app-token'), 'desktop');
 }
 
@@ -151,7 +149,7 @@ function handlers() {
   ipcMain.handle('ledger:status', () => ledgerStatus);
 
   ipcMain.handle('setup:status', () => ({
-    configured: !!readSettings() && existsSync(file('app-token')),
+    configured: serverConfigured(),
     serverUrl: readSettings()?.serverUrl ?? '',
   }));
 
@@ -175,7 +173,7 @@ function handlers() {
   ipcMain.handle('bank:syncAll', async () => ledger.syncAll(await getWritableDb(), api()));
   ipcMain.handle('bank:sync', async (_e, itemId: string) => ledger.syncBank(await getWritableDb(), api(), itemId));
   ipcMain.handle('bank:lastSynced', async () => ledger.lastSynced(await getDb()));
-  ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getWritableDb(), api()));
+  ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getWritableDb(), serverConfigured() ? api() : null));
   ipcMain.handle('bank:list', async () => ledger.banks(await getDb()));
   ipcMain.handle('bank:remove', async (_e, itemId: string) => ledger.removeBank(await getWritableDb(), api(), itemId));
 

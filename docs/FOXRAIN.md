@@ -78,7 +78,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
   - The map is a list of regular expressions, for example `^TRAVEL` becomes Travel and `CREDIT_CARD_PAYMENT` becomes Credit card payment. Groceries, wages, medical and similar codes are deliberately left unsorted.
   - An income category is never given to money going out.
 - It never replaces a category that is already set.
-- A bank synced before Foxrain stored Plaid's codes is downloaded again once, to get them.
+- A bank synced before Foxrain stored Plaid's codes is downloaded again once, to get them. That download needs the server and can fail (no server, offline). Your rules and the code matching still run, and the message says separately whether the download worked, for example "2 transactions sorted. Bank categories need a server."
 - Each category records where it came from: `you`, `rule` or `plaid`.
 
 ### Duplicates
@@ -116,7 +116,9 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 ## 3. Windows app (`desktop/`)
 
 ### First run
-- The **Connect to your server** screen asks for the Worker address and the app token.
+- The books open straight away, with no server set (desktop 0.8.2 and later).
+- The **Connect to your server** dialog (Worker address and app token) appears only when a bank action needs it: Link bank, Sync, Retry, Remove, or **Set up server** in Preferences. After Save, the action continues. Closing the dialog cancels the action.
+- An install that already has a server keeps it.
 - The token and the database key are encrypted with Windows DPAPI (Electron `safeStorage`).
 
 ### Where data lives
@@ -143,7 +145,7 @@ The left menu holds Ledger, Review (with a count), Reports, Rules, Banks and Pre
   - For each bank: its accounts, number of transactions, when it last synced or its last error, Sync or Retry, and Remove.
 - **Preferences:**
   - Updates: **Update on launch** and **Check for updates**, showing "Current version".
-  - Server settings.
+  - Server: the saved address, or **Set up server** when none is set.
   - Confirmed duplicates, each with a Restore button (keeps both charges).
   - About.
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, TxnFilter, TxnRow, TxnSort,
 } from '../../../../shared/ledger';
+import { autoSortText } from '../../../../shared/ledger';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -20,20 +21,24 @@ declare global {
 const fx = window.foxrain;
 
 export default function App() {
-  const [configured, setConfigured] = useState<boolean | null>(null);
-  useEffect(() => {
-    fx.setupStatus().then((s) => setConfigured(s.configured));
-  }, []);
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
     fx.ledgerStatus().then((s) => setNotice(s.state === 'read-only' || s.state === 'newer' || s.state === 'failed' ? s.message : null));
   }, []);
-  if (configured === null) return null;
   return (
     <>
       {notice && <div className="ledger-notice" role="alert">{notice}</div>}
-      {configured ? <Shell /> : <Setup onDone={() => setConfigured(true)} />}
+      <Shell />
     </>
+  );
+}
+
+/** Asked for only when a bank action needs the server. */
+function ServerDialog({ onDone, onClose }: { onDone: () => void; onClose: () => void }) {
+  return (
+    <Dialog title="Connect to your server" onClose={onClose}>
+      <Setup onDone={onDone} />
+    </Dialog>
   );
 }
 
@@ -52,9 +57,7 @@ function Setup({ onDone }: { onDone: () => void }) {
     }
   };
   return (
-    <form className="setup" onSubmit={save}>
-      <Logo />
-      <h1>Connect to your server</h1>
+    <form className="setup-form" onSubmit={save}>
       <label>
         Server address
         <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://foxrain-server.you.workers.dev" required />
@@ -118,6 +121,8 @@ export type Ctx = {
   periodValid: boolean;
   categories: Category[];
   version: number;
+  /** Runs fn now if a server is set; otherwise asks for the server first, then runs it. */
+  needServer: (fn: () => void) => void;
   review: { uncategorized: number; duplicates: number; total: number };
   refresh: () => Promise<void>;
   toast: (t: Toast | string) => void;
@@ -125,8 +130,8 @@ export type Ctx = {
   go: (p: Page, scope?: LedgerScope) => void;
   busy: string;
   run: (label: string, fn: () => Promise<void>) => Promise<void>;
-  sync: () => Promise<void>;
-  linkBank: () => Promise<void>;
+  sync: () => void;
+  linkBank: () => void;
   header: (title: string, sub: React.ReactNode, actions?: React.ReactNode) => React.ReactNode;
 };
 
@@ -209,7 +214,12 @@ function Shell() {
     }
   }, [refresh, toast]);
 
-  const sync = useCallback(() => run('Syncing…', async () => {
+  const [serverAsk, setServerAsk] = useState<(() => void) | null>(null);
+  const needServer = useCallback((fn: () => void) => {
+    fx.setupStatus().then((s) => (s.configured ? fn() : setServerAsk(() => fn)));
+  }, []);
+
+  const syncNow = useCallback(() => run('Syncing…', async () => {
     const r = await fx.syncAll();
     if (r.failed.length) {
       const names = r.failed.map((f) => f.institution_name ?? 'A bank').join(', ');
@@ -217,13 +227,16 @@ function Shell() {
     } else toast(`Bank feed updated on this device · ${r.changes} change${r.changes === 1 ? '' : 's'}`);
   }), [run, toast]);
 
-  const linkBank = useCallback(() => run('Opening bank login…', async () => {
+  const sync = useCallback(() => needServer(syncNow), [needServer, syncNow]);
+
+  const linkNow = useCallback(() => run('Opening bank login…', async () => {
     const result = await openPlaidLink(await fx.linkToken());
     if (!result) return;
     setBusy('Saving transactions…');
     const n = await fx.bankLinked(result.publicToken, result.institution);
     toast(`${result.institution ?? 'Bank'} linked · ${n} transactions`);
   }), [run, toast]);
+  const linkBank = useCallback(() => needServer(linkNow), [needServer, linkNow]);
 
   const go = useCallback((p: Page, s: LedgerScope = {}) => {
     setPage(p);
@@ -242,7 +255,7 @@ function Shell() {
   );
 
   const ctx: Ctx = {
-    period, periodValid, categories, version, review, refresh, toast, open: setEditing, go, busy, run, sync, linkBank, header,
+    period, periodValid, categories, version, needServer, review, refresh, toast, open: setEditing, go, busy, run, sync, linkBank, header,
   };
   const picker = (
     <PeriodPicker months={months} value={period.id} custom={custom} onChange={setPeriodId} onCustom={setCustom} />
@@ -298,6 +311,16 @@ function Shell() {
       </main>
       {editing && <TxnDialog ctx={ctx} row={editing} onClose={() => setEditing(null)} />}
       {prefsOpen && <PrefsDialog ctx={ctx} update={update} onClose={() => setPrefsOpen(false)} />}
+      {serverAsk && (
+        <ServerDialog
+          onClose={() => setServerAsk(null)}
+          onDone={() => {
+            const next = serverAsk;
+            setServerAsk(null);
+            next();
+          }}
+        />
+      )}
       {toastState && (
         <div id="msg" role="status" className={collapsed ? 'menu-collapsed' : undefined}>
           {toastState.text}
@@ -805,8 +828,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
             className="btn primary"
             disabled={!!ctx.busy}
             onClick={() => ctx.run('Sorting…', async () => {
-              const s = await fx.autoSort();
-              ctx.toast(`${s} transaction${s === 1 ? '' : 's'} sorted`);
+              ctx.toast(autoSortText(await fx.autoSort()));
             })}
           >
             {ctx.busy === 'Sorting…' ? 'Sorting…' : 'Auto sort'}
@@ -918,8 +940,7 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
             className="btn"
             disabled={!!ctx.busy}
             onClick={() => ctx.run('Sorting…', async () => {
-              const s = await fx.autoSort();
-              ctx.toast(`${s} transaction${s === 1 ? '' : 's'} sorted`);
+              ctx.toast(autoSortText(await fx.autoSort()));
             })}
           >
             {ctx.busy === 'Sorting…' ? 'Sorting…' : 'Auto sort'}
@@ -1051,10 +1072,10 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
   useEffect(() => {
     fx.banks().then(setBanks);
   }, [ctx.version]);
-  const syncOne = (b: BankRow) => ctx.run('Syncing…', async () => {
+  const syncOne = (b: BankRow) => ctx.needServer(() => ctx.run('Syncing…', async () => {
     const n = await fx.syncBank(b.item_id);
     ctx.toast(`${b.institution_name ?? 'Bank'} updated · ${n} change${n === 1 ? '' : 's'}`);
-  });
+  }));
   return (
     <>
       {ctx.header(
@@ -1108,10 +1129,10 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
             onClick={() => {
               const b = removing;
               setRemoving(null);
-              ctx.run('Removing…', async () => {
+              ctx.needServer(() => ctx.run('Removing…', async () => {
                 await fx.removeBank(b.item_id);
                 ctx.toast(`Removed ${b.institution_name ?? 'the bank'}`);
-              });
+              }));
             }}
           >
             Remove and delete {removing.transactions} transactions
@@ -1129,12 +1150,12 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
   const [prefs, setPrefs] = useState<{ checkUpdatesOnLaunch: boolean } | null>(null);
   const [version, setVersion] = useState('');
   const [confirmed, setConfirmed] = useState<TxnRow[]>([]);
-  const [server, setServer] = useState('');
+  const [server, setServer] = useState<{ configured: boolean; serverUrl: string }>({ configured: true, serverUrl: '' });
   const load = useCallback(() => fx.confirmedDuplicates().then(setConfirmed), []);
   useEffect(() => {
     fx.prefs().then(setPrefs);
     fx.appVersion().then(setVersion);
-    fx.setupStatus().then((s) => setServer(s.serverUrl));
+    fx.setupStatus().then(setServer);
     load();
   }, [load]);
 
@@ -1186,7 +1207,12 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
         </>
       )}
       <h3 className="sub">Server</h3>
-      <small>{server}</small>
+      {server.configured ? <small>{server.serverUrl}</small> : (
+        <div className="flex">
+          <button className="btn" onClick={() => ctx.needServer(() => fx.setupStatus().then(setServer))}>Set up server</button>
+          <small>Not set up</small>
+        </div>
+      )}
       <h3 className="sub">About</h3>
       <small>Foxrain {version} · Krowsingre Publishing</small>
     </Dialog>

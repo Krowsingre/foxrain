@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { UpdateState } from '../main';
 import type {
-  BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, SyncSummary, TxnFilter, TxnRow,
+  AutoSortResult, BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, SyncSummary, TxnFilter, TxnRow,
 } from '../../../shared/ledger';
 
 const call = <T,>(channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args) as Promise<T>;
@@ -17,7 +17,7 @@ const foxrain = {
   syncAll: () => call<SyncSummary>('bank:syncAll'),
   syncBank: (itemId: string) => call<number>('bank:sync', itemId),
   lastSynced: () => call<string | null>('bank:lastSynced'),
-  autoSort: () => call<number>('ledger:autoSort'),
+  autoSort: () => call<AutoSortResult>('ledger:autoSort'),
   banks: () => call<BankRow[]>('bank:list'),
   removeBank: (itemId: string) => call<void>('bank:remove', itemId),
 

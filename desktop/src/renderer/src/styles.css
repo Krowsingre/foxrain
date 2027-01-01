@@ -180,9 +180,8 @@ dialog .flex { margin: 10px 0 6px; }
 }
 
 /* setup */
-.setup { max-width: 420px; margin: 12vh auto; padding: 0 20px; display: flex; flex-direction: column; gap: 14px; }
-.setup .brand { margin: 0 0 12px; }
-.setup label { display: flex; flex-direction: column; gap: 6px; color: var(--mut); font-size: 13px; }
+.setup-form { display: flex; flex-direction: column; gap: 14px; }
+.setup-form label { display: flex; flex-direction: column; gap: 6px; color: var(--mut); font-size: 13px; }
 
 /* updating */
 .updating {
