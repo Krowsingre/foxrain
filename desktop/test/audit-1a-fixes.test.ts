@@ -261,6 +261,9 @@ test('finding 2: confirming again keeps the original counterpart and stays decid
   await modify({ date: '2027-01-01' });
   // A new row now looks like B's twin; the decision must not move to it.
   await L.syncItem(db, { sync: async () => page({ next_cursor: 'c', added: [tx('C', { date: '2027-01-01' })] }), removeItem: async () => ({}) } as unknown as L.Api, 'i1');
+  // The comparison both apps show is against the row the decision names (Codex review on PR 21).
+  const b = (await L.transactionById(db, 'B'))!;
+  assert.equal(b.decision_other, 'A');
   await L.decideDuplicate(db, 'B', 'confirm');
   assert.deepEqual(await decision(db, 'B'), { state: 'active', other: 'A' });
   await L.markDuplicates(db);

@@ -703,8 +703,9 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   const dup = !!dv;
   const manualBlank = row.category_id == null && row.category_source === 'you';
   useEffect(() => {
-    if (row.duplicate_of) fx.transaction(row.duplicate_of).then(setKept);
-  }, [row.duplicate_of]);
+    const other = row.decision_other ?? row.duplicate_of;
+    if (other) fx.transaction(other).then(setKept);
+  }, [row.decision_other, row.duplicate_of]);
   const cats = new Map(ctx.categories.map((c) => [c.id, c.name]));
   const changedCategory = category !== row.category_id && category != null;
 
