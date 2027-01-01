@@ -1223,7 +1223,6 @@ export const PERSONAL_CATEGORIES: { name: string; kind: 'income' | 'expense' }[]
   { name: 'Other personal', kind: 'expense' }, { name: 'Personal income', kind: 'income' },
 ];
 
-/** Plaid codes that point away from a plain income or expense (F1 migration): a legacy row with one, or with none saved, is uncertain. */
 /** A legacy row's type is uncertain when Plaid disagrees, or a bank row has no saved code (before 0.4.0). A manual entry is yours. */
 export const LEGACY_UNCERTAIN = `((plaid_primary IS NULL AND origin = 'bank') OR ${plaidDisagrees('')})`;
 
@@ -2249,7 +2248,7 @@ export async function cashFlow(db: LedgerDb, from: string, to: string, accountId
             SUM(CASE WHEN ${TYPE_UNCONFIRMED} AND ${f} IN ('spending', 'interest_fees', 'debt_principal') THEN t.amount_cents ELSE 0 END) AS tu_out
        ${TXN_FROM}
       WHERE t.pending = 0 AND ${REAL} AND ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}`,
-    ...ids, ...ids, ...ids, from, to, ...ids,
+    ...ids, ...ids, from, to, ...ids,
   );
   const risk = await db.get<Record<string, number | null>>(
     `SELECT COUNT(*) AS n, SUM(CASE WHEN t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS mi, SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS mo
