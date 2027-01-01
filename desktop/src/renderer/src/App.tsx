@@ -44,8 +44,8 @@ function ServerDialog({ onDone, onClose }: { onDone: () => void; onClose: () => 
   );
 }
 
-function Setup({ onDone }: { onDone: () => void }) {
-  const [url, setUrl] = useState('');
+function Setup({ onDone, initialUrl = '' }: { onDone: () => void; initialUrl?: string }) {
+  const [url, setUrl] = useState(initialUrl);
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
   const save = async (e: React.FormEvent) => {
@@ -1251,6 +1251,7 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
   const [version, setVersion] = useState('');
   const [confirmed, setConfirmed] = useState<TxnRow[]>([]);
   const [server, setServer] = useState<{ configured: boolean; serverUrl: string }>({ configured: true, serverUrl: '' });
+  const [changingServer, setChangingServer] = useState(false);
   const load = useCallback(() => fx.confirmedDuplicates().then(setConfirmed), []);
   useEffect(() => {
     fx.prefs().then(setPrefs);
@@ -1305,7 +1306,14 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
         </>
       )}
       <h3 className="sub">Server</h3>
-      {server.configured ? <small>{server.serverUrl}</small> : (
+      {changingServer ? (
+        <Setup initialUrl={server.serverUrl} onDone={() => { setChangingServer(false); fx.setupStatus().then(setServer); }} />
+      ) : server.configured ? (
+        <div className="flex">
+          <small>{server.serverUrl}</small>
+          <button className="btn" onClick={() => setChangingServer(true)}>Change server</button>
+        </div>
+      ) : (
         <div className="flex">
           <button className="btn" onClick={() => ctx.needServer(() => fx.setupStatus().then(setServer))}>Set up server</button>
           <small>Not set up</small>

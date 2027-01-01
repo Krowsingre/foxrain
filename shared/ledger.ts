@@ -189,11 +189,20 @@ CREATE TABLE IF NOT EXISTS duplicate_decisions (
   -- The other row as it was when you decided; a change to either side asks again.
   decided_other_amount_cents  INTEGER,
   decided_other_description   TEXT,
+  -- Both rows' date, amount, merchant, description and pending state when you decided.
+  decided_key           TEXT,
+  decided_other_key     TEXT,
   source                TEXT NOT NULL CHECK (source IN ('you', 'legacy')),
   superseded_at         TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_dup_decision_active ON duplicate_decisions(transaction_id) WHERE superseded_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_dup_decision_other ON duplicate_decisions(other_transaction_id);
+
+-- Work the upgrade leaves for the first writable open, e.g. rebuilding duplicate suggestions.
+CREATE TABLE IF NOT EXISTS ledger_meta (
+  key    TEXT PRIMARY KEY,
+  value  TEXT
+);
 `;
 
 export const toCents = (amount: number) => Math.round(amount * 100);
@@ -241,6 +250,11 @@ export type TxnSort = 'date' | 'description' | 'category' | 'account' | 'amount'
 /** The active duplicate decision for t, if any (alias d). */
 const DUP_JOIN = 'LEFT JOIN duplicate_decisions d ON d.transaction_id = t.transaction_id AND d.superseded_at IS NULL';
 
+/** A row's fingerprint for a duplicate decision: what the matcher compares, except the account. */
+const KEY_OF = (id: string) =>
+  `(SELECT x.date || '|' || x.amount_cents || '|' || COALESCE(x.merchant, '') || '|' || COALESCE(x.description, '') || '|' || x.pending
+      FROM transactions x WHERE x.transaction_id = ${id})`;
+
 const DUP_STATUS = `CASE
     WHEN d.verdict = 'both_real' THEN CASE WHEN d.source = 'legacy' THEN 'legacy_both_real' ELSE 'both_real' END
     WHEN d.verdict = 'copy' AND d.state = 'orphaned' THEN 'orphaned'
@@ -254,13 +268,15 @@ const REAL = "((COALESCE(d.verdict, '') = '' AND t.duplicate_of IS NULL) OR COAL
 const POSSIBLE = "(COALESCE(d.verdict, '') = '' AND t.duplicate_of IS NOT NULL)";
 const ORPHANED = "(COALESCE(d.verdict, '') = 'copy' AND d.state = 'orphaned')";
 const CONFIRMED_COPY = "(COALESCE(d.verdict, '') = 'copy' AND d.state <> 'orphaned')";
+/** A confirmed copy whose pair the bank has since changed: excluded, but its amount is at risk until you answer again. */
+const CHANGED_COPY = "(COALESCE(d.verdict, '') = 'copy' AND d.state = 'needs_review')";
 /** A choice of Uncategorized you made yourself (1A.4). */
 const MANUAL_BLANK = "(t.category_id IS NULL AND COALESCE(t.category_source, '') = 'you')";
 
 /** Counted in the headline: posted, business, real, in an income or expense category. */
 const INCLUDED = `t.is_business = 1 AND t.pending = 0 AND ${REAL} AND c.kind IN ('income', 'expense')`;
 /** Would count if a duplicate question went the other way: shown on the at-risk lines. */
-const AT_RISK = `t.is_business = 1 AND t.pending = 0 AND ((${POSSIBLE}) OR (${ORPHANED})) AND c.kind IN ('income', 'expense')`;
+const AT_RISK = `t.is_business = 1 AND t.pending = 0 AND ((${POSSIBLE}) OR (${ORPHANED}) OR (${CHANGED_COPY})) AND c.kind IN ('income', 'expense')`;
 /** Waiting for a category in Review. A blank you chose yourself isn't waiting. */
 const NEEDS_CATEGORY = `t.is_business = 1 AND t.category_id IS NULL AND ${REAL} AND NOT (${MANUAL_BLANK})`;
 /** Waiting for a duplicate answer in Review. */
@@ -447,7 +463,8 @@ async function assignLedgerAccount(db: LedgerDb, account_id: string) {
       const ids = (await db.all<{ id: number }>(
         'SELECT DISTINCT ledger_account_id AS id FROM accounts WHERE persistent_account_id = ? AND ledger_account_id IS NOT NULL ORDER BY 1',
         row.persistent_account_id)).map((r) => r.id);
-      for (const from of ids.slice(1)) await moveLedgerGroup(db, from, ids[0]);
+      // Never over an answer of Different accounts between the groups.
+      for (const from of ids.slice(1)) if (!(await differentBetween(db, from, ids[0]))) await moveLedgerGroup(db, from, ids[0]);
     }
     return;
   }
@@ -677,6 +694,8 @@ export const LEGACY_COLUMNS: [table: string, column: string, type: string][] = [
   ['bank_items', 'last_success_at', 'TEXT'],
   ['accounts', 'ledger_account_id', 'INTEGER REFERENCES ledger_accounts(id)'],
   ['accounts', 'persistent_account_id', 'TEXT'],
+  ['duplicate_decisions', 'decided_key', 'TEXT'],
+  ['duplicate_decisions', 'decided_other_key', 'TEXT'],
 ];
 
 /**
@@ -707,6 +726,8 @@ async function upgradeToVersion3(db: LedgerDb) {
          decided_other_amount_cents = (SELECT amount_cents FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id),
          decided_other_description = (SELECT description FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id)
         WHERE other_transaction_id IS NOT NULL AND decided_other_amount_cents IS NULL`);
+    await db.run(`UPDATE duplicate_decisions SET decided_key = ${KEY_OF('duplicate_decisions.transaction_id')},
+                    decided_other_key = ${KEY_OF('duplicate_decisions.other_transaction_id')} WHERE decided_key IS NULL`);
     await db.exec('PRAGMA user_version = 3');
   });
 }
@@ -718,7 +739,25 @@ export async function prepareLedger(db: LedgerDb) {
   }
   await upgradeToVersion3(db);
   await markDuplicates(db);
+  await db.run("DELETE FROM ledger_meta WHERE key = 'rebuild_suggestions'");
   await seedCategories(db);
+}
+
+/**
+ * Windows, after a verified upgrade, on the first writable open: rebuilds what the
+ * matcher suggests (duplicate_of) so the first report matches the one after a sync.
+ * Your decisions are never changed. Runs once; the upgrade sets the flag.
+ */
+export function rebuildSuggestions(db: LedgerDb): Promise<boolean> {
+  return serialized(async () => {
+    const f = await db.get<{ value: string }>("SELECT value FROM ledger_meta WHERE key = 'rebuild_suggestions'");
+    if (!f) return false;
+    await db.transaction(async () => {
+      await markDuplicates(db);
+      await db.run("DELETE FROM ledger_meta WHERE key = 'rebuild_suggestions'");
+    });
+    return true;
+  });
 }
 
 export async function seedCategories(db: LedgerDb) {
@@ -922,7 +961,10 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
              AND (t.amount_cents IS NOT duplicate_decisions.decided_amount_cents
                   OR COALESCE(t.description, '') <> COALESCE(duplicate_decisions.decided_description, '')
                   OR o.amount_cents IS NOT duplicate_decisions.decided_other_amount_cents
-                  OR COALESCE(o.description, '') <> COALESCE(duplicate_decisions.decided_other_description, '')))`,
+                  OR COALESCE(o.description, '') <> COALESCE(duplicate_decisions.decided_other_description, '')
+                  -- date, merchant and pending too (audit of 1A, finding 2)
+                  OR ${KEY_OF('t.transaction_id')} IS NOT COALESCE(duplicate_decisions.decided_key, ${KEY_OF('t.transaction_id')})
+                  OR ${KEY_OF('o.transaction_id')} IS NOT COALESCE(duplicate_decisions.decided_other_key, ${KEY_OF('o.transaction_id')})))`,
   );
   const r = await db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM transactions t ${DUP_JOIN} WHERE ${POSSIBLE}`);
   return r?.n ?? 0;
@@ -963,14 +1005,19 @@ export function decideDuplicate(db: LedgerDb, transaction_id: string, action: Du
       await db.run('DELETE FROM duplicate_decisions WHERE transaction_id = ? AND superseded_at IS NULL', transaction_id);
     } else {
       await db.run("UPDATE duplicate_decisions SET superseded_at = datetime('now') WHERE transaction_id = ? AND superseded_at IS NULL", transaction_id);
-      const other = action === 'exclude' ? null : t.duplicate_of ?? prev?.other_transaction_id ?? null;
+      // A decision keeps the row it was made against while that row exists; it never switches silently to a new suggestion.
+      const prevOther = prev?.other_transaction_id
+        && (await db.get<{ n: number }>('SELECT 1 AS n FROM transactions WHERE transaction_id = ?', prev.other_transaction_id))
+        ? prev.other_transaction_id : null;
+      const other = action === 'exclude' ? null : prevOther ?? t.duplicate_of ?? null;
       if (action === 'confirm' && !other) throw new Error('This row isn’t a possible duplicate.');
       await db.run(
         `INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description,
-                                          decided_other_amount_cents, decided_other_description, source)
+                                          decided_other_amount_cents, decided_other_description, decided_key, decided_other_key, source)
          VALUES (?, ?, ?, 'active', datetime('now'), ?, ?,
-                 (SELECT amount_cents FROM transactions WHERE transaction_id = ?), (SELECT description FROM transactions WHERE transaction_id = ?), 'you')`,
-        transaction_id, other, action === 'keep' ? 'both_real' : 'copy', t.amount_cents, t.description, other, other);
+                 (SELECT amount_cents FROM transactions WHERE transaction_id = ?), (SELECT description FROM transactions WHERE transaction_id = ?),
+                 ${KEY_OF('?')}, ${KEY_OF('?')}, 'you')`,
+        transaction_id, other, action === 'keep' ? 'both_real' : 'copy', t.amount_cents, t.description, other, other, transaction_id, other);
     }
     await markDuplicates(db);
   }));
@@ -1022,10 +1069,12 @@ export function confirmLegacyDecision(db: LedgerDb, transaction_id: string, othe
     await db.run("UPDATE duplicate_decisions SET superseded_at = datetime('now') WHERE transaction_id = ? AND superseded_at IS NULL", transaction_id);
     await db.run(
       `INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description,
-                                        decided_other_amount_cents, decided_other_description, source)
+                                        decided_other_amount_cents, decided_other_description, decided_key, decided_other_key, source)
        VALUES (?, ?, ?, 'active', datetime('now'), ?, ?,
-               (SELECT amount_cents FROM transactions WHERE transaction_id = ?), (SELECT description FROM transactions WHERE transaction_id = ?), 'you')`,
-      transaction_id, other_transaction_id, d.verdict, t.amount_cents, t.description, other_transaction_id, other_transaction_id);
+               (SELECT amount_cents FROM transactions WHERE transaction_id = ?), (SELECT description FROM transactions WHERE transaction_id = ?),
+               ${KEY_OF('?')}, ${KEY_OF('?')}, 'you')`,
+      transaction_id, other_transaction_id, d.verdict, t.amount_cents, t.description, other_transaction_id, other_transaction_id,
+      transaction_id, other_transaction_id);
     await markDuplicates(db);
   }));
 }
@@ -1101,13 +1150,52 @@ export type AutoSortResult = {
   error?: string;
 };
 
+/** How long Auto sort waits for one bank's category download before giving up on it. */
+export const CATEGORY_DOWNLOAD_MS = 60_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(message)), ms);
+    p.then((v) => (clearTimeout(t), resolve(v)), (e) => (clearTimeout(t), reject(e)));
+  });
+}
+
 /**
- * Fills blank categories. Banks with no bank categories yet are re-downloaded first
- * when a server is set (api not null); that step can fail without stopping the local
- * rules and category matching, which always run.
+ * Downloads a bank's history only to read its bank categories, and writes them onto
+ * rows already in the books. It adds no rows, deletes none, and leaves the sync
+ * position and freshness alone, so the next normal sync still applies every change
+ * since the last one, removals included (audit of 1A, finding 1). The download runs
+ * outside the write queue, so other work isn't held up by the bank.
+ */
+export async function refreshBankCategories(db: LedgerDb, api: Api, item_id: string, ms = CATEGORY_DOWNLOAD_MS): Promise<number> {
+  const { pages } = await withTimeout(fetchUpdate(api, item_id, null), ms, 'The bank took too long to answer');
+  let n = 0;
+  await serialized(() => db.transaction(async () => {
+    for (const t of pages.flatMap((r) => [...r.added, ...r.modified])) {
+      const known = await db.get<{ n: number }>('SELECT 1 AS n FROM transactions WHERE transaction_id = ?', t.transaction_id);
+      if (!known) continue;
+      await db.run('UPDATE transactions SET plaid_primary = ?, plaid_detailed = ? WHERE transaction_id = ?',
+        t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null, t.transaction_id);
+      n++;
+    }
+  }));
+  return n;
+}
+
+/**
+ * Fills blank categories. The local rules and category matching run and are saved
+ * first, so their results show straight away. Then, for banks with no bank
+ * categories yet and a server set (api not null), the categories are downloaded
+ * and matching runs again; that step can fail or time out without undoing the
+ * local results. sorted counts the rows this run filled, never a difference of totals.
  */
 export async function autoSort(db: LedgerDb, api: Api | null): Promise<AutoSortResult> {
-  const before = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
+  const blank = (await db.all<{ id: string }>('SELECT transaction_id AS id FROM transactions WHERE category_id IS NULL')).map((r) => r.id);
+  const local = () => serialized(() => db.transaction(async () => {
+    await applyRules(db);
+    await applyPlaidCategories(db);
+  }));
+  await local();
   const stale = await db.all<{ item_id: string }>(
     `SELECT a.item_id FROM transactions t JOIN accounts a ON a.account_id = t.account_id
       GROUP BY a.item_id HAVING COUNT(t.plaid_detailed) = 0`,
@@ -1119,19 +1207,18 @@ export async function autoSort(db: LedgerDb, api: Api | null): Promise<AutoSortR
     refresh = 'done';
     for (const { item_id } of stale) {
       try {
-        await syncItem(db, api, item_id, true);
+        await refreshBankCategories(db, api, item_id);
       } catch (e) {
         refresh = 'failed';
         error ??= e instanceof Error ? e.message : String(e);
       }
     }
+    await local();
   }
-  await serialized(() => db.transaction(async () => {
-    await applyRules(db);
-    await applyPlaidCategories(db);
-  }));
-  const after = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
-  return { sorted: (before?.n ?? 0) - (after?.n ?? 0), refresh, ...(error ? { error } : {}) };
+  const filled = await db.get<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NOT NULL AND transaction_id IN (SELECT value FROM json_each(?))',
+    JSON.stringify(blank));
+  return { sorted: filled?.n ?? 0, refresh, ...(error ? { error } : {}) };
 }
 
 /** The message both apps show after Auto sort. */
@@ -1442,6 +1529,7 @@ export async function accountSuggestions(db: LedgerDb): Promise<AccountSuggestio
                  THEN bx.institution_id = by.institution_id
                  ELSE lower(COALESCE(bx.institution_name, '')) = lower(COALESCE(by.institution_name, '')) END
         AND NOT EXISTS (SELECT 1 FROM account_identity_decisions k WHERE k.plaid_account_a = x.account_id AND k.plaid_account_b = y.account_id)
+        AND NOT ${DIFFERENT_BETWEEN('x.ledger_account_id', 'y.ledger_account_id')}
       ORDER BY x.name, x.mask`);
   const side = (id: string) => db.get<AccountSide>(
     `SELECT a.account_id, a.item_id, b.institution_name, a.name, a.mask,
@@ -1451,14 +1539,25 @@ export async function accountSuggestions(db: LedgerDb): Promise<AccountSuggestio
        FROM accounts a JOIN bank_items b ON b.item_id = a.item_id WHERE a.account_id = ?`, id) as Promise<AccountSide>;
   const out: AccountSuggestion[] = [];
   for (const p of pairs) {
-    const m = await db.get<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM transactions x JOIN transactions y
-          ON y.account_id = ? AND x.date = y.date AND x.amount_cents = y.amount_cents AND x.pending = y.pending
-         AND COALESCE(x.merchant, '') = COALESCE(y.merchant, '') AND COALESCE(x.description, '') = COALESCE(y.description, '')
-       WHERE x.account_id = ?`, p.b, p.a);
+    // One-to-one: two identical rows on each side are two matches, not four.
+    const m = await db.get<{ n: number | null }>(
+      `SELECT SUM(MIN(na, nb)) AS n FROM (
+         SELECT SUM(account_id = ?) AS na, SUM(account_id = ?) AS nb FROM transactions WHERE account_id IN (?, ?)
+          GROUP BY date, amount_cents, pending, COALESCE(merchant, ''), COALESCE(description, ''))`, p.a, p.b, p.a, p.b);
     out.push({ a: await side(p.a), b: await side(p.b), matching_rows: m?.n ?? 0 });
   }
   return out;
+}
+
+/** You said some account in one permanent account is different from some account in the other. */
+const DIFFERENT_BETWEEN = (ga: string, gb: string) => `EXISTS (
+  SELECT 1 FROM account_identity_decisions k
+    JOIN accounts p ON p.account_id = k.plaid_account_a JOIN accounts q ON q.account_id = k.plaid_account_b
+   WHERE k.decision = 'different'
+     AND ((p.ledger_account_id = ${ga} AND q.ledger_account_id = ${gb}) OR (p.ledger_account_id = ${gb} AND q.ledger_account_id = ${ga})))`;
+
+async function differentBetween(db: LedgerDb, a: number, b: number): Promise<boolean> {
+  return !!(await db.get<{ n: number }>(`SELECT 1 AS n WHERE ${DIFFERENT_BETWEEN('?', '?')}`, a, b, b, a));
 }
 
 type AccountMergeHook = (db: LedgerDb, change: { from_ledger_account_id: number; to_ledger_account_id: number; reversed: boolean }) => Promise<void>;
@@ -1487,6 +1586,9 @@ export function decideAccounts(db: LedgerDb, accountA: string, accountB: string,
     let prevId = prev?.prev_ledger_account_id ?? null;
     let moved: string[] = prev?.moved_accounts ? JSON.parse(prev.moved_accounts) : [];
     if (decision === 'same' && prev?.decision !== 'same') {
+      if (la.id !== lb.id && await differentBetween(db, la.id, lb.id)) {
+        throw new Error('You said one of these accounts is different from the other. Change that answer first.');
+      }
       // b's whole group joins a's, so earlier answers about either group still hold.
       prevId = lb.id;
       moved = await moveLedgerGroup(db, lb.id, la.id);

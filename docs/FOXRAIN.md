@@ -79,21 +79,23 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
   - The map is a list of regular expressions, for example `^TRAVEL` becomes Travel and `CREDIT_CARD_PAYMENT` becomes Credit card payment. Groceries, wages, medical and similar codes are deliberately left unsorted.
   - An income category is never given to money going out.
 - It never replaces a category that is already set.
-- A bank synced before Foxrain stored Plaid's codes is downloaded again once, to get them. That download needs the server and can fail (no server, offline). Your rules and the code matching still run, and the message says separately whether the download worked, for example "2 transactions sorted. Bank categories need a server."
+- Your rules and the code matching run and are saved first, so their results show straight away.
+- Then a bank synced before Foxrain stored Plaid's codes is downloaded again, only to read its codes. That download writes codes onto rows already in the books and nothing else: it adds no rows, deletes none, and doesn't move the bank's sync position, so the next normal sync still applies every change since the last one, removals included. It needs the server, gives up after 60 seconds, and can fail (no server, offline); the message says separately whether it worked, for example "2 transactions sorted. Bank categories need a server."
+- The count is the rows this run filled.
 - Each category records where it came from: `you`, `rule` or `plaid`.
 - Choosing Uncategorized yourself is a decision (`category_id` empty, source `you`). Rules and auto sort skip it, it isn't counted as waiting in Review, and it survives a pending transaction posting. **Let rules and auto sort choose** in the transaction's detail hands it back.
 
 ### Accounts
 - Each Plaid account points at a permanent ledger account. Two accounts with the same `persistent_account_id` from Plaid are the same account automatically.
-- Two accounts on different links with the same bank, name and last four digits are only a suggestion. Banks shows "Card · 0916 may be linked twice" with both links side by side (bank, date range, transaction count) and how many rows match. You choose **Same account** or **Different accounts**, and your answer is remembered. Nothing is removed or merged without it.
+- Two accounts on different links with the same bank, name and last four digits are only a suggestion. Banks shows "Card · 0916 may be linked twice" with both links side by side (bank, date range, transaction count) and how many rows match. You choose **Same account** or **Different accounts**, and your answer is remembered. Nothing is removed or merged without it. The match count pairs rows one to one. Once you say two accounts are different, no later answer or Plaid id joins them, even through a third link.
 
 ### Duplicates
 - Foxrain flags a possible duplicate when two transactions on the same ledger account have the same date, amount, merchant, description and pending state. Accounts at different banks are never compared, even with the same name and last four digits.
-- Your decisions are stored in their own table (`duplicate_decisions`) with the pair, the amount and description when you decided, and where the decision came from (`you` or `legacy`).
+- Your decisions are stored in their own table (`duplicate_decisions`) with the pair, both rows' date, amount, merchant, description and pending state when you decided, and where the decision came from (`you` or `legacy`).
 - Possible duplicate charges are hidden from the ledger; possible duplicate deposits stay visible. Both wait in **Review**. The buttons are the same on Windows and iPhone:
   - Possible duplicate: **Keep both charges** (it counts and is never flagged again) or **Confirm duplicate** (it stays out of reports).
   - Confirmed duplicate: **Back to Review** (your decision is deleted and it is a possible duplicate again) or **Keep both charges**. Confirmed duplicates are also listed in Preferences; selecting one opens it.
-  - If the bank changes a row after you decided, your decision stands and Review asks "This changed since you decided. Check again?"
+  - If the bank changes either row after you decided (date, amount, merchant, description or pending state), your decision stands but the copy's amount is shown as at risk, the period is Provisional, and Review asks "This changed since you decided. Check again?" Confirming again keeps the row you decided against; it never switches to a new match.
   - If the bank removes the row you kept, the confirmed copy stays out of the headline but its amount is shown as at risk, the report is Provisional, and Review asks "The transaction you kept was removed by the bank. Count this one instead?" with **Count this one** and **Keep excluded**.
 - Decisions made before 0.9.0 are migrated as `legacy` decisions. A "Keep both" from then never recorded its pair, so none is invented. Review's Duplicates tab lists them under "Decisions from before 0.9" with **Confirm**, which shows the current matching rows to pair it with, or **Confirm without a pair**. Not confirming changes nothing.
 
@@ -151,7 +153,7 @@ The left menu holds Ledger, Review (with a count), Reports, Rules, Banks and Pre
   - For each bank: its accounts, number of transactions, when it last synced or its last error, Sync or Retry, and Remove.
 - **Preferences:**
   - Updates: **Update on launch** and **Check for updates**, showing "Current version".
-  - Server: the saved address, or **Set up server** when none is set.
+  - Server: the saved address with **Change server**, or **Set up server** when none is set. Setup refuses a blank address or token.
   - Confirmed duplicates, each with a Restore button (keeps both charges).
   - About.
 
@@ -180,6 +182,7 @@ Code: `desktop/src/main/safe-upgrade.ts`, `migrations.ts`, `ledger-startup.ts`.
 - Versions are numbered:
   - Version 1 is the 0.7.2 layout, frozen as a literal copy.
   - Version 2 adds the starter categories to an empty table.
+  - Version 3 (0.9.0, not released) adds account identity, kept duplicate decisions and per-bank freshness. It leaves a note for the first writable open, which rebuilds the duplicate suggestions once before the first report. Your decisions aren't changed.
   - Books saved by a newer Foxrain aren't opened. The notice says to update Foxrain.
 - **If the books can't be opened safely,** a notice says so. It says nothing was deleted and where the books and copies are. The app stays read-only rather than failing.
 - The newest 3 snapshots are kept.
