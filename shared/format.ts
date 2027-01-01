@@ -1,6 +1,6 @@
 // Formatting, colors, icon paths and chart math shared by the Windows and iPhone
 // apps. Matches design/approved (Krowsingre Publishing). No UI framework code here.
-import type { Category, CategoryKind, DayTotals, TxnRow } from './ledger';
+import type { Category, CategoryKind, DayTotals, DuplicateAction, Pnl, TxnRow } from './ledger';
 
 export const ICON_PATHS = {
   ledger: 'M4 4h16v16H4zM4 9h16M9 9v11M12 13h5m-5 3h5',
@@ -129,3 +129,68 @@ export function sparkPoints(days: DayTotals[], from: string, to: string, pick: (
 
 export const errorText = (e: unknown) =>
   e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e);
+
+// ---- duplicates (1A.3, 1A.3a): the same wording and buttons on both apps ------------------
+
+
+export type DuplicateView = {
+  /** Short label for the list row, or null when there's nothing to say. */
+  badge: string | null;
+  /** The sentence shown in the transaction's detail. */
+  text: string;
+  /** Buttons, first is the main one. */
+  actions: { label: string; action: DuplicateAction; done: string }[];
+} | null;
+
+export function duplicateView(row: Pick<TxnRow, 'duplicate_status' | 'decision_state'>): DuplicateView {
+  switch (row.duplicate_status) {
+    case 'possible':
+      return {
+        badge: 'Possible duplicate',
+        text: 'This looks like a copy of another charge. It stays out of profit and loss until you decide.',
+        actions: [
+          { label: 'Keep both charges', action: 'keep', done: 'Both charges included' },
+          { label: 'Confirm duplicate', action: 'confirm', done: 'Duplicate excluded' },
+        ],
+      };
+    case 'confirmed_copy':
+      return row.decision_state === 'needs_review'
+        ? {
+          badge: 'Check again',
+          text: 'This changed since you decided. Check again?',
+          actions: [
+            { label: 'Confirm duplicate', action: 'confirm', done: 'Duplicate excluded' },
+            { label: 'Keep both charges', action: 'keep', done: 'Both charges included' },
+            { label: 'Back to Review', action: 'reopen', done: 'Back in Review' },
+          ],
+        }
+        : {
+          badge: 'Duplicate',
+          text: 'You confirmed this is a copy. It stays out of profit and loss.',
+          actions: [
+            { label: 'Back to Review', action: 'reopen', done: 'Back in Review' },
+            { label: 'Keep both charges', action: 'keep', done: 'Both charges included' },
+          ],
+        };
+    case 'orphaned':
+      return {
+        badge: 'Check duplicate',
+        text: 'The transaction you kept was removed by the bank. Count this one instead?',
+        actions: [
+          { label: 'Count this one', action: 'keep', done: 'Counted' },
+          { label: 'Keep excluded', action: 'exclude', done: 'Kept excluded' },
+        ],
+      };
+    default:
+      return null;
+  }
+}
+
+/** The lines under a report's totals while it's Provisional (1A.2). Empty when it isn't. */
+export function provisionalLines(p: Pnl): string[] {
+  if (!p.provisional) return [];
+  const out: string[] = [];
+  if (p.at_risk.income_cents) out.push(`Possible duplicate income: ${money(p.at_risk.income_cents)} · Income including them: ${money(p.including_at_risk.income_cents)}`);
+  if (p.at_risk.expense_cents) out.push(`Possible duplicate expenses: ${money(p.at_risk.expense_cents)} · Expenses including them: ${money(p.including_at_risk.expense_cents)}`);
+  return out;
+}

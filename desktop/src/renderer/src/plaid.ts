@@ -3,7 +3,7 @@
 type PlaidHandler = { open: () => void; destroy: () => void };
 type PlaidCreate = (config: {
   token: string;
-  onSuccess: (publicToken: string, metadata: { institution: { name: string } | null }) => void;
+  onSuccess: (publicToken: string, metadata: { institution: { name: string; institution_id?: string } | null }) => void;
   onExit: (error: { display_message?: string; error_message?: string } | null) => void;
 }) => PlaidHandler;
 
@@ -29,12 +29,12 @@ function loadPlaid(): Promise<{ create: PlaidCreate }> {
 /** Opens Plaid's bank login. Resolves null if the user closes it. */
 export async function openPlaidLink(token: string) {
   const Plaid = await loadPlaid();
-  return new Promise<{ publicToken: string; institution: string | null } | null>((resolve, reject) => {
+  return new Promise<{ publicToken: string; institution: string | null; institutionId: string | null } | null>((resolve, reject) => {
     const handler = Plaid.create({
       token,
       onSuccess: (publicToken, metadata) => {
         handler.destroy();
-        resolve({ publicToken, institution: metadata.institution?.name ?? null });
+        resolve({ publicToken, institution: metadata.institution?.name ?? null, institutionId: metadata.institution?.institution_id ?? null });
       },
       onExit: (error) => {
         handler.destroy();

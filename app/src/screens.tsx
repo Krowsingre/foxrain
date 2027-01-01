@@ -4,11 +4,13 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import {
   ActivityIndicator, Alert, FlatList, Pressable, ScrollView, Share, Switch, Text, TextInput, View,
 } from 'react-native';
-import type { BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, TxnFilter, TxnRow } from '../../shared/ledger';
-import { autoSortText } from '../../shared/ledger';
+import type {
+  AccountSuggestion, BankRow, Category, CategoryKind, DayTotals, DuplicateAction, Freshness, Pnl, Rule, RulePreview, TxnFilter, TxnRow,
+} from '../../shared/ledger';
+import { autoSortText, freshnessText, provisionalText } from '../../shared/ledger';
 import {
-  KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, errorText, longDate, merchantName, money, monthLabel,
-  shortDate, signed, syncedAt, type Period,
+  KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
+  provisionalLines, shortDate, signed, syncedAt, type Period,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -90,7 +92,7 @@ function usePnl(ctx: Ctx) {
 }
 
 function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotals[] }) {
-  const provisional = ctx.review.total > 0;
+  const provisional = !!pnl?.provisional;
   const { from, to } = ctx.period;
   return (
     <View style={{ marginTop: 20, borderWidth: 1, borderColor: '#e1e2d9', backgroundColor: '#f8f7f1', borderRadius: 17, padding: 19 }}>
@@ -129,8 +131,9 @@ function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotal
 function TxnItem({ row, ctx, cats }: { row: TxnRow; ctx: Ctx; cats: Map<number, Category> }) {
   const name = merchantName(row);
   const cat = row.category_id != null ? cats.get(row.category_id) : null;
-  const status = row.duplicate_of
-    ? row.duplicate_confirmed ? 'Duplicate' : 'Possible duplicate'
+  const badge = duplicateView(row)?.badge;
+  const status = badge
+    ? badge
     : row.pending ? 'Pending' : !row.is_business ? `${cat?.name ?? 'Uncategorized'} · Personal` : cat?.name ?? 'Uncategorized';
   const income = -row.amount_cents > 0;
   return (
@@ -140,7 +143,7 @@ function TxnItem({ row, ctx, cats }: { row: TxnRow; ctx: Ctx; cats: Map<number, 
       <Tile name={name} />
       <View style={{ flex: 1 }}>
         <Text style={{ fontSize: 16, fontWeight: '600', color: C.ink }} numberOfLines={1}>{name}</Text>
-        <Text style={[s.small, { marginTop: 2 }, (!cat && row.is_business && !row.pending) || row.duplicate_of ? { color: C.warnText } : null]} numberOfLines={1}>
+        <Text style={[s.small, { marginTop: 2 }, (!cat && row.is_business && !row.pending) || badge ? { color: C.warnText } : null]} numberOfLines={1}>
           {shortDate(row.date)} · {status}
         </Text>
       </View>
@@ -191,11 +194,6 @@ function TxnList({ ctx, filter, header, empty }: { ctx: Ctx; filter: TxnFilter; 
   );
 }
 
-const syncLine = (ctx: Ctx) => {
-  const t = syncedAt(ctx.lastSync);
-  return t ? `Synced ${t}` : 'Not synced yet';
-};
-
 // ---- Ledger ---------------------------------------------------------------------
 
 export function LedgerPage({ ctx }: { ctx: Ctx }) {
@@ -203,6 +201,8 @@ export function LedgerPage({ ctx }: { ctx: Ctx }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
   const { pnl, days } = usePnl(ctx);
+  const [fresh, setFresh] = useState<Freshness | null>(null);
+  useEffect(() => { books.freshness().then(setFresh).catch(() => setFresh(null)); }, [ctx.version]);
   const scope = ctx.scope;
   const filter: TxnFilter = {
     from: ctx.period.from, to: ctx.period.to, use: use === 'all' ? null : use, showDuplicates,
@@ -220,7 +220,8 @@ export function LedgerPage({ ctx }: { ctx: Ctx }) {
 
   const header = (
     <>
-      <PageHead ctx={ctx} title="Transactions" sub={`All accounts · ${syncLine(ctx)}`} />
+      <PageHead ctx={ctx} title="Transactions" sub="All accounts" />
+      {fresh && <Btn kind="link" label={freshnessText(fresh)} onPress={() => ctx.go('banks')} style={{ alignSelf: 'flex-start' }} />}
       <Summary ctx={ctx} pnl={pnl} days={days} />
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, marginBottom: 10 }}>
         <Tabs items={[{ id: 'all', label: 'All' }, { id: 'business', label: 'Business' }, { id: 'personal', label: 'Personal' }]} value={use} onChange={setUse} />
@@ -298,6 +299,9 @@ const categoryOptions = (cats: Category[]) =>
 
 export function ReviewPage({ ctx }: { ctx: Ctx }) {
   const [tab, setTab] = useState<'all' | 'uncategorized' | 'duplicates'>('all');
+  const [legacy, setLegacy] = useState<TxnRow[]>([]);
+  const [pairing, setPairing] = useState<TxnRow | null>(null);
+  useEffect(() => { books.legacyDecisions().then(setLegacy).catch(() => setLegacy([])); }, [ctx.version]);
   const r = ctx.review;
   const header = (
     <>
@@ -312,15 +316,60 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
       <Btn label="Auto sort" onPress={() => ctx.run('Sorting', async () => {
         ctx.toast(autoSortText(await books.autoSort()));
       })} style={{ marginBottom: 12 }} />
+      {tab === 'duplicates' && legacy.length > 0 && (
+        <View style={[s.box, { marginBottom: 12 }]}>
+          <Text style={[s.h3, { paddingTop: 14 }]}>Decisions from before 0.8</Text>
+          <P small>Confirm each to attach it to a specific pair.</P>
+          {legacy.map((l) => (
+            <View key={l.transaction_id} style={[s.line, s.lineSep]}>
+              <View style={{ flex: 1 }}>
+                <P>{merchantName(l)} {signed(l.amount_cents)}</P>
+                <P small>{shortDate(l.date)} · {l.duplicate_status === 'legacy_both_real' ? 'You kept both' : 'You confirmed a copy'}</P>
+              </View>
+              <Btn label="Confirm" onPress={() => setPairing(l)} />
+            </View>
+          ))}
+        </View>
+      )}
     </>
   );
   return (
-    <TxnList
-      ctx={ctx}
-      filter={{ from: ctx.period.from, to: ctx.period.to, review: tab }}
-      header={header}
-      empty={<P quiet>Nothing to review in {ctx.period.label}.</P>}
-    />
+    <>
+      <TxnList
+        ctx={ctx}
+        filter={{ from: ctx.period.from, to: ctx.period.to, review: tab }}
+        header={header}
+        empty={<P quiet>Nothing to review in {ctx.period.label}.</P>}
+      />
+      <LegacySheet ctx={ctx} row={pairing} onClose={() => setPairing(null)} />
+    </>
+  );
+}
+
+/** Confirming a legacy decision: pick the current possible counterpart, or none (1A.3). */
+function LegacySheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; onClose: () => void }) {
+  const [candidates, setCandidates] = useState<TxnRow[] | null>(null);
+  useEffect(() => {
+    setCandidates(null);
+    if (row) books.duplicateCandidates(row.transaction_id).then(setCandidates).catch(() => setCandidates([]));
+  }, [row]);
+  if (!row) return null;
+  const confirm = (other: string | null) => ctx.run('', async () => {
+    await books.confirmLegacyDecision(row.transaction_id, other);
+    onClose();
+    await ctx.refresh();
+    ctx.toast('Decision confirmed');
+  });
+  return (
+    <Sheet visible title={`${merchantName(row)} ${signed(row.amount_cents)}`} onClose={onClose}>
+      <P small>{longDate(row.date)} · {accountLabel(row)}</P>
+      <P quiet style={{ marginTop: 14 }}>{row.duplicate_status === 'legacy_both_real' ? 'You kept both.' : 'You confirmed this is a copy.'} Pair it with:</P>
+      {candidates?.map((c) => (
+        <Btn key={c.transaction_id} label={`${merchantName(c)} ${signed(c.amount_cents)} · ${shortDate(c.date)} · ${accountLabel(c)}`} style={{ marginTop: 8 }} onPress={() => confirm(c.transaction_id)} />
+      ))}
+      {candidates && candidates.length === 0 && <P small style={{ marginTop: 8 }}>No matching transaction today.</P>}
+      {candidates && <Btn label="Confirm without a pair" style={{ marginTop: 10 }} onPress={() => confirm(null)} />}
+    </Sheet>
   );
 }
 
@@ -344,6 +393,13 @@ export function ReportsPage({ ctx }: { ctx: Ctx }) {
     <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
       <PageHead ctx={ctx} title="Profit & loss" sub="Posted business activity" />
       <Summary ctx={ctx} pnl={pnl} days={days} />
+      {pnl?.provisional && (
+        <View style={s.box}>
+          <Text style={[s.h3, { paddingTop: 14 }]}>Provisional</Text>
+          {provisionalLines(pnl).map((l) => <P key={l} small style={{ marginTop: 6 }}>{l}</P>)}
+          <P small quiet style={{ marginTop: 6, paddingBottom: 14 }}>{provisionalText(pnl).join(' · ')}</P>
+        </View>
+      )}
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
         <Btn kind="primary" icon="export" label="CSV" onPress={csv} style={{ flex: 1 }} />
         {ctx.review.total > 0 && <Btn label={`Review ${ctx.review.total} unresolved`} onPress={() => ctx.go('review')} style={{ flex: 2 }} />}
@@ -431,21 +487,22 @@ export function RulesPage({ ctx }: { ctx: Ctx }) {
 function NewRuleSheet({ ctx, open, onClose, onSaved }: { ctx: Ctx; open: boolean; onClose: () => void; onSaved: () => void }) {
   const [text, setText] = useState('');
   const [cat, setCat] = useState<number | null>(null);
-  const [preview, setPreview] = useState<number | null>(null);
+  const [preview, setPreview] = useState<RulePreview | null>(null);
   useEffect(() => {
     if (!open) { setText(''); setCat(null); setPreview(null); }
   }, [open]);
   useEffect(() => {
     const t = text.trim();
     if (!t) return setPreview(null);
-    const h = setTimeout(() => books.rulePreview(t).then(setPreview).catch(() => setPreview(null)), 250);
+    const h = setTimeout(() => books.rulePreview(t, cat).then(setPreview).catch(() => setPreview(null)), 250);
     return () => clearTimeout(h);
-  }, [text]);
+  }, [text, cat]);
   return (
     <Sheet visible={open} title="New rule" onClose={onClose}>
       <Text style={s.label}>Description contains</Text>
       <TextInput style={s.input} value={text} onChangeText={setText} autoCapitalize="none" autoCorrect={false} accessibilityLabel="Description contains" />
-      {preview != null && <P small style={{ marginTop: 6 }}>Matches {preview} uncategorized {preview === 1 ? 'transaction' : 'transactions'}</P>}
+      {preview != null && <P small style={{ marginTop: 6 }}>Matches {preview.wins} uncategorized {preview.wins === 1 ? 'transaction' : 'transactions'}</P>}
+      {preview != null && preview.lostToOtherRules > 0 && <P small>{preview.lostToOtherRules} more match but another rule fills them</P>}
       <Choice label="Category" value={cat} options={[{ value: null, label: 'Choose a category' }, ...categoryOptions(ctx.categories)]} onChange={setCat} />
       <Btn kind="primary" label="Save rule" disabled={!text.trim() || cat == null} style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
         const n = await books.addRule(text.trim(), cat!);
@@ -481,7 +538,19 @@ function NewCategorySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onC
 
 export function BanksPage({ ctx }: { ctx: Ctx }) {
   const [banks, setBanks] = useState<BankRow[] | null>(null);
-  useEffect(() => { books.banks().then(setBanks).catch(() => setBanks([])); }, [ctx.version]);
+  const [fresh, setFresh] = useState<Freshness | null>(null);
+  const [suggestions, setSuggestions] = useState<AccountSuggestion[]>([]);
+  useEffect(() => {
+    books.banks().then(setBanks).catch(() => setBanks([]));
+    books.freshness().then(setFresh).catch(() => setFresh(null));
+    books.accountSuggestions().then(setSuggestions).catch(() => setSuggestions([]));
+  }, [ctx.version]);
+  const stale = new Set(fresh?.needsAttention.map((b) => b.item_id));
+  const answer = (sg: AccountSuggestion, d: 'same' | 'different') => ctx.run('', async () => {
+    await books.decideAccounts(sg.a.account_id, sg.b.account_id, d);
+    await ctx.refresh();
+    ctx.toast(d === 'same' ? 'Marked as the same account' : 'Marked as different accounts');
+  });
   const remove = (b: BankRow) => {
     const name = b.institution_name ?? 'this bank';
     Alert.alert(`Remove ${name}?`, `This disconnects the bank and deletes its ${b.transactions.toLocaleString()} transactions from this iPhone. Your bank account is not affected.`, [
@@ -491,7 +560,7 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
   };
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
-      <PageHead ctx={ctx} title="Banks" sub="Bank feed updated on this device" right={<View />} />
+      <PageHead ctx={ctx} title="Banks" sub={fresh ? freshnessText(fresh) : ''} right={<View />} />
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
         <Btn kind="primary" icon="add" label="Link bank" onPress={ctx.linkBank} style={{ flex: 1 }} />
         <Btn icon="sync" label="Sync all" onPress={ctx.sync} disabled={!banks?.length} style={{ flex: 1 }} />
@@ -507,9 +576,10 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
                 <P small>
                   {b.account_list.map((a) => accountLabel({ account_name: a.name, account_mask: a.mask })).join(', ') || 'No accounts'} · {b.transactions.toLocaleString()} transactions
                 </P>
-                {b.last_error
-                  ? <P small style={{ color: '#a3341b' }}>Sync failed: {b.last_error}</P>
-                  : <P small>{b.last_sync_at ? `Synced ${syncedAt(b.last_sync_at)}` : 'Not synced yet'}</P>}
+                {b.last_error && <P small style={{ color: '#a3341b' }}>Sync failed: {b.last_error}</P>}
+                <P small style={stale.has(b.item_id) ? { color: '#a3341b' } : undefined}>
+                  {b.last_success_at ? `Last updated ${syncedAt(b.last_success_at)}` : 'Not updated yet'}{stale.has(b.item_id) ? ' · Needs attention' : ''}
+                </P>
               </View>
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Btn label={b.last_error ? 'Retry' : 'Sync'} style={{ flex: 1 }} onPress={() => ctx.run('Syncing', async () => {
@@ -523,6 +593,26 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
           ))}
         </View>
       )}
+      {suggestions.map((sg) => (
+        <View key={`${sg.a.account_id}|${sg.b.account_id}`} style={[s.box, { paddingVertical: 14, gap: 8 }]}>
+          <Text style={s.h3}>{sg.a.mask ? `${sg.a.name} · ${sg.a.mask}` : sg.a.name} may be linked twice</Text>
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            {[sg.a, sg.b].map((x, i) => (
+              <View key={x.account_id} style={{ flex: 1, borderWidth: 1, borderColor: C.line, borderRadius: 12, padding: 10 }}>
+                <P>Link {i + 1}</P>
+                <P small>{x.institution_name ?? 'Bank'}</P>
+                <P small>{x.first_date ? `${shortDate(x.first_date)} to ${shortDate(x.last_date!)}` : 'No transactions'}</P>
+                <P small>{x.transactions} {x.transactions === 1 ? 'transaction' : 'transactions'}</P>
+              </View>
+            ))}
+          </View>
+          <P small>{sg.matching_rows} matching {sg.matching_rows === 1 ? 'transaction' : 'transactions'}</P>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Btn label="Same account" style={{ flex: 1 }} onPress={() => answer(sg, 'same')} />
+            <Btn label="Different accounts" style={{ flex: 1 }} onPress={() => answer(sg, 'different')} />
+          </View>
+        </View>
+      ))}
       <P quiet style={{ marginTop: 18 }}>Each device keeps its own books. Changes made here don’t reach Windows.</P>
     </ScrollView>
   );
@@ -547,7 +637,9 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
   }, [row]);
   if (!row) return null;
   const name = merchantName(row);
-  const dup = !!row.duplicate_of;
+  const dv = duplicateView(row);
+  const dup = !!dv;
+  const manualBlank = row.category_id == null && row.category_source === 'you';
   const cats = new Map(ctx.categories.map((c) => [c.id, c.name]));
   const changedCategory = category !== row.category_id && category != null;
 
@@ -564,13 +656,18 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
     await ctx.refresh();
     ctx.toast(n == null ? 'Changes saved' : `Changes saved · rule added, ${n} more categorized`);
   });
-  const decide = (d: 'keep' | 'confirm' | 'reopen') => ctx.run('', async () => {
+  const decide = (d: DuplicateAction, done: string) => ctx.run('', async () => {
     await saveFields();
     await books.decideDuplicate(row.transaction_id, d);
     onClose();
     await ctx.refresh();
-    if (d === 'reopen') ctx.toast('Marked as a possible duplicate again');
-    else ctx.toast({ text: d === 'keep' ? 'Both charges included' : 'Duplicate excluded', undo: () => books.decideDuplicate(row.transaction_id, 'reopen') });
+    ctx.toast(d === 'reopen' ? done : { text: done, undo: () => books.decideDuplicate(row.transaction_id, 'reopen') });
+  });
+  const release = () => ctx.run('', async () => {
+    await books.releaseCategory(row.transaction_id);
+    onClose();
+    await ctx.refresh();
+    ctx.toast('Rules and auto sort can choose');
   });
   const detail = (r: TxnRow) => `${longDate(r.date)} · ${accountLabel(r)}${r.institution_name ? ` · ${r.institution_name}` : ''} · ${r.pending ? 'Pending' : 'Posted'}`;
 
@@ -581,13 +678,10 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
       {row.description && row.description !== name && <P small>{row.description}</P>}
       {dup && (
         <>
-          <P quiet style={{ marginTop: 14 }}>
-            {row.duplicate_confirmed
-              ? 'You confirmed this is a copy. It stays out of profit and loss.'
-              : kept
-                ? `Another ${merchantName(kept)} charge for ${money(Math.abs(kept.amount_cents))} on ${accountLabel(kept)} was posted ${shortDate(kept.date)}. This copy is excluded from profit and loss until you decide.`
-                : 'This looks like a copy of another charge. It stays out of profit and loss until you decide.'}
-          </P>
+          <P quiet style={{ marginTop: 14 }}>{dv!.text}</P>
+          {kept && row.duplicate_status === 'possible' && (
+            <P small style={{ marginTop: 6 }}>Other charge: {merchantName(kept)} {money(Math.abs(kept.amount_cents))} · {accountLabel(kept)} · {shortDate(kept.date)}</P>
+          )}
           {kept && kept.category_id !== row.category_id && (
             <P small style={{ marginTop: 6 }}>Kept copy: {kept.category_id == null ? 'Uncategorized' : cats.get(kept.category_id)} · {kept.is_business ? 'Business' : 'Personal'}</P>
           )}
@@ -595,6 +689,7 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
       )}
       <Choice label="Category" value={category} options={[{ value: null, label: 'Uncategorized' }, ...categoryOptions(ctx.categories)]} onChange={setCategory} />
       {row.category_source && category === row.category_id && <P small style={{ marginTop: 6 }}>{SOURCE_LABEL[row.category_source] ?? ''}</P>}
+      {manualBlank && category == null && <Btn kind="link" label="Let rules and auto sort choose" onPress={release} style={{ alignSelf: 'flex-start' }} />}
       {changedCategory && (
         <View style={[s.line, { minHeight: 48 }]}>
           <P style={{ flex: 1 }}>Always put “{row.merchant || name}” in {cats.get(category!)}</P>
@@ -604,15 +699,14 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
       <Choice label="Use" value={business ? 'b' : 'p'} options={[{ value: 'b', label: 'Business' }, { value: 'p', label: 'Personal' }]} onChange={(v) => setBusiness(v === 'b')} />
       <Text style={s.label}>Note</Text>
       <TextInput style={s.input} value={note} onChangeText={setNote} accessibilityLabel="Note" />
-      {dup && !row.duplicate_confirmed ? (
-        <>
-          <Btn kind="primary" label="Keep both charges" style={{ marginTop: 20 }} onPress={() => decide('keep')} />
-          <Btn label="Confirm duplicate" style={{ marginTop: 10 }} onPress={() => decide('confirm')} />
-        </>
+      {dv && row.duplicate_status === 'possible' ? (
+        dv.actions.map((a, i) => (
+          <Btn key={a.action} kind={i === 0 ? 'primary' : undefined} label={a.label} style={{ marginTop: i === 0 ? 20 : 10 }} onPress={() => decide(a.action, a.done)} />
+        ))
       ) : (
         <>
           <Btn kind="primary" label="Save" style={{ marginTop: 20 }} onPress={save} />
-          {dup && <Btn label="Restore" style={{ marginTop: 10 }} onPress={() => decide('reopen')} />}
+          {dv?.actions.map((a) => <Btn key={a.action} label={a.label} style={{ marginTop: 10 }} onPress={() => decide(a.action, a.done)} />)}
         </>
       )}
     </Sheet>
@@ -646,8 +740,8 @@ export function PrefsSheet({ ctx, open, onClose, version }: { ctx: Ctx; open: bo
       <Text style={[s.h3, { marginTop: 22 }]}>Confirmed duplicates</Text>
       {dups.length === 0 && <P small>None</P>}
       {dups.map((d) => (
-        <Btn key={d.transaction_id} label={`Restore ${merchantName(d)} ${signed(d.amount_cents)} · ${shortDate(d.date)}`} style={{ marginTop: 8 }}
-          onPress={() => ctx.run('', async () => { await books.decideDuplicate(d.transaction_id, 'reopen'); await ctx.refresh(); ctx.toast('Restored for review'); })} />
+        <Btn key={d.transaction_id} label={`${merchantName(d)} ${signed(d.amount_cents)} · ${shortDate(d.date)}`} style={{ marginTop: 8 }}
+          onPress={() => { onClose(); ctx.open(d); }} />
       ))}
       <Text style={[s.h3, { marginTop: 22 }]}>About</Text>
       <P small>Foxrain {version} · Krowsingre Publishing</P>

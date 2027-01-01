@@ -54,10 +54,11 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - `syncItem` downloads every page for one bank. In one database transaction it then:
   - upserts accounts (name, type, mask, current balance) and transactions (date, amount, merchant, description, pending, Plaid's category codes);
   - carries your category, business/personal choice, note and duplicate decision from a pending transaction to its posted version;
-  - deletes transactions Plaid removed;
+  - deletes transactions Plaid removed (a duplicate you confirmed against a removed row becomes "orphaned", below);
   - saves the cursor;
   - runs duplicate detection, your rules and Plaid category matching.
 - `syncAll` syncs every bank. One bank failing doesn't stop the others, and the error is saved on that bank.
+- Each bank records its last attempt and its last successful sync (desktop 0.9.0 and later). The ledger header on both apps says, for example, "2 of 3 banks updated · 1 needs attention", and links to Banks. A bank with no successful sync in 3 days needs attention, and a report whose period includes such a bank is Provisional.
 - Syncing only happens when you press **Sync** or **Sync all**, or when you link a bank. There is no background or scheduled sync.
 
 ### Categories
@@ -70,7 +71,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 
 ### Rules
 - A rule is match text plus a category. A transaction whose merchant or description contains the text (ignoring case) gets the category, if it has none yet. The highest priority rule wins, then the newest.
-- Before you add a rule, it shows how many uncategorized transactions it would fill.
+- Before you add a rule, it shows how many uncategorized transactions it would fill, and how many more it matches that another rule fills instead. The preview and the real apply use the same function (`planRules`), so they always agree.
 - Rules are deleted from the Rules page.
 
 ### Auto sort
@@ -80,31 +81,36 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - It never replaces a category that is already set.
 - A bank synced before Foxrain stored Plaid's codes is downloaded again once, to get them. That download needs the server and can fail (no server, offline). Your rules and the code matching still run, and the message says separately whether the download worked, for example "2 transactions sorted. Bank categories need a server."
 - Each category records where it came from: `you`, `rule` or `plaid`.
+- Choosing Uncategorized yourself is a decision (`category_id` empty, source `you`). Rules and auto sort skip it, it isn't counted as waiting in Review, and it survives a pending transaction posting. **Let rules and auto sort choose** in the transaction's detail hands it back.
+
+### Accounts
+- Each Plaid account points at a permanent ledger account. Two accounts with the same `persistent_account_id` from Plaid are the same account automatically.
+- Two accounts on different links with the same bank, name and last four digits are only a suggestion. Banks shows "Card · 0916 may be linked twice" with both links side by side (bank, date range, transaction count) and how many rows match. You choose **Same account** or **Different accounts**, and your answer is remembered. Nothing is removed or merged without it.
 
 ### Duplicates
-- Foxrain flags a possible duplicate when two transactions have the same account name and last four digits, the same date, amount, merchant, description and pending state. This catches the same bank linked twice.
-- One copy is kept, either the one already kept or the one imported first. The others point to it.
-- Possible duplicates are hidden from the ledger and wait in **Review**. There you can:
-  - **Confirm duplicate:** it stays out of reports.
-  - **Keep both charges:** it is never flagged again.
-  - Undoing a confirmed duplicate does different things on the two apps, under similar labels:
-    - **Windows:** the transaction dialog's **Restore: keep both charges** and the **Restore** buttons in Preferences both keep both charges (`decideDuplicate(..., 'keep')`). The copy counts in reports.
-    - **iPhone:** **Restore** in the transaction sheet and in Preferences both send it back to Review as a possible duplicate (`'reopen'`). It stays out of reports until reviewed.
+- Foxrain flags a possible duplicate when two transactions on the same ledger account have the same date, amount, merchant, description and pending state. Accounts at different banks are never compared, even with the same name and last four digits.
+- Your decisions are stored in their own table (`duplicate_decisions`) with the pair, the amount and description when you decided, and where the decision came from (`you` or `legacy`).
+- Possible duplicate charges are hidden from the ledger; possible duplicate deposits stay visible. Both wait in **Review**. The buttons are the same on Windows and iPhone:
+  - Possible duplicate: **Keep both charges** (it counts and is never flagged again) or **Confirm duplicate** (it stays out of reports).
+  - Confirmed duplicate: **Back to Review** (your decision is deleted and it is a possible duplicate again) or **Keep both charges**. Confirmed duplicates are also listed in Preferences; selecting one opens it.
+  - If the bank changes a row after you decided, your decision stands and Review asks "This changed since you decided. Check again?"
+  - If the bank removes the row you kept, the confirmed copy stays out of the headline but its amount is shown as at risk, the report is Provisional, and Review asks "The transaction you kept was removed by the bank. Count this one instead?" with **Count this one** and **Keep excluded**.
+- Decisions made before 0.9.0 are migrated as `legacy` decisions. A "Keep both" from then never recorded its pair, so none is invented. Review's Duplicates tab lists them under "Decisions from before 0.8" with **Confirm**, which shows the current matching rows to pair it with, or **Confirm without a pair**. Not confirming changes nothing.
 
 ### Profit and loss
-- The report counts transactions that are all of these: business, posted (not pending), not a duplicate, and in an income or expense category. Transfers are left out.
+- The report counts transactions that are all of these: business, posted (not pending), counted as real (no duplicate question, or you kept it), and in an income or expense category. Transfers are left out. One set of rules (`INCLUDED` in `shared/ledger.ts`) is used by the report, daily totals, the ledger's "in profit and loss" filter, category drill-downs and the report CSV.
 - For a date range it shows:
   - income and expense lines by category, with counts;
-  - totals and net profit;
+  - headline totals and net profit, with possible duplicates left out (approved option A);
+  - while anything could make the headline wrong, a **Provisional** box: possible and orphaned duplicate income and expenses, each with the total including them, and the reasons (possible duplicates, orphaned duplicates, decisions that changed, uncategorized transactions, banks that need attention);
   - the uncategorized business money in and out, which is not in the totals;
   - how many transactions were left out and why: personal, pending, duplicates and transfers.
 - Daily income and expense totals feed the summary chart.
 - Clicking a category line opens the ledger filtered to exactly those transactions.
 
 ### CSV export
-- **Report CSV:** exactly the rows in the profit and loss for the period. Its totals match the report to the cent.
+- **Report CSV:** a header block (period, headline income, expenses and net, possible duplicate income and expenses, totals including them, Provisional yes/no), then every transaction in the period. Its columns include `report_included`, `exclusion_reason`, `income_contribution`, `expense_contribution`, `at_risk_income`, `at_risk_expense`, `classification_source`, `duplicate_status` and `review_required`, so every total can be rebuilt from the file alone. `currency_code` and `currency_state` are present and empty until 1B.5.
 - **Filtered list CSV:** the rows in the current ledger filter (Windows only).
-- Columns: Date, Merchant, Description, Account, Amount, Category, Tax line, Business, Pending, Status.
 - Every field is quoted, and text starting with `=`, `+`, `-` or `@` is neutralised against spreadsheet formulas.
 
 ### Removing a bank
@@ -210,11 +216,11 @@ These aren't in the code. Some of them are planned (Part 2).
 
 # Part 2 · Planned, not built
 
-These plans are written and audited by a separate reviewer LLM. The owner, embre, approves each stage. **Nothing in this part may be built until embre says so in their own words.** After Phase 0, embre said not to code later phases yet.
+These plans are written and audited by a separate reviewer LLM. The owner, embre, approves each stage. **Nothing in this part may be built until embre says so in their own words.** On 1 January 2027 embre approved building every step of the plan in order, with an audit after each step and no release until embre asks.
 
 | Plan | File | Status |
 | --- | --- | --- |
-| Next-phase plan, revision 5 | [`docs/plans/2026-12-25-next-phase-plan.md`](plans/2026-12-25-next-phase-plan.md) on `main` | Merged. Phase 0 built and released. The rest isn't built. |
+| Next-phase plan, revision 5 | [`docs/plans/2026-12-25-next-phase-plan.md`](plans/2026-12-25-next-phase-plan.md) on `main` | Merged. Phase 0, R1 and 1A built. The rest isn't built. |
 | Profiles plan, revision 5 | `docs/plans/2026-12-29-profiles-plan.md`, branch `claude/profiles-plan`, draft PR #11 | Plan only, awaiting audit |
 | Savings goals plan, revision 8 | `docs/plans/2026-12-28-savings-goals-plan.md`, branch `claude/savings-goals-plan`, draft PR #10 | Plan only, awaiting audit |
 
@@ -223,7 +229,7 @@ The plans are the authority. What follows is a summary. Where it differs from a 
 ## Build order
 
 1. Phase 0, safe upgrades. **Done.**
-2. Phase 1A, fix wrong totals.
+2. Phase 1A, fix wrong totals. **Built in desktop 0.9.0.**
 3. Phase 1B, classification you can trust.
 4. Profiles foundations F1 to F4, then profiles P1 to P5.
 5. Savings goals G2 to G4.

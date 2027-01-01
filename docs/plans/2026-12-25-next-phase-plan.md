@@ -34,9 +34,10 @@ These apply to every release.
 | Release | Status |
 | --- | --- |
 | Phase 0 | Built and released: desktop 0.8.0 (PR #12) and fixes in 0.8.1 (PR #13). iPhone not yet covered. |
-| 1A, 1B | Revised here. Not built. |
+| 1A | Built in desktop 0.9.0 (Windows and the shared ledger the iPhone uses). Not released. |
+| 1B | Revised here. Not built. |
 | Duplicate reporting policy | **Approved 25 December 2026: option A** (see 1A.2). The re-audit agreed. |
-| R1 · Start without a server | Added 1 January 2027 by the approved Payday plan (see Payday amendments). Windows built in desktop 0.8.2, not released yet. iPhone follows the driver proof. |
+| R1 · Start without a server | Added 1 January 2027 by the approved Payday plan (see Payday amendments). Windows built and released in desktop 0.8.2. iPhone follows the driver proof. |
 | 1C · Manual accounts | Added 1 January 2027 by the approved Payday plan. Not built. |
 | 2B | Blocked on a working portable-restore proof (see 2B.0). Not built. 2B.1 now also needs the 2A.1 matching logic (see Payday amendments). |
 | 2A | Revised here. Not built. |
