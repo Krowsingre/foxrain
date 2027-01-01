@@ -213,14 +213,22 @@ export function currencyStateLabel(state: CurrencyState, code: string | null): s
 
 /** One line per open item in a period, with income and expenses apart (1B.4). Empty when clean. */
 export function openLines(p: Pnl): string[] {
-  return p.open.map((o) => `${OPEN_LABELS[o.kind]} (${o.count}): ${money(o.income_cents)} income · ${money(o.expense_cents)} expenses`);
+  // Amounts add US-dollar rows only; others are counted, never added as dollars (audit A4).
+  return p.open.map((o) => {
+    const other = o.not_usd ? `${o.not_usd} in another or unchecked currency, not added` : '';
+    if (o.not_usd === o.count) return `${OPEN_LABELS[o.kind]} (${o.count}): ${other}`;
+    return `${OPEN_LABELS[o.kind]} (${o.count}): ${money(o.income_cents)} income · ${money(o.expense_cents)} expenses${other ? ` · ${other}` : ''}`;
+  });
 }
 
 /** The figures an earlier version reported, while a period still has unchecked currency (1B.5). */
 export function referenceLine(p: Pnl): string | null {
   const r = p.reference;
   if (!r) return null;
-  return `Before the currency check (saved ${r.captured_at.slice(0, 10)}): ${money(r.income_cents)} income · ${money(r.expense_cents)} expenses · ${money(r.net_cents)} net`;
+  const first = monthLabel(r.months[0]);
+  const last = monthLabel(r.months[r.months.length - 1]);
+  const span = r.months.length === 1 ? first : `${first} to ${last}`;
+  return `Before the currency check (saved ${r.captured_at.slice(0, 10)}), ${span}: ${money(r.income_cents)} income · ${money(r.expense_cents)} expenses · ${money(r.net_cents)} net`;
 }
 
 /** Where a transaction's Business or Personal came from. */
