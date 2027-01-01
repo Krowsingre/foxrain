@@ -3662,20 +3662,22 @@ export async function incompleteMonths(db: LedgerDb, from: string, to: string): 
 
 export type HistoryItem = {
   ledger_account_id: number; account_name: string; account_mask: string | null; institution_name: string | null;
-  state: 'unknown_start' | 'gap' | 'invalidated'; from_date: string | null; to_date: string;
+  state: 'provider_limited' | 'unknown_start' | 'gap' | 'invalidated'; from_date: string | null; to_date: string;
+  /** Why an unknown_start interval is unknown: before the first row, the bank's history download not finished, or entered by hand. */
+  reason: 'before_first' | 'download_not_finished' | 'entered_by_hand' | null;
 };
 
 /**
- * Review's History list: intervals a statement check could cover. Before the request window
- * (provider_limited) isn't listed: no statement from then would make Plaid's history longer.
+ * Review's History list: every interval that blocks a month (plan F2: before the bank's history
+ * window, before the first row, gaps, changed checks), each of which a statement check can cover.
  */
 export async function historyItems(db: LedgerDb): Promise<HistoryItem[]> {
-  const rows = await db.all<{ ledger_account_id: number; from_date: string; to_date: string; state: HistoryItem['state']; name: string; mask: string | null; institution_name: string | null }>(
-    `SELECT c.ledger_account_id, c.from_date, c.to_date, c.state, a.name, a.mask, b.institution_name
+  const rows = await db.all<{ ledger_account_id: number; from_date: string; to_date: string; state: HistoryItem['state']; evidence: string | null; name: string; mask: string | null; institution_name: string | null }>(
+    `SELECT c.ledger_account_id, c.from_date, c.to_date, c.state, c.evidence, a.name, a.mask, b.institution_name
        FROM coverage_intervals c
        JOIN accounts a ON a.account_id = (SELECT x.account_id FROM accounts x WHERE x.ledger_account_id = c.ledger_account_id ORDER BY x.account_id LIMIT 1)
        JOIN bank_items b ON b.item_id = a.item_id
-      WHERE c.superseded_at IS NULL AND c.state IN ('unknown_start', 'gap', 'invalidated')
+      WHERE c.superseded_at IS NULL AND c.state IN ('provider_limited', 'unknown_start', 'gap', 'invalidated')
       ORDER BY a.name, c.from_date`);
   const confirmed = await db.all<CoverageInterval>("SELECT ledger_account_id, from_date, to_date, state, evidence, source FROM coverage_intervals WHERE state = 'confirmed' AND superseded_at IS NULL");
   const out: HistoryItem[] = [];
@@ -3684,9 +3686,17 @@ export async function historyItems(db: LedgerDb): Promise<HistoryItem[]> {
     const covering = confirmed.find((c) => c.ledger_account_id === r.ledger_account_id && c.from_date <= r.from_date && r.to_date <= c.to_date);
     if (r.state !== 'invalidated' && covering && (await stillConfirmed(db, covering))) continue;
     out.push({ ledger_account_id: r.ledger_account_id, account_name: r.name, account_mask: r.mask, institution_name: r.institution_name,
-      state: r.state, from_date: r.from_date === EARLIEST ? null : r.from_date, to_date: r.to_date });
+      state: r.state, from_date: r.from_date === EARLIEST ? null : r.from_date, to_date: r.to_date, reason: unknownReason(r) });
   }
   return out;
+}
+
+function unknownReason(r: { state: string; evidence: string | null }): HistoryItem['reason'] {
+  if (r.state !== 'unknown_start') return null;
+  let e: Record<string, unknown> = {};
+  try { e = JSON.parse(r.evidence ?? '{}'); } catch { /* keep {} */ }
+  if (e.entered_by_hand) return 'entered_by_hand';
+  return 'history_status' in e ? 'download_not_finished' : 'before_first';
 }
 
 export type StatementCheck = {
@@ -3709,7 +3719,7 @@ export async function checkStatement(db: LedgerDb, s: StatementCheck, now: Date 
   if (s.money_in_cents < 0 || s.money_out_cents < 0) throw new Error('Enter money in and money out as amounts, without a minus sign.');
   const f = await rowsFingerprint(db, s.ledger_account_id, s.from, s.to);
   const diffs: string[] = [];
-  const m = (c: number) => `$${(c / 100).toFixed(2)}`;
+  const m = (c: number) => `${c < 0 ? '−' : ''}$${(Math.abs(c) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   if (f.money_in_cents !== s.money_in_cents) diffs.push(`Money in: statement ${m(s.money_in_cents)}, Foxrain ${m(f.money_in_cents)}`);
   if (f.money_out_cents !== s.money_out_cents) diffs.push(`Money out: statement ${m(s.money_out_cents)}, Foxrain ${m(f.money_out_cents)}`);
   if (s.closing_cents - s.opening_cents !== s.money_in_cents - s.money_out_cents) {

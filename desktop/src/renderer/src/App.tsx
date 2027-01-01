@@ -4,7 +4,7 @@ import type {
   FlowType, Flexibility, CategoryScope, HistoryItem, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
 } from '../../../../shared/ledger';
 import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, HISTORY_STATE_LABEL, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -965,7 +965,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
                   <div key={`${h.ledger_account_id}-${h.from_date}-${h.state}`} className="line">
                     <div>
                       {h.institution_name ?? 'Manual'} · {h.account_name}{h.account_mask ? ` · ${h.account_mask}` : ''}
-                      <small>{HISTORY_STATE_LABEL[h.state]} · {h.from_date ? `${shortDate(h.from_date)} to ${shortDate(h.to_date)}` : `Up to ${shortDate(h.to_date)}`}</small>
+                      <small>{historyItemText(h)}</small>
                     </div>
                     <button className="btn" onClick={() => setChecking(h)}>Check against my statement</button>
                   </div>

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import * as L from '../../shared/ledger';
+import { historyItemText } from '../../shared/format';
 
 function wrap(s: Database.Database): L.LedgerDb {
   return {
@@ -152,7 +153,7 @@ test('F2: a statement check needs money in and money out to match, not just bala
   const { db, chk, close } = await linked();
   await evidence(db, [...STEADY, ['error', '2026-09-10', 'c3', null], ['ok', '2026-09-15', null, 'r1'], ['ok', '2026-12-30', 'r1', 'r2']]);
   assert.deepEqual((await L.historyItems(db)).filter((h) => h.ledger_account_id === chk).map((h) => [h.state, h.from_date, h.to_date]),
-    [['unknown_start', '2024-06-01', '2026-03-04'], ['gap', '2026-09-10', '2026-09-15'], ['gap', '2026-12-31', '2026-12-31']]);
+    [['provider_limited', null, '2024-05-31'], ['unknown_start', '2024-06-01', '2026-03-04'], ['gap', '2026-09-10', '2026-09-15'], ['gap', '2026-12-31', '2026-12-31']]);
   // Foxrain has $40 out on the 12th. The statement also lists an $800 deposit and an $800 payment Foxrain lacks:
   // the balances still agree, so only the money in and out catch it.
   const st = { ledger_account_id: chk, from: '2026-09-10', to: '2026-09-15', opening_cents: 100000, closing_cents: 96000 };
@@ -209,5 +210,20 @@ test('F2: intervals are superseded, never deleted; the report names months with 
   // Savings' first row is 10 October, so September and October are incomplete; December's 31st isn't synced.
   assert.deepEqual(p.incomplete_months, ['2026-09', '2026-10', '2026-12']);
   void chk;
+  close();
+});
+
+test('F2: History says why an interval is unknown, with years, and a statement check shows amounts as money', async () => {
+  const { db, chk, close } = await linked();
+  await evidence(db, [['ok', '2026-06-01', null, 'c1', 'INITIAL_UPDATE_COMPLETE'], ['ok', '2026-12-31', 'c1', 'c2', 'INITIAL_UPDATE_COMPLETE']]);
+  const items = (await L.historyItems(db)).filter((h) => h.ledger_account_id === chk);
+  assert.deepEqual(items.map(historyItemText), [
+    'Before the bank’s history window · Up to May 31, 2024',
+    'Before the first transaction received · Jun 1, 2024 to Mar 4, 2026',
+    'Bank history download not finished · Mar 5, 2026 to Dec 31, 2026',
+  ]);
+  const r = await L.checkStatement(db, { ledger_account_id: chk, from: '2026-09-01', to: '2026-09-30', opening_cents: 0, closing_cents: 0, money_in_cents: 123456, money_out_cents: 4000 }, NOW);
+  assert.ok(!r.matched);
+  if (!r.matched) assert.equal(r.differences[0], 'Money in: statement $1,234.56, Foxrain $800.00');
   close();
 });

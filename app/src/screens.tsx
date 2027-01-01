@@ -14,7 +14,7 @@ import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
-  MANUAL_KIND_LABEL, entryKey, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, HISTORY_STATE_LABEL, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText,
+  MANUAL_KIND_LABEL, entryKey, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -373,7 +373,7 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
               <View key={`${h.ledger_account_id}-${h.from_date}-${h.state}`} style={[s.line, i > 0 && s.lineSep]}>
                 <View style={{ flex: 1 }}>
                   <P>{h.institution_name ?? 'Manual'} · {h.account_name}{h.account_mask ? ` · ${h.account_mask}` : ''}</P>
-                  <P small>{HISTORY_STATE_LABEL[h.state]} · {h.from_date ? `${shortDate(h.from_date)} to ${shortDate(h.to_date)}` : `Up to ${shortDate(h.to_date)}`}</P>
+                  <P small>{historyItemText(h)}</P>
                 </View>
                 <Btn label="Check" onPress={() => setChecking(h)} a11y="Check against my statement" />
               </View>

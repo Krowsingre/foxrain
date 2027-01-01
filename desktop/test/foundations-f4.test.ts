@@ -155,6 +155,7 @@ test('F4: a row whose use changes keeps its category, is listed in Review, and g
   assert.equal(scopeQuestionText(r), 'A personal transaction with a business category.');
   assert.equal((await L.reviewCounts(db, ...DEC)).scope, 1);
   assert.equal(L.scopeSuggestion(r, await L.categories(db))?.name, 'Dining out');
+  assert.ok(categoryChoices(await L.categories(db), 'personal', r.category_id).some((c) => c.name === 'Meals'), 'the picker still shows the category it has');
   assert.notDeepEqual(before.expense_cents, (await L.profitAndLoss(db, ...DEC, NOW)).expense_cents, 'personal leaves the business P&L');
   await L.setCategory(db, 'm1', await catId(db, 'Dining out'));
   assert.equal((await L.reviewCounts(db, ...DEC)).scope, 0);

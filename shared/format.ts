@@ -1,6 +1,6 @@
 // Formatting, colors, icon paths and chart math shared by the Windows and iPhone
 // apps. Matches design/approved (Krowsingre Publishing). No UI framework code here.
-import type { AccountUse, BalanceRecord, Category, Flexibility, CategoryKind, CurrencyState, DayTotals, DuplicateAction, FlowType, Pnl, TxnRow, Use } from './ledger';
+import type { AccountUse, BalanceRecord, Category, Flexibility, CategoryKind, CurrencyState, DayTotals, DuplicateAction, FlowType, HistoryItem, Pnl, TxnRow, Use } from './ledger';
 import { OPEN_LABELS, categoryFits } from './ledger';
 
 export const ICON_PATHS = {
@@ -256,13 +256,13 @@ export function categoryGroup(c: Pick<Category, 'scope' | 'kind'>): string {
   return `${c.scope === 'personal' ? 'Personal' : 'Business'} ${c.kind === 'income' ? 'income' : 'expenses'}`;
 }
 /**
- * F4: the categories a picker offers, in order: not archived (except the one already set),
- * and, when a use is given, only those that fit it.
+ * F4: the categories a picker offers, in order: not archived, and, when a use is given, only those
+ * that fit it. The one already set is always listed, so a picker never shows a row as blank.
  */
 export function categoryChoices(cats: Category[], use?: Use, current?: number | null): Category[] {
   const order = (c: Category) => (c.kind === 'transfer' ? 4 : (c.scope === 'personal' ? 2 : 0) + (c.kind === 'income' ? 0 : 1));
   return cats
-    .filter((c) => (!c.archived || c.id === current) && (!use || categoryFits(use, c)))
+    .filter((c) => c.id === current || (!c.archived && (!use || categoryFits(use, c))))
     .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
 }
 
@@ -277,11 +277,19 @@ export function balanceLine(b: BalanceRecord | null): string | null {
 }
 
 /** F2: a history interval's plain label. */
-export const HISTORY_STATE_LABEL: Record<'unknown_start' | 'gap' | 'invalidated', string> = {
+export const HISTORY_STATE_LABEL: Record<'provider_limited' | 'unknown_start' | 'gap' | 'invalidated', string> = {
+  provider_limited: 'Before the bank’s history window',
   unknown_start: 'Before the first transaction received',
   gap: 'Sync missed',
   invalidated: 'Checked statement changed',
 };
+
+/** F2: a History row's label: why the interval isn't known, and its dates with years. */
+export function historyItemText(h: HistoryItem): string {
+  const label = h.reason === 'download_not_finished' ? 'Bank history download not finished'
+    : h.reason === 'entered_by_hand' ? 'Entered by hand' : HISTORY_STATE_LABEL[h.state];
+  return `${label} · ${h.from_date ? `${shortDate(h.from_date, true)} to ${shortDate(h.to_date, true)}` : `Up to ${shortDate(h.to_date, true)}`}`;
+}
 
 /** F2: the report's note for months whose history isn't complete. Null when every month is. */
 export function incompleteHistoryLine(p: Pnl): string | null {
