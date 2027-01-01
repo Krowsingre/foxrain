@@ -110,11 +110,18 @@ CREATE TABLE IF NOT EXISTS duplicate_decisions (
   -- The other row as it was when you decided; a change to either side asks again.
   decided_other_amount_cents  INTEGER,
   decided_other_description   TEXT,
+  decided_key           TEXT,
+  decided_other_key     TEXT,
   source                TEXT NOT NULL CHECK (source IN ('you', 'legacy')),
   superseded_at         TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_dup_decision_active ON duplicate_decisions(transaction_id) WHERE superseded_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_dup_decision_other ON duplicate_decisions(other_transaction_id);
+
+CREATE TABLE IF NOT EXISTS ledger_meta (
+  key    TEXT PRIMARY KEY,
+  value  TEXT
+);
 `;
 
 /** Columns that databases from before 0.7.2 may lack, as 0.7.2 added them on open. */
@@ -187,8 +194,9 @@ export const MIGRATIONS: Migration[] = [
   {
     // Version 3 (1A): account identity, kept duplicate decisions, per-bank freshness.
     // New tables and columns only; no existing value changes. duplicate_of, the
-    // matcher's suggestion, is recomputed by account identity at the next sync or
-    // decision, not here, so opening the books changes nothing in transactions.
+    // matcher's suggestion, is rebuilt by account identity right after the verified
+    // upgrade (rebuildSuggestions), so the first report already uses it.
+    // Edited before release (audit of 1A, findings 2 and 3): 0.9.0 never shipped.
     to: 3,
     up: (db) => {
       db.exec(SCHEMA_V3_ADDITIONS);
@@ -216,6 +224,13 @@ export const MIGRATIONS: Migration[] = [
           decided_other_amount_cents = (SELECT amount_cents FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id),
           decided_other_description = (SELECT description FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id)
          WHERE other_transaction_id IS NOT NULL;
+        UPDATE duplicate_decisions SET
+          decided_key = (SELECT x.date || '|' || x.amount_cents || '|' || COALESCE(x.merchant, '') || '|' || COALESCE(x.description, '') || '|' || x.pending
+                           FROM transactions x WHERE x.transaction_id = duplicate_decisions.transaction_id),
+          decided_other_key = (SELECT x.date || '|' || x.amount_cents || '|' || COALESCE(x.merchant, '') || '|' || COALESCE(x.description, '') || '|' || x.pending
+                           FROM transactions x WHERE x.transaction_id = duplicate_decisions.other_transaction_id);
+        -- The matcher's suggestions are rebuilt on the first writable open, before the first report.
+        INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('rebuild_suggestions', '1');
       `);
 
       // Every decision from before 0.9 is carried over (counted before duplicate_of is recomputed).

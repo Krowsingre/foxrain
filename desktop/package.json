@@ -13,7 +13,7 @@
     "postinstall": "electron-builder install-app-deps",
     "dist:win": "electron-vite build && electron-builder --win --publish never",
     "release:win": "electron-vite build && electron-builder --win --publish always",
-    "test": "tsx --test test/ledger.test.ts test/safe-upgrade.test.ts test/start-without-server.test.ts test/phase-1a.test.ts"
+    "test": "tsx --test test/ledger.test.ts test/safe-upgrade.test.ts test/start-without-server.test.ts test/phase-1a.test.ts test/audit-1a-fixes.test.ts"
   },
   "dependencies": {
     "better-sqlite3-multiple-ciphers": "^13.2.0",

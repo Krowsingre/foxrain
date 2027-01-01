@@ -18,3 +18,22 @@ export function readSettings(dir: string): Settings | null {
 export function serverConfigured(dir: string): boolean {
   return !!readSettings(dir) && existsSync(join(dir, 'app-token'));
 }
+
+/**
+ * Checks what Setup saves: a https:// address (or localhost) and a non-empty token,
+ * both trimmed. Nothing is saved when either is missing, so setup can't get stuck.
+ */
+export function checkSetup(serverUrl: string, token: string): { origin: string; token: string } {
+  const address = (serverUrl ?? '').trim();
+  const t = (token ?? '').trim();
+  if (!address) throw new Error('Enter the server address.');
+  if (!t) throw new Error('Enter the app token.');
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    throw new Error('Enter the server address, starting with https://');
+  }
+  if (url.protocol !== 'https:' && url.hostname !== 'localhost') throw new Error('Server address must start with https://');
+  return { origin: url.origin, token: t };
+}

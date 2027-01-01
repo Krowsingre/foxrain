@@ -13,7 +13,7 @@ import * as ledger from '../../../shared/ledger';
 import { MIGRATIONS } from './migrations';
 import { MESSAGES, WriteGate } from './safe-upgrade';
 import { failedMessage, openBooks, type Books, type BooksState } from './ledger-startup';
-import { readSettings as readServerSettings, serverConfigured as serverSaved } from './server-settings';
+import { checkSetup, readSettings as readServerSettings, serverConfigured as serverSaved } from './server-settings';
 
 const dataDir = () => app.getPath('userData');
 const file = (name: string) => join(dataDir(), name);
@@ -85,6 +85,9 @@ function startLedger() {
     if (books.state === 'ready' && books.db) {
       db = wrap(books.db);
       gate.open();
+      // After an upgrade: rebuild the matcher's suggestions before the first report.
+      // If this fails, the flag stays and it runs again next open; the books still open.
+      await ledger.rebuildSuggestions(db).catch(() => false);
       return db;
     }
     gate.close(books.message ?? failedMessage(dataDir()));
@@ -137,9 +140,23 @@ function serverConfigured(): boolean {
   return serverSaved(dataDir());
 }
 
+/** The saved app token, or '' when there is none or it can't be read. */
+function savedToken(): string {
+  try {
+    return (readSecret('app-token') ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/** A server address and a readable, non-empty app token are saved. */
+function serverReady(): boolean {
+  return serverConfigured() && savedToken() !== '';
+}
+
 function api(): ledger.Api {
   const settings = readSettings();
-  if (!settings || !existsSync(file('app-token'))) throw new Error('Server not set up yet.');
+  if (!settings || !savedToken()) throw new Error('Server not set up yet.');
   return ledger.createApi(settings.serverUrl, async () => readSecret('app-token'), 'desktop');
 }
 
@@ -149,15 +166,14 @@ function handlers() {
   ipcMain.handle('ledger:status', () => ledgerStatus);
 
   ipcMain.handle('setup:status', () => ({
-    configured: serverConfigured(),
+    configured: serverReady(),
     serverUrl: readSettings()?.serverUrl ?? '',
   }));
 
   ipcMain.handle('setup:save', (_e, serverUrl: string, token: string) => {
-    const url = new URL(serverUrl.trim());
-    if (url.protocol !== 'https:' && url.hostname !== 'localhost') throw new Error('Server address must start with https://');
-    writeFileSync(file('settings.json'), JSON.stringify({ serverUrl: url.origin }));
-    writeSecret('app-token', token.trim());
+    const { origin, token: t } = checkSetup(serverUrl, token);
+    writeFileSync(file('settings.json'), JSON.stringify({ serverUrl: origin }));
+    writeSecret('app-token', t);
   });
 
   ipcMain.handle('bank:linkToken', async () => (await api().createLinkToken()).link_token);
@@ -173,7 +189,7 @@ function handlers() {
   ipcMain.handle('bank:syncAll', async () => ledger.syncAll(await getWritableDb(), api()));
   ipcMain.handle('bank:sync', async (_e, itemId: string) => ledger.syncBank(await getWritableDb(), api(), itemId));
   ipcMain.handle('bank:lastSynced', async () => ledger.lastSynced(await getDb()));
-  ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getWritableDb(), serverConfigured() ? api() : null));
+  ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getWritableDb(), serverReady() ? api() : null));
   ipcMain.handle('bank:list', async () => ledger.banks(await getDb()));
   ipcMain.handle('bank:freshness', async () => ledger.freshness(await getDb()));
   ipcMain.handle('bank:accountSuggestions', async () => ledger.accountSuggestions(await getDb()));
