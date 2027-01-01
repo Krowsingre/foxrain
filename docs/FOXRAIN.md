@@ -1,0 +1,310 @@
+# Foxrain: what it does and what it is meant to do
+
+1 January 2027 · Krowsingre Publishing · Written for another LLM picking up this project with no earlier context.
+
+Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.1** (`main` at `41a322c`). iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
+
+This document has two parts that must not be confused:
+
+- **Part 1, Works today:** features that exist in the code on `main`. Each one was checked against the source files named.
+- **Part 2, Planned, not built:** features that exist only as written plans. None of it is in the code.
+
+Nothing in this document is a feature that is neither in the code nor in a plan. If something isn't listed here, Foxrain doesn't do it and no plan calls for it.
+
+---
+
+## What Foxrain is
+
+A bookkeeping app for one person's business and personal bank accounts. It downloads bank transactions through **Plaid**, keeps them in an **encrypted database on the device**, sorts them into categories, and produces a **business profit and loss report** (Schedule C style) with CSV export.
+
+There is no Foxrain cloud account and no shared database. The only server is the owner's own Cloudflare Worker, which holds the Plaid keys and the bank access tokens.
+
+Three parts:
+
+| Part | Folder | Technology |
+| --- | --- | --- |
+| Windows app | `desktop/` | Electron 45, React, electron-vite, `better-sqlite3-multiple-ciphers`, electron-updater |
+| iPhone app | `app/` | Expo SDK 58, React Native, `expo-sqlite` (SQLCipher), `react-native-plaid-link-sdk` |
+| Bank-link server | `server/` | Cloudflare Worker with a D1 database |
+| Shared ledger logic | `shared/ledger.ts`, `shared/format.ts` | Used by both apps |
+
+---
+
+# Part 1 · Works today
+
+## 1. Bank-link server (`server/src/index.ts`)
+
+- Routes, all `POST`, each requiring the app token (compared by SHA-256 hash):
+  - `/link-token`: makes a Plaid Link token (product `transactions`, country US, `days_requested` 730).
+  - `/exchange`: swaps Plaid's public token for an access token and stores it.
+  - `/sync`: calls Plaid `/transactions/sync` with the cursor the app sends and returns the pages. The app, not the server, keeps the cursor.
+  - `/remove`: calls Plaid `/item/remove` and deletes the stored token.
+- `GET /.well-known/apple-app-site-association` is served when `APPLE_APP_ID` is set (for the iPhone's bank OAuth return).
+- Access tokens are encrypted with AES-GCM using the `TOKEN_KEY` secret and stored in the D1 `items` table. The Worker creates that table itself.
+- Secrets live only in Cloudflare: `PLAID_CLIENT_ID`, `PLAID_SECRET`, `APP_TOKEN`, `TOKEN_KEY`. Defaults to the Plaid **sandbox**.
+- `server/dashboard/foxrain-worker.js` is a paste-ready build for setting the Worker up in the Cloudflare dashboard without a command line.
+
+## 2. The ledger (`shared/ledger.ts`)
+
+Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's sign: positive is money out.
+
+### Syncing
+- `syncItem` downloads every page for one bank. In one database transaction it then:
+  - upserts accounts (name, type, mask, current balance) and transactions (date, amount, merchant, description, pending, Plaid's category codes);
+  - carries your category, business/personal choice, note and duplicate decision from a pending transaction to its posted version;
+  - deletes transactions Plaid removed;
+  - saves the cursor;
+  - runs duplicate detection, your rules and Plaid category matching.
+- `syncAll` syncs every bank. One bank failing doesn't stop the others, and the error is saved on that bank.
+- Syncing only happens when you press **Sync** or **Sync all**, or when you link a bank. There is no background or scheduled sync.
+
+### Categories
+- There are 21 starter categories, each with a kind (income, expense or transfer) and a Schedule C line. Examples are Sales / revenue (Line 1), Car & truck (Line 9), Meals (Line 24b), plus Transfer between accounts and Credit card payment.
+- You can add categories (name and kind).
+- Every transaction has one category, or none. There is no splitting of a transaction in the interface.
+
+### Business or personal
+- Every transaction has a business/personal flag, business by default. Only business transactions count in the report.
+
+### Rules
+- A rule is match text plus a category. A transaction whose merchant or description contains the text (ignoring case) gets the category, if it has none yet. The highest priority rule wins, then the newest.
+- Before you add a rule, it shows how many uncategorized transactions it would fill.
+- Rules are deleted from the Rules page.
+
+### Auto sort
+- The **Auto sort** button runs your rules first, then matches Plaid's category codes to starter categories using `PLAID_CATEGORY_MAP`.
+  - The map is a list of regular expressions, for example `^TRAVEL` becomes Travel and `CREDIT_CARD_PAYMENT` becomes Credit card payment. Groceries, wages, medical and similar codes are deliberately left unsorted.
+  - An income category is never given to money going out.
+- It never replaces a category that is already set.
+- A bank synced before Foxrain stored Plaid's codes is downloaded again once, to get them.
+- Each category records where it came from: `you`, `rule` or `plaid`.
+
+### Duplicates
+- Foxrain flags a possible duplicate when two transactions have the same account name and last four digits, the same date, amount, merchant, description and pending state. This catches the same bank linked twice.
+- One copy is kept, either the one already kept or the one imported first. The others point to it.
+- Possible duplicates are hidden from the ledger and wait in **Review**. There you can:
+  - **Confirm duplicate:** it stays out of reports.
+  - **Keep both charges:** it is never flagged again.
+  - **Restore** (on a confirmed duplicate in the transaction sheet): back to Review as a possible duplicate.
+  - In Preferences, each confirmed duplicate has a **Restore** button that keeps both charges.
+
+### Profit and loss
+- The report counts transactions that are all of these: business, posted (not pending), not a duplicate, and in an income or expense category. Transfers are left out.
+- For a date range it shows:
+  - income and expense lines by category, with counts;
+  - totals and net profit;
+  - the uncategorized business money in and out, which is not in the totals;
+  - how many transactions were left out and why: personal, pending, duplicates and transfers.
+- Daily income and expense totals feed the summary chart.
+- Clicking a category line opens the ledger filtered to exactly those transactions.
+
+### CSV export
+- **Report CSV:** exactly the rows in the profit and loss for the period. Its totals match the report to the cent.
+- **Filtered list CSV:** the rows in the current ledger filter (Windows only).
+- Columns: Date, Merchant, Description, Account, Amount, Category, Tax line, Business, Pending, Status.
+- Every field is quoted, and text starting with `=`, `+`, `-` or `@` is neutralised against spreadsheet formulas.
+
+### Removing a bank
+- **Remove** disconnects the bank at Plaid through the server and **deletes its accounts and transactions** from the device, after a confirmation. This is destructive. There is no archive or undo.
+
+### Tables that exist but have no interface
+- `transaction_splits` and `receipts` exist in the schema, and sync and Remove maintain them. No screen creates or shows splits or receipts.
+
+## 3. Windows app (`desktop/`)
+
+### First run
+- The **Connect to your server** screen asks for the Worker address and the app token.
+- The token and the database key are encrypted with Windows DPAPI (Electron `safeStorage`).
+
+### Where data lives
+- Everything is in `%APPDATA%\Foxrain`:
+  - `foxrain.db` is the encrypted ledger;
+  - `db.key` and `app-token` are DPAPI-encrypted;
+  - `settings.json` and `prefs.json`;
+  - the `snapshots` folder holds upgrade copies.
+
+### Screens
+The left menu holds Ledger, Review (with a count), Reports, Rules, Banks and Preferences. Clicking the logo or pressing Ctrl+\ folds the menu, and the app remembers that choice. The footer reads "Krowsingre Publishing".
+
+- **Ledger:**
+  - Tabs: All, Business, Personal. Search box.
+  - **Find transactions** filters: category (including Uncategorized), one account or all of a bank's accounts, and sort order. Clicking a report line opens the ledger limited to the rows in profit and loss.
+  - Columns you can sort by: Date, Description, Category, Account, Amount.
+  - Period picker (months or a custom range), Sync all, Export CSV.
+- **Transaction dialog:** category, Business/Personal, note, and the duplicate actions. Then **Save changes**.
+- **Review:** tabs for All, Uncategorized and Duplicates, with search and Auto sort.
+- **Reports:** profit and loss summary and lines, Export CSV, and a link to unresolved Review items.
+- **Rules:** your rules and categories, plus **New rule** (with its preview count) and **New category**.
+- **Banks:**
+  - **Link bank** opens Plaid's web Link; bank logins open in a pop-up.
+  - For each bank: its accounts, number of transactions, when it last synced or its last error, Sync or Retry, and Remove.
+- **Preferences:**
+  - Updates: **Update on launch** and **Check for updates**, showing "Current version".
+  - Server settings.
+  - Confirmed duplicates, each with a Restore button.
+  - About.
+
+### Updates
+- The app checks GitHub Releases through electron-updater.
+- With Update on launch on (the default), an update found within 4 seconds of opening is downloaded and installed silently. The app then reopens and says "Updated to x".
+- An update found later shows **Update to x** in the menu.
+- If a check made at launch fails, for example with no internet, nothing is shown.
+
+### Safe upgrades (Phase 0, released in 0.8.0 and 0.8.1)
+Code: `desktop/src/main/safe-upgrade.ts`, `migrations.ts`, `ledger-startup.ts`.
+
+- **Before any change to the database layout:**
+  - Foxrain makes an encrypted snapshot with `VACUUM INTO` and flushes it to disk.
+  - It records every table's row count and SHA-256 hash.
+  - It writes a progress marker, `foxrain-upgrade.json`, safely to disk.
+- **The upgrade itself:**
+  - It runs in one exclusive transaction.
+  - It is checked, then checked again through a fresh read-only connection.
+- **If anything fails, or the app is killed partway:**
+  - The next launch reads the marker first.
+  - It restores from a staged copy of the snapshot. Restoring can be repeated safely after a crash at any step.
+- **While upgrading:**
+  - A write gate blocks all of Foxrain's own writes.
+  - Only one copy of Foxrain can run.
+- Versions are numbered:
+  - Version 1 is the 0.7.2 layout, frozen as a literal copy.
+  - Version 2 adds the starter categories to an empty table.
+  - Books saved by a newer Foxrain aren't opened. The notice says to update Foxrain.
+- **If the books can't be opened safely,** a notice says so. It says nothing was deleted and where the books and copies are. The app stays read-only rather than failing.
+- The newest 3 snapshots are kept.
+- Tested by 62 tests on the real encrypted driver, on Linux and Windows CI. They include killing a real process at 12 upgrade points and 11 restore points.
+
+## 4. iPhone app (`app/`)
+
+- **Not distributed.** Builds need Apple credentials, and TestFlight isn't set up.
+- **Face ID or passcode unlock** (`expo-local-authentication`) on opening. It locks again whenever the app goes to the background.
+- The ledger is encrypted with SQLCipher. Its random key is stored in the iOS Keychain, readable only while the device is unlocked, on this device only.
+- The same five destinations as Windows: Ledger, Review, Reports, Rules and Banks, plus Preferences.
+  - They cover the same ledger features: filters, transaction sheet, Auto sort, rules and categories, and link, sync and remove a bank.
+  - Bank login uses Plaid's native Link SDK.
+- The Report CSV is shared through the iOS share sheet. There is no filtered-list CSV.
+- Preferences has the app token, Confirmed duplicates with Restore (keeps both charges), and About. There is no in-app updater.
+- **Not protected by Phase 0.** The iPhone still applies the schema and `prepareLedger` directly on every open. It stays that way until its encrypted driver passes the same checks.
+- `app/src/config.ts` holds a placeholder server address that must be set before building.
+
+## 5. What Foxrain does not do today
+
+These aren't in the code. Some of them are planned (Part 2).
+
+- There's no sync between devices, and no backup. Each device keeps its own books, and both apps say so.
+- There's no import, export or backup to iCloud, OneDrive or any file except CSV.
+- There's no CSV or OFX import.
+- There's no bank reconciliation against statements.
+- There's no transaction splitting and no receipts in the interface.
+- There are no profiles, savings goals or budgets.
+- Transfers aren't paired, refunds aren't detected, and currency isn't handled. Amounts are treated as USD.
+- There are no Plaid webhooks, so nothing updates in the background.
+- Nothing can be disconnected or archived without deleting its data.
+
+---
+
+# Part 2 · Planned, not built
+
+These plans are written and audited by a separate reviewer LLM. The owner, embre, approves each stage. **Nothing in this part may be built until embre says so in their own words.** After Phase 0, embre said not to code later phases yet.
+
+| Plan | File | Status |
+| --- | --- | --- |
+| Next-phase plan, revision 5 | [`docs/plans/2026-12-25-next-phase-plan.md`](plans/2026-12-25-next-phase-plan.md) on `main` | Merged. Phase 0 built and released. The rest isn't built. |
+| Profiles plan, revision 5 | `docs/plans/2026-12-29-profiles-plan.md`, branch `claude/profiles-plan`, draft PR #11 | Plan only, awaiting audit |
+| Savings goals plan, revision 8 | `docs/plans/2026-12-28-savings-goals-plan.md`, branch `claude/savings-goals-plan`, draft PR #10 | Plan only, awaiting audit |
+
+The plans are the authority. What follows is a summary. Where it differs from a plan, the plan wins.
+
+## Build order
+
+1. Phase 0, safe upgrades. **Done.**
+2. Phase 1A, fix wrong totals.
+3. Phase 1B, classification you can trust.
+4. Profiles foundations F1 to F4, then profiles P1 to P5.
+5. Savings goals G2 to G4.
+6. Alongside or after those: Phase 2B backup, then 2A disconnect, then the Phase 3 bookkeeping releases. 2C cross-device sync is research only.
+
+## Phase 1A · Fix wrong totals
+- **Permanent account identity.** Accounts are matched by Plaid account ID, then by persistent ID. Name and last four digits are only a suggestion you confirm.
+- **Duplicate reporting, approved as option A:** the headline totals leave out possible duplicates. Income and expenses each also show the duplicate amount and the total including it. The report is marked **Provisional** until they are reviewed.
+- New report CSV columns: included, reason for exclusion, income and expense contribution, currency, classification source, duplicate status, and review needed. A test rebuilds every total from the CSV alone.
+- Duplicate decisions are kept even when the bank changes a transaction. Older decisions with no recorded pair keep a legacy state. An "orphaned duplicate" state covers the kept copy being removed by the bank.
+- A category you cleared stays cleared through pending-to-posted and automatic sorting.
+- Rule preview and applying a rule use the same code.
+- Each bank shows how fresh its data is.
+
+## Phase 1B · Classification you can trust
+- Each transaction's use is Business, Personal or **Needs a decision**. Accounts get a default. Historical choices are kept as legacy and never silently rewritten.
+- Transfers between your own accounts are **suggested** for pairing and confirmed by you. Rejections are remembered, and only confirmed pairs are exclusive.
+- Refunds are suggested, with their own source. Partial and multiple refunds and refunds in a later period are covered.
+- Warnings when a report is incomplete.
+- Currency is stored per transaction, with states for confirmed USD, confirmed foreign, unknown and waiting for backfill. Existing history comes with a preview and manual confirmation, and last reports are kept for reference.
+
+## Phase 2B · Encrypted backup and verified restore
+- A portable backup that opens with its password alone, on another Windows profile or on iPhone. This must be proven before any interface is built.
+- Backup and restore use an explicit list of tables. Secrets and live sync cursors are left out, but coverage evidence is kept.
+- You see a preview before a restore, and the restore goes into a fresh schema.
+
+## Phase 2A · Disconnect, archive, reconnect
+- Disconnecting a bank keeps its history, and archived accounts stay in reports.
+- Reconnecting matches the account's permanent identity and handles overlapping history, changed descriptions and dates, and identical real purchases, without inflating totals or losing your decisions.
+
+## Phase 2C · Cross-device sync
+- Research only. It needs its own specification and randomized failure testing first.
+- The starting direction is change records with causal ordering, no wholesale replacement, and conflicts kept in history. It must also address the sync failures seen in The Bound Vigil.
+
+## Phase 3 · Bookkeeping completeness
+Each release needs its own audited specification first:
+
+- 3.1 Reconciliation against statements
+- 3.2 Transaction splits
+- 3.3 Receipts
+- 3.4 Complete exports
+- 3.5 CSV and OFX import
+
+## Profiles (PR #11)
+embre's request: multiple profiles under a single user, named by the user, each tied to certain bank accounts. Profiles can overlap, and there is a master profile.
+
+- **Decided by embre:**
+  - There is **one ledger**, seen through profiles.
+  - Profiles come **before** savings goals.
+  - A built-in **Master** profile holds every account once. It can't be edited or deleted.
+  - Profile totals are never added together. Only Master is the overall figure.
+  - Each account in a profile has a filter: All (the default), Business only, or Personal only.
+  - On a shared card, unmarked transactions wait in Review, and totals are provisional.
+  - **Ask** is recommended, but a saved default is never changed without you.
+  - Each profile has its own dashboard, reports, preferences and goals.
+  - Money crossing a profile boundary shows as **Moved in** or **Moved out**. It is never income or spending in Master.
+  - You start with Master only. Business and Personal are optional templates.
+  - A new profile shows its accounts' **whole past history** (decided 1 January 2027).
+- **Foundations built first:**
+  - F1, flow types: earned income, spending, financing, internal transfers and owner draws.
+  - F2, account coverage: intervals backed by evidence. A month only counts when its coverage is complete.
+  - F3, balances with freshness.
+  - F4, business and personal categories.
+- Removing a bank is unavailable in the profiles release until Phase 2A.
+
+## Savings goals (PR #10)
+embre's request: set a financial goal. Foxrain uses your real income and spending to suggest a reasonable target, with three plans from the tightest to the easiest.
+
+- Each goal belongs to a profile, and is funded from a chosen funding source.
+- Savings capacity comes from whole monthly figures, using the 25th percentile by nearest rank. Irregular bills get a monthly provision, counted once.
+- The three plans are applied month by month and always ordered from most to least effort. Each shows its finish date. A separate deadline plan is worked out if needed.
+- Progress keeps estimated, set-aside and balance-based money apart. Money can't be promised to two goals:
+  - overlapping funding sources must share one pool;
+  - a recurring transfer counts against its source and only up to what the source can support.
+- Tier percentages are starting points you can edit. Spending you protect is never cut.
+- Goals are stored only after Phase 2B. They stay on one device until 2C.
+
+---
+
+## Working rules for this repository
+
+- **UI wording (embre, firm):** plain, literal labels, with no flavour text or cute names. For example: "Update on launch", "Check for updates", "Current version".
+- **Secrets:** never commit them. Plaid keys and tokens live only in Cloudflare.
+- **Releases:**
+  - Bump `desktop/package.json`, merge to `main`, then run the **Release Windows app** workflow (`release.yml`, `workflow_dispatch`).
+  - It tags `v<version>` and publishes the installer, blockmap and `latest.yml`.
+- **Approvals:**
+  - Merges and releases need embre's explicit approval.
+  - Audits come from another LLM. Check each finding against the code before acting on it.
