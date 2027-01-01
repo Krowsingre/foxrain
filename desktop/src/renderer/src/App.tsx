@@ -4,7 +4,7 @@ import type {
   FlowType, HistoryItem, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
 } from '../../../../shared/ledger';
 import { FLOW_LABELS, autoSortText, freshnessText, provisionalText } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, HISTORY_STATE_LABEL, incompleteHistoryLine } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, HISTORY_STATE_LABEL, incompleteHistoryLine, balanceLine } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -1530,6 +1530,7 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
                   return (
                     <div key={a.account_id} className="account-use">
                       <span>{label}</span>
+                      {balanceLine(a.balance) && <small>{balanceLine(a.balance)}</small>}
                       <label>
                         New transactions
                         <select aria-label={`New transactions on ${label}`} value={a.default_use} onChange={(e) => setDefault(a.account_id, e.target.value as AccountUse)}>

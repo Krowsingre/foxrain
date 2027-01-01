@@ -1,6 +1,6 @@
 // Formatting, colors, icon paths and chart math shared by the Windows and iPhone
 // apps. Matches design/approved (Krowsingre Publishing). No UI framework code here.
-import type { AccountUse, Category, CategoryKind, CurrencyState, DayTotals, DuplicateAction, FlowType, Pnl, TxnRow, Use } from './ledger';
+import type { AccountUse, BalanceRecord, Category, CategoryKind, CurrencyState, DayTotals, DuplicateAction, FlowType, Pnl, TxnRow, Use } from './ledger';
 import { OPEN_LABELS } from './ledger';
 
 export const ICON_PATHS = {
@@ -237,6 +237,16 @@ export function typeFits(t: FlowType, row: TxnRow) {
   if (t === 'owner_draw') return transferish;
   if (t === 'transfer') return true;
   return ['earned_income', 'refund', 'financing_in'].includes(t) ? row.amount_cents < 0 : row.amount_cents > 0;
+}
+
+/** F3: a bank account's last balance, as one line. Null when none has been received. */
+export function balanceLine(b: BalanceRecord | null): string | null {
+  if (!b) return null;
+  const parts = [b.current_cents == null ? 'Balance not given' : `Balance ${money(b.current_cents)}`];
+  if (b.available_cents != null) parts.push(`Available ${money(b.available_cents)}`);
+  if (b.currency_code && b.currency_code !== 'USD') parts.push(b.currency_code);
+  parts.push(b.source_as_of ? `as of ${shortDate(b.source_as_of.slice(0, 10))}` : 'Bank didn’t say how current this is');
+  return parts.join(' · ');
 }
 
 /** F2: a history interval's plain label. */

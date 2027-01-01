@@ -14,7 +14,7 @@ import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
-  MANUAL_KIND_LABEL, entryKey, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, HISTORY_STATE_LABEL, incompleteHistoryLine,
+  MANUAL_KIND_LABEL, entryKey, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, HISTORY_STATE_LABEL, incompleteHistoryLine, balanceLine,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -845,6 +845,7 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
                 const label = accountLabel({ account_name: a.name, account_mask: a.mask });
                 return (
                   <View key={a.account_id} style={{ gap: 4 }}>
+                    {balanceLine(a.balance) && <P small>{label} · {balanceLine(a.balance)}</P>}
                     <Choice<AccountUse> label={`New transactions on ${label}`} value={a.default_use}
                       options={(['business', 'personal', 'ask'] as const).map((u) => ({ value: u, label: ACCOUNT_USE_LABEL[u] }))}
                       onChange={(u) => ctx.run('', async () => { await books.setDefaultUse(a.account_id, u); ctx.toast(`New transactions: ${ACCOUNT_USE_LABEL[u]}`); })} />

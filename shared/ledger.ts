@@ -10,7 +10,15 @@ export type PlaidAccount = {
   mask: string | null;
   type: string;
   subtype: string | null;
-  balances: { current: number | null };
+  balances: {
+    current: number | null;
+    /** F3: either may be missing; a missing value stays null, never $0. */
+    available?: number | null;
+    iso_currency_code?: string | null;
+    unofficial_currency_code?: string | null;
+    /** When the bank last updated it, if it said. */
+    last_updated_datetime?: string | null;
+  };
   /** Stable across re-links where Plaid provides it (not every bank or account type). */
   persistent_account_id?: string | null;
 };
@@ -861,6 +869,10 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
           await assignLedgerAccount(db, a.account_id);
         }
       }
+      // F3: the last balance each account was sent this sync, with its source and the bank's own time.
+      const latest = new Map<string, PlaidAccount>();
+      for (const r of pages) for (const a of r.accounts) latest.set(a.account_id, a);
+      for (const a of latest.values()) await recordBalance(db, a, 'transactions_sync');
       const defaults = new Map((await db.all<{ account_id: string; default_use: AccountUse }>(
         'SELECT account_id, default_use FROM accounts WHERE item_id = ?', item_id)).map((a) => [a.account_id, a.default_use]));
       for (const t of upserts) {
@@ -2544,7 +2556,7 @@ export async function transactionsCsv(db: LedgerDb, from: string, to: string): P
 
 // ---- linked banks --------------------------------------------------------------
 
-export type BankAccount = { account_id: string; name: string; mask: string | null; type: string | null; subtype: string | null; default_use: AccountUse };
+export type BankAccount = { account_id: string; name: string; mask: string | null; type: string | null; subtype: string | null; default_use: AccountUse; balance: BalanceRecord | null };
 export type BankRow = {
   item_id: string;
   institution_name: string | null;
@@ -2565,8 +2577,10 @@ export async function banks(db: LedgerDb): Promise<BankRow[]> {
             (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.account_id = t.account_id WHERE a.item_id = b.item_id) AS transactions
        FROM bank_items b WHERE b.item_id <> 'manual' ORDER BY b.linked_at`,
   );
-  const accts = await db.all<BankAccount & { item_id: string }>('SELECT account_id, item_id, name, mask, type, subtype, default_use FROM accounts ORDER BY name, mask');
-  return rows.map((r) => ({ ...r, account_list: accts.filter((a) => a.item_id === r.item_id) }));
+  const accts = await db.all<Omit<BankAccount, 'balance'> & { item_id: string }>('SELECT account_id, item_id, name, mask, type, subtype, default_use FROM accounts ORDER BY name, mask');
+  const withBalance: (BankAccount & { item_id: string })[] = [];
+  for (const a of accts) withBalance.push({ ...a, balance: await latestBalance(db, a.account_id) });
+  return rows.map((r) => ({ ...r, account_list: withBalance.filter((a) => a.item_id === r.item_id) }));
 }
 
 /** When any bank last synced on this device (SQLite UTC time), or null. */
@@ -3589,4 +3603,59 @@ export async function checkStatement(db: LedgerDb, s: StatementCheck, now: Date 
     `UPDATE coverage_intervals SET superseded_at = datetime('now') WHERE state = 'invalidated' AND superseded_at IS NULL
         AND ledger_account_id = ? AND from_date >= ? AND to_date <= ?`, s.ledger_account_id, s.from, s.to);
   return { matched: true };
+}
+
+// ---- F3 · balance records ---------------------------------------------------------------------
+// Each balance received, with its source and how current the bank said it was. Nulls stay null.
+
+export type BalanceRecord = {
+  current_cents: number | null;
+  available_cents: number | null;
+  currency_code: string | null;
+  observed_at: string;
+  source: 'transactions_sync' | 'balance_get';
+  /** The bank's own time for the figure, or null when it didn't say. */
+  source_as_of: string | null;
+};
+
+/** A balance is fresh for allocating money only when the bank said it's under this old. */
+export const BALANCE_FRESH_HOURS = 24;
+
+async function recordBalance(db: LedgerDb, a: PlaidAccount, source: BalanceRecord['source']) {
+  const b = a.balances;
+  const cents = (v: number | null | undefined) => (v == null ? null : toCents(v));
+  await db.run(
+    `INSERT INTO account_balances (ledger_account_id, account_id, current_cents, available_cents, currency_code, observed_at, source, source_as_of)
+     VALUES ((SELECT ledger_account_id FROM accounts WHERE account_id = ?), ?, ?, ?, ?, ?, ?, ?)`,
+    a.account_id, a.account_id, cents(b.current), cents(b.available), b.iso_currency_code ?? b.unofficial_currency_code ?? null,
+    new Date().toISOString(), source, b.last_updated_datetime ?? null);
+}
+
+/** The last balance received for a Plaid account, or null. */
+export async function latestBalance(db: LedgerDb, account_id: string): Promise<BalanceRecord | null> {
+  return db.get<BalanceRecord>(
+    'SELECT current_cents, available_cents, currency_code, observed_at, source, source_as_of FROM account_balances WHERE account_id = ? ORDER BY id DESC LIMIT 1',
+    account_id);
+}
+
+/** Every balance a permanent account has had, newest first, across reconnects. */
+export function balanceHistory(db: LedgerDb, ledger_account_id: number): Promise<(BalanceRecord & { account_id: string })[]> {
+  return db.all<BalanceRecord & { account_id: string }>(
+    'SELECT account_id, current_cents, available_cents, currency_code, observed_at, source, source_as_of FROM account_balances WHERE ledger_account_id = ? ORDER BY id DESC',
+    ledger_account_id);
+}
+
+/** Fresh only when the bank's own time is given and recent. Foxrain's receiving time never counts. */
+export function balanceFresh(b: BalanceRecord | null, now: Date = new Date()): boolean {
+  if (!b?.source_as_of) return false;
+  const t = Date.parse(b.source_as_of);
+  return Number.isFinite(t) && now.getTime() - t <= BALANCE_FRESH_HOURS * 3_600_000 && t <= now.getTime() + 60_000;
+}
+
+/** F3: only depository accounts in confirmed US dollars can hold savings. Credit, loan and investment balances never do. */
+export async function savingsEligible(db: LedgerDb, account_id: string): Promise<boolean> {
+  const a = await db.get<{ type: string | null; source: string; currency_code: string | null }>('SELECT type, source, currency_code FROM accounts WHERE account_id = ?', account_id);
+  if (!a || a.type !== 'depository') return false;
+  if (a.source === 'manual') return (a.currency_code ?? 'USD') === 'USD';
+  return (await latestBalance(db, account_id))?.currency_code === 'USD';
 }
