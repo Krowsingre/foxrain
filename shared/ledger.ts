@@ -1226,13 +1226,20 @@ export type ManualAccount = {
 };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** A real calendar date in YYYY-MM-DD: 2027-13-01 and 2027-02-30 are refused (Codex review on #25). */
+const isDate = (d: string | null | undefined): d is string => {
+  if (!d || !DATE_RE.test(d)) return false;
+  const [y, m, day] = d.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, day));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === day;
+};
 const newId = async (db: LedgerDb) => `manual-${(await db.get<{ id: string }>('SELECT lower(hex(randomblob(16))) AS id'))!.id}`;
 
 function checkAccountInput(a: ManualAccountInput) {
   if (!a.name.trim()) throw new Error('Account name is empty.');
   if (!['cash', 'bank', 'card'].includes(a.kind)) throw new Error('Choose cash, bank or card.');
   if (a.opening_balance_cents != null && !Number.isInteger(a.opening_balance_cents)) throw new Error('Opening balance is not an amount.');
-  if (a.opening_balance_cents != null && !(a.opening_balance_date && DATE_RE.test(a.opening_balance_date)))
+  if (a.opening_balance_cents != null && !isDate(a.opening_balance_date))
     throw new Error('An opening balance needs its date.');
 }
 
@@ -1306,7 +1313,7 @@ export type ManualEntryInput = {
 };
 
 function checkEntry(e: Pick<ManualEntryInput, 'date' | 'amount_cents' | 'direction' | 'description'>) {
-  if (!DATE_RE.test(e.date)) throw new Error('Date must be YYYY-MM-DD.');
+  if (!isDate(e.date)) throw new Error('Enter a real date, as YYYY-MM-DD.');
   if (!Number.isInteger(e.amount_cents) || e.amount_cents <= 0) throw new Error('Amount must be more than 0.');
   if (e.direction !== 'in' && e.direction !== 'out') throw new Error('Choose money in or money out.');
   if (!e.description.trim()) throw new Error('Description is empty.');
@@ -1352,6 +1359,9 @@ export function addManualEntry(db: LedgerDb, e: ManualEntryInput): Promise<strin
     await db.transaction(async () => {
       if (e.transfer_account_id) {
         if (e.transfer_account_id === e.account_id) throw new Error('Choose a different account for the other side.');
+        const [from, to] = [await manualAccount(db, e.account_id), await manualAccount(db, e.transfer_account_id)];
+        if ((from.currency_code ?? 'USD') !== (to.currency_code ?? 'USD'))
+          throw new Error('A transfer needs both accounts in the same currency.');
         const cat = await db.get<{ id: number }>('SELECT id FROM categories WHERE name = ?', TRANSFER_CATEGORY);
         if (!cat) throw new Error(`The category "${TRANSFER_CATEGORY}" is missing.`);
         const mine = await insertEntry(db, e.entry_key, e.account_id, e, signed, null, null);
@@ -1365,8 +1375,19 @@ export function addManualEntry(db: LedgerDb, e: ManualEntryInput): Promise<strin
       const cat = e.category_id ?? null;
       id = await insertEntry(db, e.entry_key, e.account_id, e, signed, cat, cat == null ? null : 'you');
     });
-    if (linkId != null) await confirmTransfer(db, linkId);
-    else {
+    if (linkId != null) {
+      try {
+        await confirmTransfer(db, linkId);
+      } catch (err) {
+        // Nothing half-saved: remove both sides and their link, so a retry starts clean (Codex review on #25).
+        await db.transaction(async () => {
+          const l = await db.get<{ out_id: string; in_id: string }>('SELECT out_id, in_id FROM transfer_links WHERE id = ?', linkId);
+          await db.run('DELETE FROM transfer_links WHERE id = ?', linkId);
+          if (l) await db.run("DELETE FROM transactions WHERE origin = 'manual' AND transaction_id IN (?, ?)", l.out_id, l.in_id);
+        });
+        throw err;
+      }
+    } else {
       await writeRulePlan(db, await planRules(db));
       await findTransfers(db);
       await findRefunds(db);

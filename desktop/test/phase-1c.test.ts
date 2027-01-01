@@ -286,3 +286,46 @@ test('1C audit: Review, months and duplicate counts include a manual entry exact
   assert.equal((await L.transactions(db, { from: '2026-11-01', to: '2026-11-30' })).filter((r) => r.transaction_id === e).length, 1);
   close();
 });
+
+test('Codex #25: a transfer between accounts in different currencies is refused and leaves nothing behind', async () => {
+  const { db, close } = await books();
+  const usd = await L.addManualAccount(db, { name: 'Cash', kind: 'cash', opening_balance_cents: 10000, opening_balance_date: '2026-12-01', default_use: 'business' });
+  const eur = await L.addManualAccount(db, { name: 'Euros', kind: 'cash', currency_code: 'EUR', default_use: 'business' });
+  const k = key();
+  const entry = { entry_key: k, account_id: usd, date: '2026-12-06', amount_cents: 2000, direction: 'out' as const, description: 'Change money', transfer_account_id: eur };
+  await assert.rejects(L.addManualEntry(db, entry), /same currency/);
+  assert.equal(await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM transactions WHERE origin = 'manual'").then((r) => r?.n), 0);
+  assert.equal(await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transfer_links').then((r) => r?.n), 0);
+  assert.equal((await L.manualAccounts(db)).find((a) => a.account_id === usd)?.balance_cents, 10000, 'balance unchanged');
+  await assert.rejects(L.addManualEntry(db, entry), /same currency/, 'a retry is refused again, not reported as saved');
+  close();
+});
+
+test('Codex #25: a failed transfer confirmation removes both sides and their link', async () => {
+  const { db, close } = await books();
+  const a = await L.addManualAccount(db, { name: 'A', kind: 'cash', default_use: 'business' });
+  const b = await L.addManualAccount(db, { name: 'B', kind: 'cash', default_use: 'business' });
+  // Force the recheck to fail after the rows exist: mark one account's currency as another only at confirm time.
+  const racing: L.LedgerDb = { ...db, get: async (q, ...p) => {
+    if (/FROM transfer_links/.test(q) && /confirmed/.test(q) === false && /out_id = \? AND in_id = \?/.test(q))
+      await db.run("UPDATE transactions SET currency_code = 'EUR', currency_state = 'confirmed_foreign' WHERE account_id = ?", b);
+    return db.get(q, ...p);
+  } };
+  await assert.rejects(L.addManualEntry(racing, { entry_key: key(), account_id: a, date: '2026-12-06', amount_cents: 500, direction: 'out', description: 'Move', transfer_account_id: b }));
+  assert.equal(await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM transactions WHERE origin = 'manual'").then((r) => r?.n), 0);
+  assert.equal(await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transfer_links').then((r) => r?.n), 0);
+  close();
+});
+
+test('Codex #25: entry and opening balance dates must be real calendar dates', async () => {
+  const { db, close } = await books();
+  const cash = await L.addManualAccount(db, { name: 'Cash', kind: 'cash', default_use: 'business' });
+  for (const date of ['2027-13-01', '2027-02-30', '2027-00-10', '2026-11-31']) {
+    await assert.rejects(L.addManualEntry(db, { entry_key: key(), account_id: cash, date, amount_cents: 100, direction: 'out', description: 'x' }), /real date/, date);
+  }
+  const ok = await L.addManualEntry(db, { entry_key: key(), account_id: cash, date: '2028-02-29', amount_cents: 100, direction: 'out', description: 'Leap day' });
+  await assert.rejects(L.updateManualEntry(db, ok, { date: '2027-13-01', amount_cents: 100, direction: 'out', description: 'x' }), /real date/);
+  assert.equal((await L.transactionById(db, ok))?.date, '2028-02-29');
+  await assert.rejects(L.addManualAccount(db, { name: 'Bad', kind: 'cash', opening_balance_cents: 100, opening_balance_date: '2027-02-30', default_use: 'business' }), /needs its date/);
+  close();
+});

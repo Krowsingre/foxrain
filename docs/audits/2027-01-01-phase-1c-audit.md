@@ -45,7 +45,7 @@ Labels: **Reproduced** = run against the real encrypted driver or in the built W
 - Upgrading from version 4 keeps every row a bank row.
 - New for this audit: Review, the months list and the duplicate count each count a manual entry once.
 
-Full suite: 172 of 172. Both typechecks pass.
+Full suite: 175 of 175. Both typechecks pass.
 
 ## 3. Read-path parity (MERGER row 1C, checked one by one)
 
@@ -66,6 +66,13 @@ Full suite: 172 of 172. Both typechecks pass.
 - The 0.10.0 audit fixes (PR 24) apply to manual entries too. A manual transfer is confirmed through the same recheck (same currency, different accounts, both posted). Recategorizing one side reopens it, like a bank pair.
 - The duplicate policy (option A) and the 1B currency rules hold: an entry in a non-USD manual account is confirmed foreign and stays out of the dollar totals.
 - No new steps were added. Linking a manual account to a bank (MERGER §2.4) and overlapping manual and imported money are later rows, and stay off.
+
+## 4a. Review findings (Codex on PR 25)
+
+Both were reproduced. Three tests fail before the fix and pass after it.
+
+- **A transfer between accounts with different currencies** used to save both rows before the recheck refused it. Both balances changed, and a retry reported success. Now the save is refused before anything is written ("A transfer needs both accounts in the same currency."). If the confirmation fails for any other reason, both sides and their link are removed.
+- **Impossible dates** such as 2027-13-01 were accepted. This could crash the date display on iPhone, where dates are typed. Entry dates, edits and opening balance dates must now be real calendar dates.
 
 ## 5. Differences from the plan
 
