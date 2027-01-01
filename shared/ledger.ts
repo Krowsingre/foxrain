@@ -401,6 +401,9 @@ const MANUAL_BLANK = "(t.category_id IS NULL AND COALESCE(t.category_source, '')
 const USD = "t.currency_state = 'confirmed_usd'";
 const CURRENCY_UNVERIFIED = "t.currency_state IN ('unknown', 'backfill_pending', 'backfill_failed')";
 const CURRENCY_FOREIGN = "t.currency_state = 'confirmed_foreign'";
+/** Two rows in the same checked currency: only then can they be a duplicate pair, a transfer or a refund (audit A4). */
+const SAME_CURRENCY = (a: string, b: string) =>
+  `(${a}.currency_state IN ('confirmed_usd', 'confirmed_foreign') AND ${b}.currency_state = ${a}.currency_state AND ${b}.currency_code = ${a}.currency_code)`;
 /** Open transfer suggestion on either side, and not already in a confirmed pair (1B.2). */
 const POSSIBLE_TRANSFER = `(EXISTS (SELECT 1 FROM transfer_links k WHERE k.status IN ('suggested', 'needs_review')
       AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id))
@@ -438,8 +441,9 @@ const OPEN_REASON = `CASE
     WHEN t.use = 'business' AND ${REAL} AND ${USD} AND c.kind IN ('income', 'expense') AND ${POSSIBLE_TRANSFER} THEN 'possible_transfer'
     ELSE NULL END`;
 /** Signed cents an open row could add: by its category when it has one, else by direction. */
-const OPEN_IN = "CASE WHEN c.kind = 'income' THEN -t.amount_cents WHEN c.kind IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END";
-const OPEN_OUT = "CASE WHEN c.kind = 'expense' THEN t.amount_cents WHEN c.kind IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END";
+/** Only US-dollar rows add to these amounts; rows in another or unchecked currency are counted apart (audit A4). */
+const OPEN_IN = `CASE WHEN NOT ${USD} THEN 0 WHEN c.kind = 'income' THEN -t.amount_cents WHEN c.kind IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END`;
+const OPEN_OUT = `CASE WHEN NOT ${USD} THEN 0 WHEN c.kind = 'expense' THEN t.amount_cents WHEN c.kind IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END`;
 /** Hidden from the ledger list unless asked for: copies, and possible duplicates of money going out. A possible duplicate deposit stays visible as uncertain. */
 const HIDDEN_IN_LEDGER = `NOT (${REAL}) AND NOT ((${POSSIBLE}) AND t.amount_cents < 0)`;
 
@@ -779,8 +783,10 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
  */
 async function carryOver(db: LedgerDb, fromId: string, toId: string) {
   const old = await db.get<{ category_id: number | null; category_source: string | null; is_business: number; note: string | null;
-    use: Use; use_source: string | null; use_decided_at: string | null }>(
-    'SELECT category_id, category_source, is_business, note, use, use_source, use_decided_at FROM transactions WHERE transaction_id = ?',
+    use: Use; use_source: string | null; use_decided_at: string | null;
+    currency_code: string | null; currency_state: CurrencyState; currency_source: string | null; currency_confirmed_at: string | null }>(
+    `SELECT category_id, category_source, is_business, note, use, use_source, use_decided_at,
+            currency_code, currency_state, currency_source, currency_confirmed_at FROM transactions WHERE transaction_id = ?`,
     fromId,
   );
   if (!old || fromId === toId) return;
@@ -807,6 +813,20 @@ async function carryOver(db: LedgerDb, fromId: string, toId: string) {
   await db.run('UPDATE duplicate_decisions SET other_transaction_id = ? WHERE other_transaction_id = ?', toId, fromId);
   await db.run('UPDATE transaction_splits SET transaction_id = ? WHERE transaction_id = ?', toId, fromId);
   await db.run('UPDATE receipts SET transaction_id = ? WHERE transaction_id = ?', toId, fromId);
+  // A historical review's undo follows the row to its posted id (audit A6).
+  await db.run('UPDATE OR IGNORE use_review_rows SET transaction_id = ? WHERE transaction_id = ?', toId, fromId);
+  // A currency you confirmed moves too, unless the bank now says otherwise, which asks again.
+  if (old.currency_source === 'you') {
+    const now = await db.get<{ currency_code: string | null; currency_state: CurrencyState }>(
+      'SELECT currency_code, currency_state FROM transactions WHERE transaction_id = ?', toId);
+    const agrees = !now || now.currency_state === 'unknown' || now.currency_code == null || now.currency_code === old.currency_code;
+    if (agrees) {
+      await db.run("UPDATE transactions SET currency_code = ?, currency_state = ?, currency_source = 'you', currency_confirmed_at = ? WHERE transaction_id = ?",
+        old.currency_code, old.currency_state, old.currency_confirmed_at, toId);
+    } else {
+      await db.run("UPDATE transactions SET currency_state = 'unknown', currency_source = NULL, currency_confirmed_at = NULL WHERE transaction_id = ?", toId);
+    }
+  }
   await db.run('UPDATE OR IGNORE transfer_links SET out_id = ? WHERE out_id = ?', toId, fromId);
   await db.run('UPDATE OR IGNORE transfer_links SET in_id = ? WHERE in_id = ?', toId, fromId);
   await db.run('UPDATE OR IGNORE refund_links SET refund_id = ? WHERE refund_id = ?', toId, fromId);
@@ -858,8 +878,9 @@ async function backfillDue(db: LedgerDb, item_id: string) {
 async function checkCurrency(db: LedgerDb, api: Api, item_id: string) {
   if (!(await backfillDue(db, item_id))) return;
   try {
+    const before = await historySnapshot(db, item_id);
     const { pages } = await withTimeout(fetchUpdate(api, item_id, null), CATEGORY_DOWNLOAD_MS, 'The bank took too long to answer');
-    await applyHistory(db, item_id, pages);
+    await applyHistory(db, item_id, pages, before);
   } catch {
     await failCurrencyBackfill(db, item_id);
   }
@@ -1088,13 +1109,25 @@ export async function addCategory(db: LedgerDb, name: string, kind: CategoryKind
 /** Your category choice. Choosing Uncategorized (null) is a decision too: rules and Auto sort leave it blank. */
 export async function setCategory(db: LedgerDb, transaction_id: string, category_id: number | null) {
   await db.transaction(async () => {
+    // A side of a confirmed transfer you recategorize reopens the pair: the other side gets
+    // back its earlier category and the pair waits in Review (audit A2).
+    const pair = await db.get<{ id: number; out_id: string; in_id: string; out_prev_category_id: number | null; out_prev_category_source: string | null;
+      in_prev_category_id: number | null; in_prev_category_source: string | null }>(
+      "SELECT * FROM transfer_links WHERE status = 'confirmed' AND (out_id = ? OR in_id = ?)", transaction_id, transaction_id);
+    if (pair) {
+      await restoreTransferCategories(db, pair);
+      await db.run(
+        `UPDATE transfer_links SET status = 'needs_review', out_prev_category_id = NULL, out_prev_category_source = NULL,
+           in_prev_category_id = NULL, in_prev_category_source = NULL WHERE id = ?`, pair.id);
+    }
     await db.run(
       "UPDATE transactions SET category_id = ?, category_source = 'you' WHERE transaction_id = ?",
       category_id,
       transaction_id,
     );
     // Your category answers any open transfer or refund question about this row.
-    await db.run("DELETE FROM transfer_links WHERE status IN ('suggested', 'needs_review') AND (out_id = ? OR in_id = ?)", transaction_id, transaction_id);
+    await db.run("DELETE FROM transfer_links WHERE status IN ('suggested', 'needs_review') AND (out_id = ? OR in_id = ?) AND id IS NOT ?",
+      transaction_id, transaction_id, pair?.id ?? null);
     await db.run("DELETE FROM refund_links WHERE status IN ('suggested', 'needs_review') AND refund_id = ?", transaction_id);
   });
 }
@@ -1262,7 +1295,8 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
         WHERE COALESCE(d.verdict, '') <> 'both_real'
        WINDOW w AS (
          PARTITION BY COALESCE(a.ledger_account_id, -1), CASE WHEN a.ledger_account_id IS NULL THEN a.account_id END,
-                      t.date, t.amount_cents, COALESCE(t.merchant, ''), COALESCE(t.description, ''), t.pending
+                      t.date, t.amount_cents, COALESCE(t.merchant, ''), COALESCE(t.description, ''), t.pending,
+                      COALESCE(t.currency_code, ''), t.currency_state
          ORDER BY COALESCE(d.verdict, '') = 'copy', t.duplicate_of IS NOT NULL, t.rowid)
      )
      UPDATE transactions
@@ -1485,9 +1519,22 @@ function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> 
  * outside the write queue, so other work isn't held up by the bank.
  */
 export async function refreshBankCategories(db: LedgerDb, api: Api, item_id: string, ms = CATEGORY_DOWNLOAD_MS): Promise<number> {
+  const before = await historySnapshot(db, item_id);
   const { pages } = await withTimeout(fetchUpdate(api, item_id, null), ms, 'The bank took too long to answer');
-  return applyHistory(db, item_id, pages);
+  return applyHistory(db, item_id, pages, before);
 }
+
+/** Each row's amount, date, pending state, currency and bank category when a history download starts. */
+const HISTORY_KEY = `t.amount_cents || '|' || t.date || '|' || t.pending || '|' || COALESCE(t.currency_code, '') || '|' || t.currency_state
+  || '|' || COALESCE(t.currency_source, '') || '|' || COALESCE(t.plaid_detailed, '')`;
+async function historySnapshot(db: LedgerDb, item_id: string): Promise<Map<string, string>> {
+  const rows = await db.all<{ id: string; k: string }>(
+    `SELECT t.transaction_id AS id, ${HISTORY_KEY} AS k FROM transactions t JOIN accounts a ON a.account_id = t.account_id WHERE a.item_id = ?`, item_id);
+  return new Map(rows.map((r) => [r.id, r.k]));
+}
+
+/** Rows still unverified may take a currency from a history download (audit A1). */
+const UNVERIFIED_CURRENCY = "('backfill_pending', 'backfill_failed', 'unknown')";
 
 /**
  * Writes what a full history download says onto rows already in the books: Plaid's
@@ -1495,21 +1542,27 @@ export async function refreshBankCategories(db: LedgerDb, api: Api, item_id: str
  * When the bank's currency check is pending, rows the download didn't return become
  * unknown, never USD by assumption. Adds no rows, deletes none, moves no cursor.
  */
-async function applyHistory(db: LedgerDb, item_id: string, pages: SyncResult[]): Promise<number> {
+async function applyHistory(db: LedgerDb, item_id: string, pages: SyncResult[], before: Map<string, string>): Promise<number> {
   let n = 0;
   await serialized(() => db.transaction(async () => {
+    // A row a newer sync or you changed while the download ran keeps what it has now:
+    // the download may be older than that change (audit A1).
+    const unchanged = async (id: string) => {
+      const was = before.get(id);
+      if (was == null) return false;
+      const now = await db.get<{ k: string }>(`SELECT ${HISTORY_KEY} AS k FROM transactions t WHERE t.transaction_id = ?`, id);
+      return now?.k === was;
+    };
     for (const t of pages.flatMap((r) => [...r.added, ...r.modified])) {
-      const known = await db.get<{ n: number }>('SELECT 1 AS n FROM transactions WHERE transaction_id = ?', t.transaction_id);
-      if (!known) continue;
+      if (!(await unchanged(t.transaction_id))) continue;
       const cur = currencyOf(t);
+      // Category evidence only; the currency only on rows not yet verified.
+      await db.run('UPDATE transactions SET plaid_primary = ?, plaid_detailed = ? WHERE transaction_id = ?',
+        t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null, t.transaction_id);
       await db.run(
-        `UPDATE transactions SET plaid_primary = ?, plaid_detailed = ?,
-           currency_code = CASE WHEN currency_source = 'you' THEN currency_code ELSE ? END,
-           currency_state = CASE WHEN currency_source = 'you' THEN currency_state ELSE ? END,
-           currency_confirmed_at = CASE WHEN currency_source = 'you' THEN currency_confirmed_at ELSE datetime('now') END,
-           currency_source = CASE WHEN currency_source = 'you' THEN 'you' ELSE 'plaid' END
-         WHERE transaction_id = ?`,
-        t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null, cur.code, cur.state, t.transaction_id);
+        `UPDATE transactions SET currency_code = ?, currency_state = ?, currency_confirmed_at = datetime('now'), currency_source = 'plaid'
+          WHERE transaction_id = ? AND currency_source IS NOT 'you' AND currency_state IN ${UNVERIFIED_CURRENCY}`,
+        cur.code, cur.state, t.transaction_id);
       n++;
     }
     const b = await db.get<{ currency_backfill: string | null }>('SELECT currency_backfill FROM bank_items WHERE item_id = ?', item_id);
@@ -1517,9 +1570,14 @@ async function applyHistory(db: LedgerDb, item_id: string, pages: SyncResult[]):
       await db.run(
         `UPDATE transactions SET currency_state = 'unknown', currency_source = NULL, currency_confirmed_at = NULL
           WHERE currency_state IN ('backfill_pending', 'backfill_failed')
-            AND account_id IN (SELECT account_id FROM accounts WHERE item_id = ?)`, item_id);
+            AND transaction_id IN (SELECT value FROM json_each(?))
+            AND account_id IN (SELECT account_id FROM accounts WHERE item_id = ?)`, JSON.stringify([...before.keys()]), item_id);
       await db.run('UPDATE bank_items SET currency_backfill = NULL WHERE item_id = ?', item_id);
     }
+    // Currencies may have changed: matching runs again (audit A4).
+    await markDuplicates(db);
+    await findTransfers(db);
+    await findRefunds(db);
   }));
   return n;
 }
@@ -1604,7 +1662,8 @@ export type Pnl = {
 };
 
 export type OpenKind = 'possible_duplicate' | 'unknown_currency' | 'needs_decision' | 'uncategorized' | 'possible_transfer';
-export type OpenItem = { kind: OpenKind; count: number; income_cents: number; expense_cents: number };
+/** income_cents and expense_cents add US-dollar rows only; not_usd counts the rest, whose amounts aren't added. */
+export type OpenItem = { kind: OpenKind; count: number; income_cents: number; expense_cents: number; not_usd: number };
 export const OPEN_KINDS: OpenKind[] = ['uncategorized', 'needs_decision', 'possible_transfer', 'possible_duplicate', 'unknown_currency'];
 export const OPEN_LABELS: Record<OpenKind, string> = {
   uncategorized: 'Uncategorized',
@@ -1638,8 +1697,8 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
             SUM(CASE WHEN COALESCE(d.state, '') = 'needs_review' THEN 1 ELSE 0 END) AS changed,
             SUM(CASE WHEN ${NEEDS_CATEGORY} AND t.pending = 0 THEN 1 ELSE 0 END) AS needs_category,
             SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL THEN 1 ELSE 0 END) AS u_count,
-            SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS u_in,
-            SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS u_out,
+            SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND t.category_id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS u_in,
+            SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND t.category_id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS u_out,
             SUM(CASE WHEN ${REAL} AND t.use = 'personal' THEN 1 ELSE 0 END) AS personal,
             SUM(CASE WHEN ${NEEDS_DECISION} THEN 1 ELSE 0 END) AS undecided,
             SUM(CASE WHEN ${REAL} AND t.use = 'business' AND t.pending = 1 THEN 1 ELSE 0 END) AS pending,
@@ -1657,9 +1716,10 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
   );
   const v = (k: string) => x?.[k] ?? 0;
   const stale = (await freshness(db, now)).needsAttention.length;
-  const openRows = await db.all<{ kind: OpenKind; count: number; income_cents: number; expense_cents: number }>(
-    `SELECT reason AS kind, COUNT(*) AS count, SUM(oin) AS income_cents, SUM(oout) AS expense_cents FROM (
-       SELECT ${OPEN_REASON} AS reason, ${OPEN_IN} AS oin, ${OPEN_OUT} AS oout ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?
+  const openRows = await db.all<OpenItem>(
+    `SELECT reason AS kind, COUNT(*) AS count, SUM(oin) AS income_cents, SUM(oout) AS expense_cents, SUM(nu) AS not_usd FROM (
+       SELECT ${OPEN_REASON} AS reason, ${OPEN_IN} AS oin, ${OPEN_OUT} AS oout, CASE WHEN ${USD} THEN 0 ELSE 1 END AS nu
+         ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?
      ) WHERE reason IS NOT NULL GROUP BY reason`, from, to);
   const open = OPEN_KINDS.map((k) => openRows.find((r) => r.kind === k)).filter((r): r is OpenItem => !!r);
   const openCount = (k: OpenKind) => open.find((o) => o.kind === k)?.count ?? 0;
@@ -1806,8 +1866,9 @@ export async function reportCsv(db: LedgerDb, from: string, to: string, now: Dat
     ['Expenses including possible duplicates', csvMoney(p.including_at_risk.expense_cents)],
     ['Provisional', p.provisional ? 'yes' : 'no'],
     ...p.open.flatMap((o) => [
-      [`Open: ${OPEN_LABELS[o.kind]} (${o.count}) income`, csvMoney(o.income_cents)],
-      [`Open: ${OPEN_LABELS[o.kind]} (${o.count}) expenses`, csvMoney(o.expense_cents)],
+      [`Open: ${OPEN_LABELS[o.kind]} (${o.count}) income, USD only`, csvMoney(o.income_cents)],
+      [`Open: ${OPEN_LABELS[o.kind]} (${o.count}) expenses, USD only`, csvMoney(o.expense_cents)],
+      ...(o.not_usd ? [[`Open: ${OPEN_LABELS[o.kind]} in another or unchecked currency, not added`, String(o.not_usd)]] : []),
     ]),
     ...(p.provisional_reasons.stale_banks ? [['Open: Banks needing attention', String(p.provisional_reasons.stale_banks)]] : []),
     ...(p.reference ? [
@@ -2019,17 +2080,36 @@ export async function setAccountDefaultUse(db: LedgerDb, account_id: string, use
 }
 
 export type UseReviewRequest = { account_id: string; from: string; to: string; target: Use; includeMine?: boolean };
+/** Applying needs the token of the preview you saw; if the rows changed since, nothing is written (audit A5). */
+export type UseReviewApply = UseReviewRequest & { token: string };
+
+/** A short fingerprint of exactly which rows a preview covers and their values. */
+function fingerprint(parts: string[]): string {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (const ch of parts.join('\n')) {
+    const c = ch.codePointAt(0)!;
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${parts.length}-${(h2 >>> 0).toString(36)}${(h1 >>> 0).toString(36)}`;
+}
+export const PREVIEW_CHANGED = 'These transactions changed since the preview. Nothing was changed; check the new preview.';
 export type UseReviewGroup = { use: Use; source: string; count: number; money_in_cents: number; money_out_cents: number; will_change: number };
-export type UseReviewPreview = { groups: UseReviewGroup[]; will_change: number; left_alone_mine: number };
+export type UseReviewPreview = { groups: UseReviewGroup[]; will_change: number; left_alone_mine: number; token: string };
 
 /** The rows a historical review changes. Preview and apply both use this, so the preview is exact. */
 function useReviewRows(db: LedgerDb, r: UseReviewRequest) {
   return db.all<{ transaction_id: string; use: Use; use_source: string | null; use_decided_at: string | null; amount_cents: number; changes: number }>(
     `SELECT transaction_id, use, use_source, use_decided_at, amount_cents,
             CASE WHEN use <> ? AND (COALESCE(use_source, '') <> 'you' OR ? = 1) THEN 1 ELSE 0 END AS changes
-       FROM transactions WHERE account_id = ? AND date >= ? AND date <= ?`,
+       FROM transactions WHERE account_id = ? AND date >= ? AND date <= ? ORDER BY transaction_id`,
     r.target, r.includeMine ? 1 : 0, r.account_id, r.from, r.to);
 }
+const useToken = (r: UseReviewRequest, rows: Awaited<ReturnType<typeof useReviewRows>>) =>
+  fingerprint([`${r.account_id}|${r.from}|${r.to}|${r.target}|${r.includeMine ? 1 : 0}`,
+    ...rows.map((x) => `${x.transaction_id}|${x.use}|${x.use_source ?? ''}|${x.use_decided_at ?? ''}|${x.amount_cents}|${x.changes}`)]);
 
 /** "Review past transactions for this account": counts and amounts per current state and source. Changes nothing. */
 export async function useReviewPreview(db: LedgerDb, r: UseReviewRequest): Promise<UseReviewPreview> {
@@ -2048,15 +2128,17 @@ export async function useReviewPreview(db: LedgerDb, r: UseReviewRequest): Promi
     if (!x.changes && x.use !== r.target && x.use_source === 'you') left++;
   }
   const list = [...groups.values()].sort((a, b) => a.use.localeCompare(b.use) || a.source.localeCompare(b.source));
-  return { groups: list, will_change: list.reduce((a, g) => a + g.will_change, 0), left_alone_mine: left };
+  return { groups: list, will_change: list.reduce((a, g) => a + g.will_change, 0), left_alone_mine: left, token: useToken(r, rows) };
 }
 
 /** Applies a historical review and keeps what each row was, for Undo. */
-export function applyUseReview(db: LedgerDb, r: UseReviewRequest): Promise<{ id: number; changed: number }> {
+export function applyUseReview(db: LedgerDb, r: UseReviewApply): Promise<{ id: number; changed: number }> {
   return serialized(async () => {
     let out = { id: 0, changed: 0 };
     await db.transaction(async () => {
-      const rows = (await useReviewRows(db, r)).filter((x) => x.changes);
+      const all = await useReviewRows(db, r);
+      if (!r.token || useToken(r, all) !== r.token) throw new Error(PREVIEW_CHANGED);
+      const rows = all.filter((x) => x.changes);
       await db.run('INSERT INTO use_reviews (account_id, date_from, date_to, target, include_mine, rows_changed) VALUES (?, ?, ?, ?, ?, ?)',
         r.account_id, r.from, r.to, r.target, r.includeMine ? 1 : 0, rows.length);
       const rev = await db.get<{ id: number; applied_at: string }>('SELECT id, applied_at FROM use_reviews WHERE id = last_insert_rowid()');
@@ -2149,7 +2231,9 @@ SELECT o.transaction_id, i.transaction_id, 'suggested', ev, 'foxrain' FROM (
    WHERE o.amount_cents > 0 AND o.pending = 0 AND i.pending = 0
      AND abs(julianday(o.date) - julianday(i.date)) <= 5
      AND COALESCE(oa.ledger_account_id, -1) <> COALESCE(ia.ledger_account_id, -2)
+     AND ${SAME_CURRENCY('o', 'i')}
      AND ${rowReal('o', 'od')} AND ${rowReal('i', 'idd')}
+     AND NOT EXISTS (SELECT 1 FROM refund_links r WHERE r.status = 'confirmed' AND r.refund_id IN (o.transaction_id, i.transaction_id))
      AND COALESCE(o.category_source, '') <> 'you' AND COALESCE(i.category_source, '') <> 'you'
      AND NOT EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed'
                       AND (k.out_id IN (o.transaction_id, i.transaction_id) OR k.in_id IN (o.transaction_id, i.transaction_id)))
@@ -2163,8 +2247,9 @@ export async function findTransfers(db: LedgerDb) {
         NOT EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = transfer_links.out_id AND t.pending = 0)
      OR NOT EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = transfer_links.in_id AND t.pending = 0)
      OR NOT EXISTS (SELECT 1 FROM transactions o JOIN transactions i ON i.transaction_id = transfer_links.in_id
-                     WHERE o.transaction_id = transfer_links.out_id AND i.amount_cents = -o.amount_cents
-                       AND abs(julianday(o.date) - julianday(i.date)) <= 5)
+                     WHERE o.transaction_id = transfer_links.out_id AND i.amount_cents = -o.amount_cents AND o.amount_cents > 0
+                       AND abs(julianday(o.date) - julianday(i.date)) <= 5 AND ${SAME_CURRENCY('o', 'i')})
+     OR EXISTS (SELECT 1 FROM refund_links r WHERE r.status = 'confirmed' AND r.refund_id IN (transfer_links.out_id, transfer_links.in_id))
      OR EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND k.id <> transfer_links.id
                  AND (k.out_id IN (transfer_links.out_id, transfer_links.in_id) OR k.in_id IN (transfer_links.out_id, transfer_links.in_id))))`);
   await db.run(TRANSFER_SUGGEST_SQL);
@@ -2178,12 +2263,15 @@ export type TransferLink = {
 };
 
 /** Open transfer questions (suggested and changed pairs), or all links with a status. */
-export async function transferLinks(db: LedgerDb, statuses: string[] = ['suggested', 'needs_review']): Promise<TransferLink[]> {
+/** With a period, only pairs with a side dated in it, as Review counts them; the other side is shown as context. */
+export async function transferLinks(db: LedgerDb, statuses: string[] = ['suggested', 'needs_review'], period?: { from: string; to: string }): Promise<TransferLink[]> {
   const links = await db.all<{ id: number; status: TransferLink['status']; evidence: string | null; out_id: string; in_id: string; shared: number }>(
     `SELECT l.id, l.status, l.evidence, l.out_id, l.in_id,
             (SELECT COUNT(*) FROM transfer_links k WHERE k.id <> l.id AND k.status IN ('suggested', 'needs_review')
                AND (k.out_id IN (l.out_id, l.in_id) OR k.in_id IN (l.out_id, l.in_id))) AS shared
-       FROM transfer_links l WHERE l.status IN (SELECT value FROM json_each(?)) ORDER BY l.out_id, l.id`, JSON.stringify(statuses));
+       FROM transfer_links l WHERE l.status IN (SELECT value FROM json_each(?))
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id IN (l.out_id, l.in_id) AND t.date >= ? AND t.date <= ?))
+      ORDER BY l.out_id, l.id`, JSON.stringify(statuses), period?.from ?? null, period?.from ?? null, period?.to ?? null);
   const out: TransferLink[] = [];
   for (const l of links) {
     const o = await transactionById(db, l.out_id);
@@ -2218,6 +2306,23 @@ export function decideTransfer(db: LedgerDb, id: number, action: 'confirm' | 're
       const i = await db.get<{ amount_cents: number; date: string; category_id: number | null; category_source: string | null }>(
         'SELECT amount_cents, date, category_id, category_source FROM transactions WHERE transaction_id = ?', l.in_id);
       if (!o || !i) throw new Error('One side of this transfer is no longer in your books.');
+      // The pair must still match now, not only when it was suggested (audit A2).
+      const ok = await db.get<{ amounts: number; posted: number; dates: number; currency: number; accounts: number; real: number }>(
+        `SELECT (o.amount_cents > 0 AND i.amount_cents = -o.amount_cents) AS amounts, (o.pending = 0 AND i.pending = 0) AS posted,
+                (abs(julianday(o.date) - julianday(i.date)) <= 5) AS dates, ${SAME_CURRENCY('o', 'i')} AS currency,
+                (COALESCE(oa.ledger_account_id, -1) <> COALESCE(ia.ledger_account_id, -2)) AS accounts,
+                (${rowReal('o', 'od')} AND ${rowReal('i', 'idd')}) AS real
+           FROM transactions o JOIN accounts oa ON oa.account_id = o.account_id
+           JOIN transactions i ON i.transaction_id = ? JOIN accounts ia ON ia.account_id = i.account_id
+           LEFT JOIN duplicate_decisions od ON od.transaction_id = o.transaction_id AND od.superseded_at IS NULL
+           LEFT JOIN duplicate_decisions idd ON idd.transaction_id = i.transaction_id AND idd.superseded_at IS NULL
+          WHERE o.transaction_id = ?`, l.in_id, l.out_id);
+      const why = !ok ? 'one side is missing' : !ok.amounts ? 'the amounts differ' : !ok.posted ? 'one side is still pending'
+        : !ok.dates ? 'the dates are more than 5 days apart' : !ok.currency ? 'the currencies differ or aren’t checked'
+        : !ok.accounts ? 'both sides are in the same account' : !ok.real ? 'one side is a duplicate' : null;
+      if (why) throw new Error(`This is no longer a matching transfer: ${why}. It stays in Review.`);
+      if (await db.get("SELECT 1 AS x FROM refund_links WHERE status = 'confirmed' AND refund_id IN (?, ?)", l.out_id, l.in_id))
+        throw new Error('One side is already a confirmed refund.');
       // On a changed pair the categories saved when it was first confirmed are kept.
       const keepPrev = was === 'needs_review' && (l.out_prev_category_source != null || l.out_prev_category_id != null);
       await db.run(
@@ -2229,10 +2334,11 @@ export function decideTransfer(db: LedgerDb, id: number, action: 'confirm' | 're
         keepPrev ? l.out_prev_category_id : o.category_id, keepPrev ? l.out_prev_category_source : o.category_source,
         keepPrev ? l.in_prev_category_id : i.category_id, keepPrev ? l.in_prev_category_source : i.category_source, id);
       await db.run("UPDATE transactions SET category_id = ?, category_source = 'transfer' WHERE transaction_id IN (?, ?)", cat.id, l.out_id, l.in_id);
-      // Other suggestions for either row no longer apply.
+      // Other suggestions for either row no longer apply, refund ones included (audit A3).
       await db.run(
         "DELETE FROM transfer_links WHERE id <> ? AND status IN ('suggested', 'needs_review') AND (out_id IN (?, ?) OR in_id IN (?, ?))",
         id, l.out_id, l.in_id, l.out_id, l.in_id);
+      await db.run("DELETE FROM refund_links WHERE status IN ('suggested', 'needs_review') AND refund_id IN (?, ?)", l.out_id, l.in_id);
     } else {
       if (was === 'confirmed' || was === 'needs_review') await restoreTransferCategories(db, l);
       await db.run("UPDATE transfer_links SET status = 'rejected', decided_at = datetime('now'), source = 'you' WHERE id = ?", id);
@@ -2292,10 +2398,22 @@ const REFUND_WORDS = `t.amount_cents < 0 AND (
  * or when the refund sits in an income category. Never changes a row.
  */
 export async function findRefunds(db: LedgerDb) {
+  // A suggestion that no longer holds goes: the credit became a charge, changed merchant or
+  // currency, or joined a confirmed transfer (audit A3).
+  await db.run(
+    `DELETE FROM refund_links WHERE status = 'suggested' AND (
+        NOT EXISTS (SELECT 1 FROM transactions r JOIN transactions p ON p.transaction_id = refund_links.purchase_id
+                     WHERE r.transaction_id = refund_links.refund_id AND r.amount_cents < 0 AND p.amount_cents > 0 AND r.pending = 0
+                       AND lower(COALESCE(r.merchant, '')) = lower(COALESCE(p.merchant, '')) AND p.date <= r.date AND ${SAME_CURRENCY('r', 'p')})
+     OR EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND refund_links.refund_id IN (k.out_id, k.in_id)))`);
+  await db.run(
+    `DELETE FROM refund_links WHERE status = 'needs_review' AND purchase_id = '' AND EXISTS (
+       SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND refund_links.refund_id IN (k.out_id, k.in_id))`);
   const refunds = await db.all<{ transaction_id: string; amount_cents: number; date: string; merchant: string | null; kind: string | null }>(
     `SELECT t.transaction_id, t.amount_cents, t.date, t.merchant, c.kind ${TXN_FROM}
       WHERE ${REFUND_WORDS} AND t.pending = 0 AND ${REAL} AND COALESCE(t.category_source, '') NOT IN ('you', 'refund', 'transfer')
-        AND NOT EXISTS (SELECT 1 FROM refund_links r WHERE r.refund_id = t.transaction_id)`);
+        AND NOT EXISTS (SELECT 1 FROM refund_links r WHERE r.refund_id = t.transaction_id)
+        AND NOT EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND t.transaction_id IN (k.out_id, k.in_id))`);
   for (const r of refunds) {
     const amount = -r.amount_cents;
     const flag = (reason: string) => db.run(
@@ -2312,9 +2430,10 @@ export async function findRefunds(db: LedgerDb) {
       const purchases = await db.all<{ transaction_id: string; amount_cents: number; linked: number }>(
         `SELECT t.transaction_id, t.amount_cents,
                 COALESCE((SELECT SUM(l.amount_cents) FROM refund_links l WHERE l.purchase_id = t.transaction_id AND l.status = 'confirmed'), 0) AS linked
-           ${TXN_FROM}
+           ${TXN_FROM} JOIN transactions rr ON rr.transaction_id = ?
           WHERE lower(t.merchant) = lower(?) AND t.amount_cents > 0 AND t.pending = 0 AND ${REAL} AND c.kind = 'expense' AND t.date <= ?
-          ORDER BY t.date DESC, t.transaction_id`, r.merchant, r.date);
+            AND ${SAME_CURRENCY('t', 'rr')}
+          ORDER BY t.date DESC, t.transaction_id`, r.transaction_id, r.merchant, r.date);
       const fit = purchases.find((p) => p.amount_cents - p.linked >= amount);
       if (fit) {
         await db.run("INSERT OR IGNORE INTO refund_links (refund_id, purchase_id, amount_cents, status) VALUES (?, ?, ?, 'suggested')",
@@ -2339,10 +2458,13 @@ export type RefundLink = {
   later_month: string | null;
 };
 
-export async function refundLinks(db: LedgerDb, statuses: string[] = ['suggested', 'needs_review']): Promise<RefundLink[]> {
+/** With a period, only refunds dated in it, as Review counts them. */
+export async function refundLinks(db: LedgerDb, statuses: string[] = ['suggested', 'needs_review'], period?: { from: string; to: string }): Promise<RefundLink[]> {
   const links = await db.all<{ id: number; status: RefundLink['status']; reason: RefundLink['reason']; amount_cents: number; refund_id: string; purchase_id: string }>(
-    'SELECT id, status, reason, amount_cents, refund_id, purchase_id FROM refund_links WHERE status IN (SELECT value FROM json_each(?)) ORDER BY id',
-    JSON.stringify(statuses));
+    `SELECT id, status, reason, amount_cents, refund_id, purchase_id FROM refund_links l WHERE status IN (SELECT value FROM json_each(?))
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = l.refund_id AND t.date >= ? AND t.date <= ?))
+      ORDER BY id`,
+    JSON.stringify(statuses), period?.from ?? null, period?.from ?? null, period?.to ?? null);
   const out: RefundLink[] = [];
   for (const l of links) {
     const refund = await transactionById(db, l.refund_id);
@@ -2372,6 +2494,16 @@ export function decideRefund(db: LedgerDb, id: number, action: 'confirm' | 'reje
         'SELECT amount_cents, category_id, category_source FROM transactions WHERE transaction_id = ?', l.refund_id);
       if (!p || !r) throw new Error('The refund or its purchase is no longer in your books.');
       if (p.category_id == null) throw new Error('The purchase has no category yet.');
+      // Still a refund of this purchase now, not only when suggested (audit A3).
+      const ok = await db.get<{ x: number }>(
+        `SELECT 1 AS x FROM transactions rr JOIN transactions t ON t.transaction_id = ? LEFT JOIN categories c ON c.id = t.category_id
+           ${DUP_JOIN}
+          WHERE rr.transaction_id = ? AND rr.amount_cents < 0 AND rr.pending = 0 AND t.amount_cents > 0 AND t.pending = 0
+            AND c.kind = 'expense' AND ${REAL} AND t.date <= rr.date
+            AND lower(COALESCE(rr.merchant, '')) = lower(COALESCE(t.merchant, '')) AND ${SAME_CURRENCY('rr', 't')}`, l.purchase_id, l.refund_id);
+      if (!ok) throw new Error('This is no longer a refund of that purchase. It stays in Review.');
+      if (await db.get("SELECT 1 AS x FROM transfer_links WHERE status = 'confirmed' AND ? IN (out_id, in_id)", l.refund_id))
+        throw new Error('This credit is already a confirmed transfer.');
       const linked = await db.get<{ n: number | null }>(
         "SELECT SUM(amount_cents) AS n FROM refund_links WHERE purchase_id = ? AND status = 'confirmed' AND id <> ?", l.purchase_id, id);
       if ((linked?.n ?? 0) + -r.amount_cents > p.amount_cents) throw new Error('The refunds for this purchase would add up to more than the purchase.');
@@ -2382,6 +2514,7 @@ export function decideRefund(db: LedgerDb, id: number, action: 'confirm' | 'reje
          WHERE id = ?`, -r.amount_cents, p.amount_cents, r.category_id, r.category_source ?? 'none', id);
       await db.run("UPDATE transactions SET category_id = ?, category_source = 'refund' WHERE transaction_id = ?", p.category_id, l.refund_id);
       await db.run("DELETE FROM refund_links WHERE refund_id = ? AND id <> ? AND status IN ('suggested', 'needs_review')", l.refund_id, id);
+      await db.run("DELETE FROM transfer_links WHERE status IN ('suggested', 'needs_review') AND ? IN (out_id, in_id)", l.refund_id);
     } else {
       if (l.status === 'confirmed') {
         await db.run("UPDATE transactions SET category_id = ?, category_source = ? WHERE transaction_id = ? AND category_source = 'refund'",
@@ -2400,7 +2533,14 @@ export type CurrencyGroup = { state: CurrencyState; code: string | null; count: 
 const CURRENCY_CHANGES = "currency_state IN ('unknown', 'backfill_pending', 'backfill_failed')";
 
 /** "Confirm currency": counts and amounts by current state for an account and date range. Changes nothing. */
-export async function currencyPreview(db: LedgerDb, r: CurrencyRequest): Promise<{ groups: CurrencyGroup[]; will_change: number }> {
+async function currencyToken(db: LedgerDb, r: CurrencyRequest) {
+  const rows = await db.all<{ k: string }>(
+    `SELECT transaction_id || '|' || currency_state || '|' || COALESCE(currency_code, '') || '|' || amount_cents AS k
+       FROM transactions WHERE account_id = ? AND date >= ? AND date <= ? ORDER BY transaction_id`, r.account_id, r.from, r.to);
+  return fingerprint([`${r.account_id}|${r.from}|${r.to}`, ...rows.map((x) => x.k)]);
+}
+
+export async function currencyPreview(db: LedgerDb, r: CurrencyRequest): Promise<{ groups: CurrencyGroup[]; will_change: number; token: string }> {
   const groups = await db.all<CurrencyGroup>(
     `SELECT currency_state AS state, currency_code AS code, COUNT(*) AS count,
             SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END) AS money_in_cents,
@@ -2408,16 +2548,17 @@ export async function currencyPreview(db: LedgerDb, r: CurrencyRequest): Promise
             SUM(CASE WHEN ${CURRENCY_CHANGES} THEN 1 ELSE 0 END) AS will_change
        FROM transactions WHERE account_id = ? AND date >= ? AND date <= ?
       GROUP BY currency_state, currency_code ORDER BY currency_state, currency_code`, r.account_id, r.from, r.to);
-  return { groups, will_change: groups.reduce((a, g) => a + g.will_change, 0) };
+  return { groups, will_change: groups.reduce((a, g) => a + g.will_change, 0), token: await currencyToken(db, r) };
 }
 
 /** Confirms the unverified rows in the range as USD or another currency, recorded as yours with the time. */
-export function confirmCurrency(db: LedgerDb, r: CurrencyRequest & { code: string }): Promise<number> {
+export function confirmCurrency(db: LedgerDb, r: CurrencyRequest & { code: string; token: string }): Promise<number> {
   const code = r.code.trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(code)) return Promise.reject(new Error('Enter a three-letter currency code, such as USD.'));
   return serialized(async () => {
     let n = 0;
     await db.transaction(async () => {
+      if (!r.token || (await currencyToken(db, r)) !== r.token) throw new Error(PREVIEW_CHANGED);
       const c = await db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM transactions WHERE account_id = ? AND date >= ? AND date <= ? AND ${CURRENCY_CHANGES}`,
         r.account_id, r.from, r.to);
       n = c?.n ?? 0;
@@ -2425,6 +2566,9 @@ export function confirmCurrency(db: LedgerDb, r: CurrencyRequest & { code: strin
         `UPDATE transactions SET currency_code = ?, currency_state = ?, currency_source = 'you', currency_confirmed_at = datetime('now')
           WHERE account_id = ? AND date >= ? AND date <= ? AND ${CURRENCY_CHANGES}`,
         code, code === 'USD' ? 'confirmed_usd' : 'confirmed_foreign', r.account_id, r.from, r.to);
+      await markDuplicates(db);
+      await findTransfers(db);
+      await findRefunds(db);
     });
     return n;
   });

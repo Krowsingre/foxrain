@@ -950,8 +950,8 @@ function LegacyDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: (
 function TransferList({ ctx }: { ctx: Ctx }) {
   const [links, setLinks] = useState<TransferLink[] | null>(null);
   useEffect(() => {
-    fx.transferLinks().then(setLinks);
-  }, [ctx.version]);
+    fx.transferLinks({ from: ctx.period.from, to: ctx.period.to }).then(setLinks);
+  }, [ctx.version, ctx.period.from, ctx.period.to]);
   const decide = async (id: number, a: 'confirm' | 'reject') => {
     try {
       await fx.decideTransfer(id, a);
@@ -995,8 +995,8 @@ const REFUND_REASON: Record<string, string> = {
 function RefundList({ ctx }: { ctx: Ctx }) {
   const [links, setLinks] = useState<RefundLink[] | null>(null);
   useEffect(() => {
-    fx.refundLinks().then(setLinks);
-  }, [ctx.version]);
+    fx.refundLinks({ from: ctx.period.from, to: ctx.period.to }).then(setLinks);
+  }, [ctx.version, ctx.period.from, ctx.period.to]);
   const decide = async (id: number, a: 'confirm' | 'reject') => {
     try {
       await fx.decideRefund(id, a);
@@ -1040,7 +1040,8 @@ function CurrencyDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [from, setFrom] = useState(ctx.period.from);
   const [to, setTo] = useState(ctx.period.to);
   const [code, setCode] = useState('USD');
-  const [preview, setPreview] = useState<{ groups: CurrencyGroup[]; will_change: number } | null>(null);
+  const [preview, setPreview] = useState<{ groups: CurrencyGroup[]; will_change: number; token: string } | null>(null);
+  const [reload, setReload] = useState(0);
   useEffect(() => {
     fx.allAccounts().then((a) => {
       setAccounts(a);
@@ -1048,17 +1049,22 @@ function CurrencyDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
     });
   }, []);
   useEffect(() => {
+    // A preview that arrives after the choices changed is dropped (audit A5).
+    let live = true;
     setPreview(null);
-    if (account && from <= to) fx.currencyPreview({ account_id: account, from, to }).then(setPreview);
-  }, [account, from, to]);
+    if (account && from <= to) fx.currencyPreview({ account_id: account, from, to }).then((p) => live && setPreview(p));
+    return () => { live = false; };
+  }, [account, from, to, reload]);
   const confirm = async () => {
+    if (!preview) return;
     try {
-      const n = await fx.confirmCurrency({ account_id: account, from, to, code });
+      const n = await fx.confirmCurrency({ account_id: account, from, to, code, token: preview.token });
       onClose();
       await ctx.refresh();
       ctx.toast(`${n} transaction${n === 1 ? '' : 's'} confirmed as ${code.toUpperCase()}`);
     } catch (e) {
       ctx.toast(errorText(e));
+      setReload((n) => n + 1);
     }
   };
   return (
@@ -1464,17 +1470,22 @@ function UseReviewDialog({ ctx, account, onClose }: { ctx: Ctx; account: { accou
   const [includeMine, setIncludeMine] = useState(false);
   const [preview, setPreview] = useState<UseReviewPreview | null>(null);
   const [history, setHistory] = useState<UseReview[]>([]);
+  const [reload, setReload] = useState(0);
   const req = { account_id: account.account_id, from, to, target, includeMine };
   useEffect(() => {
+    // A preview that arrives after the choices changed is dropped (audit A5).
+    let live = true;
     setPreview(null);
-    if (from <= to) fx.useReviewPreview(req).then(setPreview);
-  }, [from, to, target, includeMine, ctx.version]);
+    if (from <= to) fx.useReviewPreview(req).then((p) => live && setPreview(p));
+    return () => { live = false; };
+  }, [from, to, target, includeMine, ctx.version, reload]);
   useEffect(() => {
     fx.useReviews(account.account_id).then(setHistory);
   }, [account.account_id, ctx.version]);
   const apply = async () => {
+    if (!preview) return;
     try {
-      const r = await fx.applyUseReview(req);
+      const r = await fx.applyUseReview({ ...req, token: preview.token });
       await ctx.refresh();
       ctx.toast({ text: `${r.changed} transaction${r.changed === 1 ? '' : 's'} set to ${USE_LABEL[target]}`, undo: async () => {
         await fx.undoUseReview(r.id);
@@ -1482,6 +1493,7 @@ function UseReviewDialog({ ctx, account, onClose }: { ctx: Ctx; account: { accou
       } });
     } catch (e) {
       ctx.toast(errorText(e));
+      setReload((n) => n + 1);
     }
   };
   const undo = async (id: number) => {

@@ -91,7 +91,7 @@ test('1B.1: a new link asks; its rows need a decision, are excluded, listed in R
   assert.equal(p.expense_cents, 0);
   assert.equal(p.provisional, true);
   assert.equal(p.provisional_reasons.needs_decision, 1);
-  assert.deepEqual(p.open.find((o) => o.kind === 'needs_decision'), { kind: 'needs_decision', count: 1, income_cents: 0, expense_cents: 8000 });
+  assert.deepEqual(p.open.find((o) => o.kind === 'needs_decision'), { kind: 'needs_decision', count: 1, income_cents: 0, expense_cents: 8000, not_usd: 0 });
   assert.deepEqual((await L.transactions(db, { review: 'decision' })).map((r) => r.transaction_id), ['g1']);
   // Personal: excluded and not flagged.
   await L.setUse(db, 'g1', 'personal');
@@ -154,7 +154,7 @@ test('1B.1: historical review: the preview is exact, rows you set are left alone
     { use: 'business', source: 'account', count: 2, money_in_cents: 2000, money_out_cents: 1000, will_change: 2 },
     { use: 'business', source: 'you', count: 1, money_in_cents: 0, money_out_cents: 3000, will_change: 0 },
   ]);
-  const applied = await L.applyUseReview(db, req);
+  const applied = await L.applyUseReview(db, { ...req, token: preview.token });
   assert.equal(applied.changed, preview.will_change);
   assert.deepEqual((await db.all<{ transaction_id: string }>("SELECT transaction_id FROM transactions WHERE use = 'undecided' ORDER BY 1")).map((r) => r.transaction_id), ['h1', 'h2']);
   assert.equal((await row(db, 'h4'))!.use, 'business', 'outside the range');
@@ -256,7 +256,7 @@ test('1B.2: a card payment is suggested; after confirming, gross income and gros
   assert.match(l.evidence ?? '', /card_payment/);
   const before = await pnl(db);
   assert.deepEqual([before.income_cents, before.expense_cents], [30000, 30000]);
-  assert.deepEqual(before.open.find((o) => o.kind === 'possible_transfer'), { kind: 'possible_transfer', count: 2, income_cents: 30000, expense_cents: 30000 });
+  assert.deepEqual(before.open.find((o) => o.kind === 'possible_transfer'), { kind: 'possible_transfer', count: 2, income_cents: 30000, expense_cents: 30000, not_usd: 0 });
   await L.decideTransfer(db, l.id, 'confirm');
   const after = await pnl(db);
   assert.deepEqual([after.income_cents, after.expense_cents], [0, 0]);
@@ -378,16 +378,18 @@ test('1B.4: each open kind appears once with its income and expense amounts; a c
   for (const id of ['d1', 'd2', 'x', 'f']) await L.setCategory(db, id, supplies);
   const p = await pnl(db);
   assert.deepEqual(p.open, [
-    { kind: 'uncategorized', count: 1, income_cents: 0, expense_cents: 1000 },
-    { kind: 'needs_decision', count: 1, income_cents: 2000, expense_cents: 0 },
-    { kind: 'possible_duplicate', count: 1, income_cents: 0, expense_cents: 4000 },
-    { kind: 'unknown_currency', count: 1, income_cents: 0, expense_cents: 5000 },
+    { kind: 'uncategorized', count: 1, income_cents: 0, expense_cents: 1000, not_usd: 0 },
+    { kind: 'needs_decision', count: 1, income_cents: 2000, expense_cents: 0, not_usd: 0 },
+    { kind: 'possible_duplicate', count: 1, income_cents: 0, expense_cents: 4000, not_usd: 0 },
+    // Amounts in an unchecked currency are counted, never added as dollars (audit A4).
+    { kind: 'unknown_currency', count: 1, income_cents: 0, expense_cents: 0, not_usd: 1 },
   ]);
   assert.equal(p.expense_cents, 4000, 'only d1 counts; the EUR row is excluded and listed');
   assert.equal(p.excluded.foreign_currency, 1);
   const csv = (await L.reportCsv(db, ...DEC, NOW)).csv;
-  assert.match(csv, /"Open: Uncategorized \(1\) expenses","10.00"/);
-  assert.match(csv, /"Open: Currency not checked \(1\) expenses","50.00"/);
+  assert.match(csv, /"Open: Uncategorized \(1\) expenses, USD only","10.00"/);
+  assert.match(csv, /"Open: Currency not checked \(1\) expenses, USD only","0.00"/);
+  assert.match(csv, /"Open: Currency not checked in another or unchecked currency, not added","1"/);
   assert.match(csv, /"currency_foreign"/);
   assert.match(csv, /"EUR","confirmed_foreign"/);
   const clean = await pnl(db, '2026-10-01', '2026-10-31');
@@ -467,8 +469,8 @@ test('1B.5: Confirm currency changes exactly the previewed rows and records you 
   const preview = await L.currencyPreview(db, req);
   assert.equal(preview.will_change, 2);
   assert.deepEqual(preview.groups.map((g) => [g.state, g.count, g.will_change]), [['backfill_failed', 2, 2], ['confirmed_usd', 1, 0]]);
-  await assert.rejects(L.confirmCurrency(db, { ...req, code: 'dollars' }), /three-letter/);
-  assert.equal(await L.confirmCurrency(db, { ...req, code: 'usd' }), preview.will_change);
+  await assert.rejects(L.confirmCurrency(db, { ...req, code: 'dollars', token: preview.token }), /three-letter/);
+  assert.equal(await L.confirmCurrency(db, { ...req, code: 'usd', token: preview.token }), preview.will_change);
   const t2 = (await row(db, 't2'))!;
   assert.deepEqual([t2.currency_state, t2.currency_code, t2.currency_source], ['confirmed_usd', 'USD', 'you']);
   assert.ok(t2.currency_confirmed_at);

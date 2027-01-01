@@ -213,7 +213,12 @@ export function currencyStateLabel(state: CurrencyState, code: string | null): s
 
 /** One line per open item in a period, with income and expenses apart (1B.4). Empty when clean. */
 export function openLines(p: Pnl): string[] {
-  return p.open.map((o) => `${OPEN_LABELS[o.kind]} (${o.count}): ${money(o.income_cents)} income · ${money(o.expense_cents)} expenses`);
+  // Amounts add US-dollar rows only; others are counted, never added as dollars (audit A4).
+  return p.open.map((o) => {
+    const other = o.not_usd ? `${o.not_usd} in another or unchecked currency, not added` : '';
+    if (o.not_usd === o.count) return `${OPEN_LABELS[o.kind]} (${o.count}): ${other}`;
+    return `${OPEN_LABELS[o.kind]} (${o.count}): ${money(o.income_cents)} income · ${money(o.expense_cents)} expenses${other ? ` · ${other}` : ''}`;
+  });
 }
 
 /** The figures an earlier version reported, while a period still has unchecked currency (1B.5). */
