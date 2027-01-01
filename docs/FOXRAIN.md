@@ -1,5 +1,7 @@
 # Foxrain: what it does and what it is meant to do
 
+> **Related proposal for review** · [Foxrain and Payday handoff](plans/2027-01-01-payday/README.md) includes the complete [Payday behavior](plans/2027-01-01-payday/PAYDAY.md), [merger plan](plans/2027-01-01-payday/MERGER.md) and [illustrated iPhone reference](plans/2027-01-01-payday/Payday_iPhone_Development_Plan.pdf). The following inventory describes the earlier baseline. This proposal has no implementation or release approval.
+
 1 January 2027 · Krowsingre Publishing · Written for another LLM picking up this project with no earlier context.
 
 Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.1** (`main` at `41a322c`). iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
