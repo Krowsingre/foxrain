@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { UpdateState } from '../main';
 import type {
-  AccountSuggestion, AccountUse, AssessmentRow, AutoSortResult, BankRow, Category, FlowType, HistoryItem, StatementCheck, StatementResult, CategoryKind, CurrencyGroup, CurrencyRequest,
+  AccountSuggestion, AccountUse, AssessmentRow, AutoSortResult, BankRow, Category, CategoryScope, Flexibility, FlowType, HistoryItem, StatementCheck, StatementResult, CategoryKind, CurrencyGroup, CurrencyRequest,
   DayTotals, DuplicateAction, Freshness, ManualAccount, ManualAccountInput, ManualEntryInput, Pnl, RefundLink, Rule, RulePreview, SyncSummary, TransferLink, TxnFilter, TxnRow, Use,
   UseReview, UseReviewPreview, UseReviewRequest,
 } from '../../../shared/ledger';
@@ -44,7 +44,12 @@ const foxrain = {
   confirmedDuplicates: () => call<TxnRow[]>('ledger:confirmedDuplicates'),
   setNote: (id: string, note: string) => call<void>('ledger:setNote', id, note),
   categories: () => call<Category[]>('ledger:categories'),
-  addCategory: (name: string, kind: CategoryKind) => call<void>('ledger:addCategory', name, kind),
+  addCategory: (name: string, kind: CategoryKind, scope: CategoryScope) => call<void>('ledger:addCategory', name, kind, scope),
+  renameCategory: (id: number, name: string) => call<void>('ledger:renameCategory', id, name),
+  setCategoryArchived: (id: number, archived: boolean) => call<void>('ledger:setCategoryArchived', id, archived),
+  deleteCategory: (id: number) => call<void>('ledger:deleteCategory', id),
+  categoryUse: (id: number) => call<number>('ledger:categoryUse', id),
+  setCategoryFlexibility: (id: number, f: Flexibility, protectedCents: number) => call<void>('ledger:setCategoryFlexibility', id, f, protectedCents),
   setCategory: (txnId: string, categoryId: number | null) => call<void>('ledger:setCategory', txnId, categoryId),
   setBusiness: (txnId: string, isBusiness: boolean) => call<void>('ledger:setBusiness', txnId, isBusiness),
   duplicateCount: () => call<number>('ledger:duplicateCount'),
