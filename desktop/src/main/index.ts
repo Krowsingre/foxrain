@@ -226,6 +226,24 @@ function handlers() {
     ledger.setBusiness(await getWritableDb(), txnId, isBusiness),
   );
 
+  // Phase 1B: use, transfers, refunds, currency.
+  ipcMain.handle('ledger:setUse', async (_e, id: string, use: ledger.Use) => ledger.setUse(await getWritableDb(), id, use));
+  ipcMain.handle('bank:setDefaultUse', async (_e, accountId: string, use: ledger.AccountUse) =>
+    ledger.setAccountDefaultUse(await getWritableDb(), accountId, use));
+  ipcMain.handle('bank:useReviewPreview', async (_e, r: ledger.UseReviewRequest) => ledger.useReviewPreview(await getDb(), r));
+  ipcMain.handle('bank:applyUseReview', async (_e, r: ledger.UseReviewRequest) => ledger.applyUseReview(await getWritableDb(), r));
+  ipcMain.handle('bank:useReviews', async (_e, accountId?: string) => ledger.useReviews(await getDb(), accountId));
+  ipcMain.handle('bank:undoUseReview', async (_e, id: number) => ledger.undoUseReview(await getWritableDb(), id));
+  ipcMain.handle('ledger:transferLinks', async () => ledger.transferLinks(await getDb()));
+  ipcMain.handle('ledger:decideTransfer', async (_e, id: number, a: 'confirm' | 'reject') => ledger.decideTransfer(await getWritableDb(), id, a));
+  ipcMain.handle('ledger:refundLinks', async () => ledger.refundLinks(await getDb()));
+  ipcMain.handle('ledger:decideRefund', async (_e, id: number, a: 'confirm' | 'reject') => ledger.decideRefund(await getWritableDb(), id, a));
+  ipcMain.handle('ledger:allAccounts', async () => ledger.allAccounts(await getDb()));
+  ipcMain.handle('ledger:currencyPreview', async (_e, r: ledger.CurrencyRequest) => ledger.currencyPreview(await getDb(), r));
+  ipcMain.handle('ledger:confirmCurrency', async (_e, r: ledger.CurrencyRequest & { code: string }) => ledger.confirmCurrency(await getWritableDb(), r));
+  ipcMain.handle('ledger:currencyAssessment', async () => ledger.currencyAssessment(await getDb()));
+  ipcMain.handle('ledger:markAssessmentSeen', async () => ledger.markAssessmentSeen(await getWritableDb()));
+
   ipcMain.handle('rules:list', async () => ledger.rules(await getDb()));
   ipcMain.handle('rules:add', async (_e, text: string, categoryId: number) => ledger.addRule(await getWritableDb(), text, categoryId));
   ipcMain.handle('rules:delete', async (_e, id: number) => ledger.deleteRule(await getWritableDb(), id));

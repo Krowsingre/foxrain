@@ -3,9 +3,13 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { UpdateState } from '../main';
 import type {
-  AccountSuggestion, AutoSortResult, BankRow, Category, CategoryKind, DayTotals, DuplicateAction, Freshness, Pnl, Rule,
-  RulePreview, SyncSummary, TxnFilter, TxnRow,
+  AccountSuggestion, AccountUse, AssessmentRow, AutoSortResult, BankRow, Category, CategoryKind, CurrencyGroup, CurrencyRequest,
+  DayTotals, DuplicateAction, Freshness, Pnl, RefundLink, Rule, RulePreview, SyncSummary, TransferLink, TxnFilter, TxnRow, Use,
+  UseReview, UseReviewPreview, UseReviewRequest,
 } from '../../../shared/ledger';
+
+type ReviewCounts = Awaited<ReturnType<typeof import('../../../shared/ledger').reviewCounts>>;
+type AccountChoice = Awaited<ReturnType<typeof import('../../../shared/ledger').allAccounts>>[number];
 
 const call = <T,>(channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args) as Promise<T>;
 
@@ -30,7 +34,7 @@ const foxrain = {
   count: (filter: TxnFilter) => call<number>('ledger:count', filter),
   transaction: (id: string) => call<TxnRow | null>('ledger:transaction', id),
   months: () => call<string[]>('ledger:months'),
-  reviewCounts: (from: string, to: string) => call<{ uncategorized: number; duplicates: number; total: number }>('ledger:reviewCounts', from, to),
+  reviewCounts: (from: string, to: string) => call<ReviewCounts>('ledger:reviewCounts', from, to),
   decideDuplicate: (id: string, d: DuplicateAction) => call<void>('ledger:decideDuplicate', id, d),
   legacyDecisions: () => call<TxnRow[]>('ledger:legacyDecisions'),
   duplicateCandidates: (id: string) => call<TxnRow[]>('ledger:duplicateCandidates', id),
@@ -44,6 +48,22 @@ const foxrain = {
   setBusiness: (txnId: string, isBusiness: boolean) => call<void>('ledger:setBusiness', txnId, isBusiness),
   duplicateCount: () => call<number>('ledger:duplicateCount'),
   setNotDuplicate: (txnId: string, notDuplicate: boolean) => call<void>('ledger:setNotDuplicate', txnId, notDuplicate),
+
+  setUse: (id: string, use: Use) => call<void>('ledger:setUse', id, use),
+  setDefaultUse: (accountId: string, use: AccountUse) => call<void>('bank:setDefaultUse', accountId, use),
+  useReviewPreview: (r: UseReviewRequest) => call<UseReviewPreview>('bank:useReviewPreview', r),
+  applyUseReview: (r: UseReviewRequest) => call<{ id: number; changed: number }>('bank:applyUseReview', r),
+  useReviews: (accountId?: string) => call<UseReview[]>('bank:useReviews', accountId),
+  undoUseReview: (id: number) => call<{ restored: number; kept: number }>('bank:undoUseReview', id),
+  transferLinks: () => call<TransferLink[]>('ledger:transferLinks'),
+  decideTransfer: (id: number, a: 'confirm' | 'reject') => call<void>('ledger:decideTransfer', id, a),
+  refundLinks: () => call<RefundLink[]>('ledger:refundLinks'),
+  decideRefund: (id: number, a: 'confirm' | 'reject') => call<void>('ledger:decideRefund', id, a),
+  allAccounts: () => call<AccountChoice[]>('ledger:allAccounts'),
+  currencyPreview: (r: CurrencyRequest) => call<{ groups: CurrencyGroup[]; will_change: number }>('ledger:currencyPreview', r),
+  confirmCurrency: (r: CurrencyRequest & { code: string }) => call<number>('ledger:confirmCurrency', r),
+  currencyAssessment: () => call<AssessmentRow[]>('ledger:currencyAssessment'),
+  markAssessmentSeen: () => call<void>('ledger:markAssessmentSeen'),
 
   rules: () => call<Rule[]>('rules:list'),
   addRule: (text: string, categoryId: number) => call<number>('rules:add', text, categoryId),

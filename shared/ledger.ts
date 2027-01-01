@@ -27,6 +27,9 @@ export type PlaidTransaction = {
   personal_finance_category?: { primary: string | null; detailed: string | null } | null;
   /** On a posted transaction: the id it had while pending. */
   pending_transaction_id?: string | null;
+  /** ISO 4217 code, or null when Plaid only has an unofficial one (1B.5). */
+  iso_currency_code?: string | null;
+  unofficial_currency_code?: string | null;
 };
 
 export type SyncResult = {
@@ -78,6 +81,102 @@ export interface LedgerDb {
 
 export type SqlValue = string | number | null;
 
+/** Tables added in ledger version 4 (1B). Windows creates them in desktop/src/main/migrations.ts (frozen copy). */
+export const SCHEMA_V4_TABLES = `
+-- 1B.1: a historical review of one account's use, kept so it can be undone.
+CREATE TABLE IF NOT EXISTS use_reviews (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id    TEXT NOT NULL,
+  date_from     TEXT NOT NULL,
+  date_to       TEXT NOT NULL,
+  target        TEXT NOT NULL CHECK (target IN ('business', 'personal', 'undecided')),
+  include_mine  INTEGER NOT NULL DEFAULT 0,
+  rows_changed  INTEGER NOT NULL DEFAULT 0,
+  applied_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  undone_at     TEXT
+);
+CREATE TABLE IF NOT EXISTS use_review_rows (
+  review_id       INTEGER NOT NULL REFERENCES use_reviews(id) ON DELETE CASCADE,
+  transaction_id  TEXT NOT NULL,
+  old_use         TEXT NOT NULL,
+  old_source      TEXT,
+  old_decided_at  TEXT,
+  PRIMARY KEY (review_id, transaction_id)
+);
+
+-- 1B.2: transfer pairs. Suggestions and rejections can overlap; only confirmed pairs are exclusive.
+CREATE TABLE IF NOT EXISTS transfer_links (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  out_id      TEXT NOT NULL,
+  in_id       TEXT NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('suggested', 'confirmed', 'rejected', 'needs_review')),
+  evidence    TEXT,
+  decided_at  TEXT,
+  source      TEXT,
+  -- Both rows as they were when confirmed, and their categories before, for a change or an undo.
+  out_amount_cents INTEGER, in_amount_cents INTEGER, out_date TEXT, in_date TEXT,
+  out_prev_category_id INTEGER, out_prev_category_source TEXT,
+  in_prev_category_id INTEGER, in_prev_category_source TEXT,
+  UNIQUE (out_id, in_id)
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_in ON transfer_links(in_id);
+CREATE INDEX IF NOT EXISTS idx_txn_amount ON transactions(amount_cents);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transfer_out_confirmed ON transfer_links(out_id) WHERE status = 'confirmed';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transfer_in_confirmed ON transfer_links(in_id) WHERE status = 'confirmed';
+CREATE TRIGGER IF NOT EXISTS transfer_confirm_once_insert BEFORE INSERT ON transfer_links WHEN NEW.status = 'confirmed'
+BEGIN
+  SELECT RAISE(ABORT, 'already in a confirmed transfer') WHERE EXISTS (
+    SELECT 1 FROM transfer_links x WHERE x.status = 'confirmed'
+       AND (x.out_id IN (NEW.out_id, NEW.in_id) OR x.in_id IN (NEW.out_id, NEW.in_id)));
+END;
+CREATE TRIGGER IF NOT EXISTS transfer_confirm_once_update BEFORE UPDATE OF status ON transfer_links WHEN NEW.status = 'confirmed'
+BEGIN
+  SELECT RAISE(ABORT, 'already in a confirmed transfer') WHERE EXISTS (
+    SELECT 1 FROM transfer_links x WHERE x.status = 'confirmed' AND x.id <> NEW.id
+       AND (x.out_id IN (NEW.out_id, NEW.in_id) OR x.in_id IN (NEW.out_id, NEW.in_id)));
+END;
+
+-- 1B.3: refunds linked to the purchase they return. Confirmed links never exceed the purchase.
+CREATE TABLE IF NOT EXISTS refund_links (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  refund_id      TEXT NOT NULL,
+  purchase_id    TEXT NOT NULL,      -- '' for a flag with no purchase to suggest
+  amount_cents   INTEGER NOT NULL,
+  status         TEXT NOT NULL CHECK (status IN ('suggested', 'confirmed', 'rejected', 'needs_review')),
+  -- Why a flag needs you: too_large, income_merchant, income_category, changed.
+  reason         TEXT,
+  decided_at     TEXT,
+  prev_category_id INTEGER,
+  prev_category_source TEXT,
+  purchase_amount_cents INTEGER,
+  UNIQUE (refund_id, purchase_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_refund_confirmed ON refund_links(refund_id) WHERE status = 'confirmed';
+
+-- 1B.5: what Foxrain reported before the currency check, per month (YYYY-MM) and year (YYYY).
+CREATE TABLE IF NOT EXISTS report_reference (
+  period         TEXT PRIMARY KEY,
+  income_cents   INTEGER NOT NULL,
+  expense_cents  INTEGER NOT NULL,
+  net_cents      INTEGER NOT NULL,
+  app_version    TEXT NOT NULL,
+  captured_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- 1B.5: rows and totals waiting for the currency check, by year and bank, captured in the upgrade.
+CREATE TABLE IF NOT EXISTS currency_assessment (
+  year              TEXT NOT NULL,
+  item_id           TEXT NOT NULL,
+  institution_name  TEXT,
+  linked            INTEGER NOT NULL,
+  rows              INTEGER NOT NULL,
+  income_cents      INTEGER NOT NULL,
+  expense_cents     INTEGER NOT NULL,
+  captured_at       TEXT NOT NULL DEFAULT (datetime('now')),
+  seen_at           TEXT,
+  PRIMARY KEY (year, item_id)
+);
+`;
+
 export const SCHEMA = `
 PRAGMA foreign_keys = ON;
 
@@ -90,7 +189,9 @@ CREATE TABLE IF NOT EXISTS bank_items (
   last_error       TEXT,
   institution_id   TEXT,
   last_attempt_at  TEXT,
-  last_success_at  TEXT
+  last_success_at  TEXT,
+  -- Currency check after upgrading (1B.5): 'pending' or 'failed' until a full re-download succeeds.
+  currency_backfill TEXT
 );
 
 -- An account's permanent identity, apart from the Plaid link it came through (1A.1).
@@ -110,7 +211,9 @@ CREATE TABLE IF NOT EXISTS accounts (
   mask                   TEXT,
   current_balance_cents  INTEGER,
   ledger_account_id      INTEGER REFERENCES ledger_accounts(id),
-  persistent_account_id  TEXT
+  persistent_account_id  TEXT,
+  -- Use for transactions that arrive after it's set (1B.1). New links ask.
+  default_use            TEXT NOT NULL DEFAULT 'ask' CHECK (default_use IN ('business', 'personal', 'ask'))
 );
 
 -- Your answer to "may be linked twice". plaid_account_a < plaid_account_b.
@@ -148,7 +251,17 @@ CREATE TABLE IF NOT EXISTS transactions (
   duplicate_of     TEXT,               -- set when this row repeats another one
   not_duplicate    INTEGER NOT NULL DEFAULT 0,
   duplicate_confirmed INTEGER NOT NULL DEFAULT 0,
-  category_source  TEXT                -- 'you', 'rule' or 'plaid'
+  category_source  TEXT,               -- 'you', 'rule', 'plaid', 'refund' or 'transfer'
+  -- 1B.1: business, personal or undecided ("Needs a decision"); is_business is kept equal to use = 'business'.
+  use              TEXT NOT NULL DEFAULT 'business' CHECK (use IN ('business', 'personal', 'undecided')),
+  use_source       TEXT,               -- 'you', 'account' or 'legacy'
+  use_decided_at   TEXT,
+  -- 1B.5: only confirmed_usd counts.
+  currency_code    TEXT,
+  currency_state   TEXT NOT NULL DEFAULT 'backfill_pending'
+                   CHECK (currency_state IN ('confirmed_usd', 'confirmed_foreign', 'unknown', 'backfill_pending', 'backfill_failed')),
+  currency_source  TEXT,               -- 'plaid' or 'you'
+  currency_confirmed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(date);
 
@@ -203,7 +316,7 @@ CREATE TABLE IF NOT EXISTS ledger_meta (
   key    TEXT PRIMARY KEY,
   value  TEXT
 );
-`;
+${SCHEMA_V4_TABLES}`;
 
 export const toCents = (amount: number) => Math.round(amount * 100);
 
@@ -223,7 +336,12 @@ export type TxnRow = {
   institution_name: string | null;
   category_id: number | null;
   category_source: string | null;
+  /** Kept equal to use = 'business' for older code; read use. */
   is_business: number;
+  use: Use;
+  use_source: string | null;
+  currency_code: string | null;
+  currency_state: CurrencyState;
   note: string | null;
   /** The matcher's current suggestion: the row this one seems to repeat. */
   duplicate_of: string | null;
@@ -236,6 +354,10 @@ export type TxnRow = {
   /** The other row your decision names; the one to compare against when reconfirming. */
   decision_other: string | null;
 };
+
+export type Use = 'business' | 'personal' | 'undecided';
+export type AccountUse = 'business' | 'personal' | 'ask';
+export type CurrencyState = 'confirmed_usd' | 'confirmed_foreign' | 'unknown' | 'backfill_pending' | 'backfill_failed';
 
 export type TxnSort = 'date' | 'description' | 'category' | 'account' | 'amount';
 
@@ -275,14 +397,49 @@ const CHANGED_COPY = "(COALESCE(d.verdict, '') = 'copy' AND d.state = 'needs_rev
 /** A choice of Uncategorized you made yourself (1A.4). */
 const MANUAL_BLANK = "(t.category_id IS NULL AND COALESCE(t.category_source, '') = 'you')";
 
-/** Counted in the headline: posted, business, real, in an income or expense category. */
-const INCLUDED = `t.is_business = 1 AND t.pending = 0 AND ${REAL} AND c.kind IN ('income', 'expense')`;
+/** Only a confirmed USD amount counts (1B.5). An unknown currency never becomes USD by assumption. */
+const USD = "t.currency_state = 'confirmed_usd'";
+const CURRENCY_UNVERIFIED = "t.currency_state IN ('unknown', 'backfill_pending', 'backfill_failed')";
+const CURRENCY_FOREIGN = "t.currency_state = 'confirmed_foreign'";
+/** Open transfer suggestion on either side, and not already in a confirmed pair (1B.2). */
+const POSSIBLE_TRANSFER = `(EXISTS (SELECT 1 FROM transfer_links k WHERE k.status IN ('suggested', 'needs_review')
+      AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id))
+  AND NOT EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)))`;
+/** A refund suggestion or flag waiting for you (1B.3). */
+const REFUND_QUESTION = `EXISTS (SELECT 1 FROM refund_links r WHERE r.refund_id = t.transaction_id AND r.status IN ('suggested', 'needs_review'))
+  AND NOT EXISTS (SELECT 1 FROM refund_links r WHERE r.refund_id = t.transaction_id AND r.status = 'confirmed')`;
+
+/** Counted in the headline: posted, business, real, confirmed USD, in an income or expense category. */
+const INCLUDED = `t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND c.kind IN ('income', 'expense')`;
 /** Would count if a duplicate question went the other way: shown on the at-risk lines. */
-const AT_RISK = `t.is_business = 1 AND t.pending = 0 AND ((${POSSIBLE}) OR (${ORPHANED}) OR (${CHANGED_COPY})) AND c.kind IN ('income', 'expense')`;
+const AT_RISK = `t.use = 'business' AND t.pending = 0 AND ((${POSSIBLE}) OR (${ORPHANED}) OR (${CHANGED_COPY})) AND ${USD} AND c.kind IN ('income', 'expense')`;
 /** Waiting for a category in Review. A blank you chose yourself isn't waiting. */
-const NEEDS_CATEGORY = `t.is_business = 1 AND t.category_id IS NULL AND ${REAL} AND NOT (${MANUAL_BLANK})`;
+const NEEDS_CATEGORY = `t.use = 'business' AND t.category_id IS NULL AND ${REAL} AND NOT (${MANUAL_BLANK})`;
+/** Waiting for Business or Personal in Review (1B.1). */
+/** Waiting for Business or Personal. A row filed as a transfer counts in neither, so it isn't asked. */
+const NEEDS_DECISION = `t.use = 'undecided' AND ${REAL} AND COALESCE(c.kind, '') <> 'transfer'`;
 /** Waiting for a duplicate answer in Review. */
 const DUPLICATE_QUESTION = `${POSSIBLE} OR COALESCE(d.state, '') IN ('needs_review', 'orphaned')`;
+/** Waiting for a currency check (business rows only; personal ones never count). */
+const CURRENCY_QUESTION = `t.use <> 'personal' AND ${REAL} AND ${CURRENCY_UNVERIFIED}`;
+/** Anything waiting in Review. */
+const ANY_QUESTION = `((${NEEDS_CATEGORY}) OR (${DUPLICATE_QUESTION}) OR (${NEEDS_DECISION}) OR (${POSSIBLE_TRANSFER}) OR (${REFUND_QUESTION}) OR (${CURRENCY_QUESTION}))`;
+
+/**
+ * Each posted row that could change the headline gets one open reason, the first
+ * that applies in this order, so no amount is listed twice (1B.4).
+ */
+const OPEN_REASON = `CASE
+    WHEN t.pending = 1 THEN NULL
+    WHEN t.use = 'business' AND ((${POSSIBLE}) OR (${ORPHANED})) THEN 'possible_duplicate'
+    WHEN t.use = 'business' AND ${REAL} AND ${CURRENCY_UNVERIFIED} THEN 'unknown_currency'
+    WHEN ${NEEDS_DECISION} THEN 'needs_decision'
+    WHEN ${NEEDS_CATEGORY} THEN 'uncategorized'
+    WHEN t.use = 'business' AND ${REAL} AND ${USD} AND c.kind IN ('income', 'expense') AND ${POSSIBLE_TRANSFER} THEN 'possible_transfer'
+    ELSE NULL END`;
+/** Signed cents an open row could add: by its category when it has one, else by direction. */
+const OPEN_IN = "CASE WHEN c.kind = 'income' THEN -t.amount_cents WHEN c.kind IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END";
+const OPEN_OUT = "CASE WHEN c.kind = 'expense' THEN t.amount_cents WHEN c.kind IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END";
 /** Hidden from the ledger list unless asked for: copies, and possible duplicates of money going out. A possible duplicate deposit stays visible as uncertain. */
 const HIDDEN_IN_LEDGER = `NOT (${REAL}) AND NOT ((${POSSIBLE}) AND t.amount_cents < 0)`;
 
@@ -294,8 +451,11 @@ const EXCLUSION_REASON = `CASE
     WHEN ${ORPHANED} THEN 'orphaned_duplicate'
     WHEN ${CONFIRMED_COPY} THEN 'confirmed_duplicate'
     WHEN ${POSSIBLE} THEN 'possible_duplicate'
-    WHEN t.is_business = 0 THEN 'personal'
+    WHEN t.use = 'personal' THEN 'personal'
+    WHEN t.use = 'undecided' AND COALESCE(c.kind, '') <> 'transfer' THEN 'undecided_use'
     WHEN t.pending = 1 THEN 'pending'
+    WHEN ${CURRENCY_FOREIGN} THEN 'currency_foreign'
+    WHEN ${CURRENCY_UNVERIFIED} THEN 'currency_unverified'
     WHEN c.kind = 'transfer' THEN 'transfer'
     WHEN c.kind IS NULL THEN 'uncategorized'
     ELSE '' END`;
@@ -305,13 +465,13 @@ export type TxnFilter = {
   uncategorizedOnly?: boolean;
   /** A category id, or 'none' for uncategorized. */
   category?: number | 'none' | null;
-  use?: 'business' | 'personal' | null;
+  use?: 'business' | 'personal' | 'undecided' | null;
   accountId?: string | null;
   itemId?: string | null;
   /** Only rows counted in profit and loss. */
   reportOnly?: boolean;
   /** Review lists instead of the ledger. */
-  review?: 'all' | 'uncategorized' | 'duplicates' | null;
+  review?: 'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | null;
   /** Ledger only: include rows marked as duplicates. */
   showDuplicates?: boolean;
   sort?: TxnSort;
@@ -333,8 +493,10 @@ function filterSql(f: TxnFilter) {
     where.push('t.category_id = ?');
     params.push(f.category);
   }
-  if (f.use === 'business') where.push('t.is_business = 1');
-  if (f.use === 'personal') where.push('t.is_business = 0');
+  if (f.use) {
+    where.push('t.use = ?');
+    params.push(f.use);
+  }
   if (f.accountId) {
     where.push('t.account_id = ?');
     params.push(f.accountId);
@@ -346,7 +508,11 @@ function filterSql(f: TxnFilter) {
   if (f.reportOnly) where.push(INCLUDED);
   if (f.review === 'uncategorized') where.push(NEEDS_CATEGORY);
   else if (f.review === 'duplicates') where.push(`(${DUPLICATE_QUESTION})`);
-  else if (f.review === 'all') where.push(`((${NEEDS_CATEGORY}) OR (${DUPLICATE_QUESTION}))`);
+  else if (f.review === 'decision') where.push(NEEDS_DECISION);
+  else if (f.review === 'transfers') where.push(POSSIBLE_TRANSFER);
+  else if (f.review === 'refunds') where.push(`(${REFUND_QUESTION})`);
+  else if (f.review === 'currency') where.push(CURRENCY_QUESTION);
+  else if (f.review === 'all') where.push(ANY_QUESTION);
   else if (!f.showDuplicates && !f.reportOnly) where.push(`NOT (${HIDDEN_IN_LEDGER})`);
   if (f.from) {
     where.push('t.date >= ?');
@@ -367,7 +533,8 @@ const TXN_FROM = `FROM transactions t
 
 const TXN_COLUMNS = `t.transaction_id, t.date, t.amount_cents, t.merchant, t.description, t.pending,
             t.account_id, a.name AS account_name, a.mask AS account_mask, a.item_id, b.institution_name,
-            t.category_id, t.category_source, t.is_business, t.note, t.duplicate_of,
+            t.category_id, t.category_source, t.is_business, t.use, t.use_source, t.currency_code, t.currency_state,
+            t.note, t.duplicate_of,
             CASE WHEN ${CONFIRMED_COPY} THEN 1 ELSE 0 END AS duplicate_confirmed,
             ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source, d.other_transaction_id AS decision_other`;
 
@@ -399,18 +566,25 @@ export async function transactionCount(db: LedgerDb, f: TxnFilter = {}): Promise
   return r?.n ?? 0;
 }
 
-/** Items waiting in Review for a period. */
+/** Items waiting in Review for a period. total counts each row once, even when it has several questions. */
 export async function reviewCounts(db: LedgerDb, from: string, to: string) {
-  const r = await db.get<{ uncategorized: number | null; duplicates: number | null }>(
+  const r = await db.get<Record<string, number | null>>(
     `SELECT SUM(CASE WHEN ${NEEDS_CATEGORY} THEN 1 ELSE 0 END) AS uncategorized,
-            SUM(CASE WHEN ${DUPLICATE_QUESTION} THEN 1 ELSE 0 END) AS duplicates
+            SUM(CASE WHEN ${DUPLICATE_QUESTION} THEN 1 ELSE 0 END) AS duplicates,
+            SUM(CASE WHEN ${NEEDS_DECISION} THEN 1 ELSE 0 END) AS decision,
+            SUM(CASE WHEN ${POSSIBLE_TRANSFER} THEN 1 ELSE 0 END) AS transfers,
+            SUM(CASE WHEN ${REFUND_QUESTION} THEN 1 ELSE 0 END) AS refunds,
+            SUM(CASE WHEN ${CURRENCY_QUESTION} THEN 1 ELSE 0 END) AS currency,
+            SUM(CASE WHEN ${ANY_QUESTION} THEN 1 ELSE 0 END) AS total
        ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?`,
     from,
     to,
   );
-  const uncategorized = r?.uncategorized ?? 0;
-  const duplicates = r?.duplicates ?? 0;
-  return { uncategorized, duplicates, total: uncategorized + duplicates };
+  const v = (k: string) => r?.[k] ?? 0;
+  return {
+    uncategorized: v('uncategorized'), duplicates: v('duplicates'), decision: v('decision'),
+    transfers: v('transfers'), refunds: v('refunds'), currency: v('currency'), total: v('total'),
+  };
 }
 
 /** The row a duplicate repeats, for showing both side by side. */
@@ -544,18 +718,30 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
           await assignLedgerAccount(db, a.account_id);
         }
       }
+      const defaults = new Map((await db.all<{ account_id: string; default_use: AccountUse }>(
+        'SELECT account_id, default_use FROM accounts WHERE item_id = ?', item_id)).map((a) => [a.account_id, a.default_use]));
       for (const t of upserts) {
+        // A new row takes its account's default use; a known row keeps its use (1B.1).
+        const d = defaults.get(t.account_id) ?? 'ask';
+        const use: Use = d === 'ask' ? 'undecided' : d;
+        const cur = currencyOf(t);
         await db.run(
           `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending,
-                                     plaid_primary, plaid_detailed)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                     plaid_primary, plaid_detailed, use, use_source, is_business,
+                                     currency_code, currency_state, currency_source, currency_confirmed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'account', ?, ?, ?, 'plaid', datetime('now'))
            ON CONFLICT(transaction_id) DO UPDATE SET date = excluded.date,
              amount_cents = excluded.amount_cents, merchant = excluded.merchant,
              description = excluded.description, pending = excluded.pending,
-             plaid_primary = excluded.plaid_primary, plaid_detailed = excluded.plaid_detailed`,
+             plaid_primary = excluded.plaid_primary, plaid_detailed = excluded.plaid_detailed,
+             currency_code = CASE WHEN currency_source = 'you' THEN currency_code ELSE excluded.currency_code END,
+             currency_state = CASE WHEN currency_source = 'you' THEN currency_state ELSE excluded.currency_state END,
+             currency_confirmed_at = CASE WHEN currency_source = 'you' THEN currency_confirmed_at ELSE excluded.currency_confirmed_at END,
+             currency_source = CASE WHEN currency_source = 'you' THEN 'you' ELSE 'plaid' END`,
           t.transaction_id, t.account_id, t.date, toCents(t.amount),
           t.merchant_name, t.name, t.pending ? 1 : 0,
           t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null,
+          use, use === 'business' ? 1 : 0, cur.code, cur.state,
         );
       }
       // A pending charge that posts comes back with a new id: carry over what
@@ -570,6 +756,7 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
         await db.run('DELETE FROM transactions WHERE transaction_id = ?', t.transaction_id);
       }
       changes = upserts.length + removed.length;
+      await recheckLinks(db);
       await db.run(
         `UPDATE bank_items SET sync_cursor = ?, last_sync_at = datetime('now'), last_success_at = datetime('now'),
            last_error = NULL WHERE item_id = ?`,
@@ -579,6 +766,8 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
       await markDuplicates(db);
       await applyRules(db);
       await applyPlaidCategories(db);
+      await findTransfers(db);
+      await findRefunds(db);
     });
     return changes;
   });
@@ -589,20 +778,22 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
  * note, duplicate decisions, splits and receipts from one row to another.
  */
 async function carryOver(db: LedgerDb, fromId: string, toId: string) {
-  const old = await db.get<{ category_id: number | null; category_source: string | null; is_business: number; note: string | null }>(
-    'SELECT category_id, category_source, is_business, note FROM transactions WHERE transaction_id = ?',
+  const old = await db.get<{ category_id: number | null; category_source: string | null; is_business: number; note: string | null;
+    use: Use; use_source: string | null; use_decided_at: string | null }>(
+    'SELECT category_id, category_source, is_business, note, use, use_source, use_decided_at FROM transactions WHERE transaction_id = ?',
     fromId,
   );
   if (!old || fromId === toId) return;
   // Your choice (source 'you', even a blank) always moves; an automatic one fills only a blank.
+  // Use always moves: the posted row is the same purchase (1B.1).
   await db.run(
     `UPDATE transactions SET
-       is_business = ?,
+       is_business = ?, use = ?, use_source = ?, use_decided_at = ?,
        note = COALESCE(note, ?),
        category_id = CASE WHEN ? = 'you' THEN ? WHEN ? IS NOT NULL AND category_id IS NULL THEN ? ELSE category_id END,
        category_source = CASE WHEN ? = 'you' THEN 'you' WHEN ? IS NOT NULL AND category_id IS NULL THEN ? ELSE category_source END
      WHERE transaction_id = ?`,
-    old.is_business, old.note,
+    old.use === 'business' ? 1 : 0, old.use, old.use_source, old.use_decided_at, old.note,
     old.category_source, old.category_id, old.category_id, old.category_id,
     old.category_source, old.category_id, old.category_source,
     toId,
@@ -616,6 +807,20 @@ async function carryOver(db: LedgerDb, fromId: string, toId: string) {
   await db.run('UPDATE duplicate_decisions SET other_transaction_id = ? WHERE other_transaction_id = ?', toId, fromId);
   await db.run('UPDATE transaction_splits SET transaction_id = ? WHERE transaction_id = ?', toId, fromId);
   await db.run('UPDATE receipts SET transaction_id = ? WHERE transaction_id = ?', toId, fromId);
+  await db.run('UPDATE OR IGNORE transfer_links SET out_id = ? WHERE out_id = ?', toId, fromId);
+  await db.run('UPDATE OR IGNORE transfer_links SET in_id = ? WHERE in_id = ?', toId, fromId);
+  await db.run('UPDATE OR IGNORE refund_links SET refund_id = ? WHERE refund_id = ?', toId, fromId);
+  await db.run('UPDATE OR IGNORE refund_links SET purchase_id = ? WHERE purchase_id = ?', toId, fromId);
+}
+
+/** Plaid's currency for a row: USD, another code, or unknown when it sent none (1B.5). */
+function currencyOf(t: PlaidTransaction): { code: string | null; state: CurrencyState } {
+  const iso = t.iso_currency_code ?? null;
+  const unofficial = t.unofficial_currency_code ?? null;
+  if (iso === 'USD') return { code: 'USD', state: 'confirmed_usd' };
+  if (iso) return { code: iso, state: 'confirmed_foreign' };
+  if (unofficial) return { code: unofficial, state: 'confirmed_foreign' };
+  return { code: null, state: 'unknown' };
 }
 
 export type SyncSummary = {
@@ -626,13 +831,48 @@ export type SyncSummary = {
 /** Syncs one bank and records the outcome on it (shown on Banks). */
 export async function syncBank(db: LedgerDb, api: Api, item_id: string): Promise<number> {
   await db.run("UPDATE bank_items SET last_attempt_at = datetime('now') WHERE item_id = ?", item_id);
+  let n: number;
   try {
-    return await syncItem(db, api, item_id);
+    n = await syncItem(db, api, item_id);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     await db.run('UPDATE bank_items SET last_error = ? WHERE item_id = ?', message.slice(0, 300), item_id);
+    if (await backfillDue(db, item_id)) await failCurrencyBackfill(db, item_id);
     throw e;
   }
+  await checkCurrency(db, api, item_id);
+  return n;
+}
+
+async function backfillDue(db: LedgerDb, item_id: string) {
+  const bank = await db.get<{ currency_backfill: string | null }>('SELECT currency_backfill FROM bank_items WHERE item_id = ?', item_id);
+  return bank?.currency_backfill === 'pending' || bank?.currency_backfill === 'failed';
+}
+
+/**
+ * The currency check after the 1B upgrade (1B.5): downloads the bank's full history
+ * once and sets each known row's currency from Plaid. Like Auto sort's download it
+ * never moves the sync position. If it fails, rows are marked failed (not unknown)
+ * and it runs again on the next sync.
+ */
+async function checkCurrency(db: LedgerDb, api: Api, item_id: string) {
+  if (!(await backfillDue(db, item_id))) return;
+  try {
+    const { pages } = await withTimeout(fetchUpdate(api, item_id, null), CATEGORY_DOWNLOAD_MS, 'The bank took too long to answer');
+    await applyHistory(db, item_id, pages);
+  } catch {
+    await failCurrencyBackfill(db, item_id);
+  }
+}
+
+/** The re-download failed this time: marked failed (not unknown) and retried next sync. */
+async function failCurrencyBackfill(db: LedgerDb, item_id: string) {
+  await serialized(() => db.transaction(async () => {
+    await db.run(
+      `UPDATE transactions SET currency_state = 'backfill_failed'
+        WHERE currency_state = 'backfill_pending' AND account_id IN (SELECT account_id FROM accounts WHERE item_id = ?)`, item_id);
+    await db.run("UPDATE bank_items SET currency_backfill = 'failed' WHERE item_id = ?", item_id);
+  }));
 }
 
 /** Syncs every bank. One bank failing doesn't stop the others; each keeps its own cursor. */
@@ -698,6 +938,16 @@ export const LEGACY_COLUMNS: [table: string, column: string, type: string][] = [
   ['accounts', 'persistent_account_id', 'TEXT'],
   ['duplicate_decisions', 'decided_key', 'TEXT'],
   ['duplicate_decisions', 'decided_other_key', 'TEXT'],
+  // Ledger version 4 (1B).
+  ['accounts', 'default_use', "TEXT NOT NULL DEFAULT 'ask' CHECK (default_use IN ('business', 'personal', 'ask'))"],
+  ['bank_items', 'currency_backfill', 'TEXT'],
+  ['transactions', 'use', "TEXT NOT NULL DEFAULT 'business' CHECK (use IN ('business', 'personal', 'undecided'))"],
+  ['transactions', 'use_source', 'TEXT'],
+  ['transactions', 'use_decided_at', 'TEXT'],
+  ['transactions', 'currency_code', 'TEXT'],
+  ['transactions', 'currency_state', "TEXT NOT NULL DEFAULT 'backfill_pending' CHECK (currency_state IN ('confirmed_usd', 'confirmed_foreign', 'unknown', 'backfill_pending', 'backfill_failed'))"],
+  ['transactions', 'currency_source', 'TEXT'],
+  ['transactions', 'currency_confirmed_at', 'TEXT'],
 ];
 
 /**
@@ -734,13 +984,64 @@ async function upgradeToVersion3(db: LedgerDb) {
   });
 }
 
+/**
+ * Ledger version 4 (1B) on iPhone. Windows runs the frozen copy in desktop/src/main/migrations.ts.
+ * Use comes from is_business with source legacy; existing accounts default to Business so reports
+ * don't move; rows wait for the currency check; what was reported before is kept as reference figures.
+ */
+export const REFERENCE_V3_SQL = `
+INSERT OR IGNORE INTO report_reference (period, income_cents, expense_cents, net_cents, app_version)
+SELECT p, SUM(inc), SUM(exp), SUM(inc) - SUM(exp), '0.9.0 or earlier' FROM (
+  SELECT substr(t.date, 1, 7) AS p, CASE WHEN c.kind = 'income' THEN -t.amount_cents ELSE 0 END AS inc,
+         CASE WHEN c.kind = 'expense' THEN t.amount_cents ELSE 0 END AS exp
+    FROM transactions t JOIN categories c ON c.id = t.category_id
+    LEFT JOIN duplicate_decisions d ON d.transaction_id = t.transaction_id AND d.superseded_at IS NULL
+   WHERE t.is_business = 1 AND t.pending = 0 AND c.kind IN ('income', 'expense')
+     AND ((COALESCE(d.verdict, '') = '' AND t.duplicate_of IS NULL) OR COALESCE(d.verdict, '') = 'both_real')
+  UNION ALL
+  SELECT substr(t.date, 1, 4), CASE WHEN c.kind = 'income' THEN -t.amount_cents ELSE 0 END,
+         CASE WHEN c.kind = 'expense' THEN t.amount_cents ELSE 0 END
+    FROM transactions t JOIN categories c ON c.id = t.category_id
+    LEFT JOIN duplicate_decisions d ON d.transaction_id = t.transaction_id AND d.superseded_at IS NULL
+   WHERE t.is_business = 1 AND t.pending = 0 AND c.kind IN ('income', 'expense')
+     AND ((COALESCE(d.verdict, '') = '' AND t.duplicate_of IS NULL) OR COALESCE(d.verdict, '') = 'both_real')
+) GROUP BY p`;
+
+export const ASSESSMENT_V3_SQL = `
+INSERT OR IGNORE INTO currency_assessment (year, item_id, institution_name, linked, rows, income_cents, expense_cents)
+SELECT substr(t.date, 1, 4), b.item_id, b.institution_name,
+       CASE WHEN COALESCE(b.last_error, '') LIKE '%unknown item%' THEN 0 ELSE 1 END, COUNT(*),
+       SUM(CASE WHEN c.kind = 'income' AND t.is_business = 1 AND t.pending = 0 THEN -t.amount_cents ELSE 0 END),
+       SUM(CASE WHEN c.kind = 'expense' AND t.is_business = 1 AND t.pending = 0 THEN t.amount_cents ELSE 0 END)
+  FROM transactions t JOIN accounts a ON a.account_id = t.account_id JOIN bank_items b ON b.item_id = a.item_id
+  LEFT JOIN categories c ON c.id = t.category_id
+ GROUP BY substr(t.date, 1, 4), b.item_id`;
+
+async function upgradeToVersion4(db: LedgerDb) {
+  const v = await db.get<{ user_version: number }>('PRAGMA user_version');
+  if ((v?.user_version ?? 0) >= 4) return;
+  await db.transaction(async () => {
+    await db.run(REFERENCE_V3_SQL);
+    await db.run(ASSESSMENT_V3_SQL);
+    await db.run("UPDATE transactions SET use = CASE WHEN is_business = 1 THEN 'business' ELSE 'personal' END, use_source = 'legacy'");
+    await db.run("UPDATE transactions SET currency_state = 'backfill_pending', currency_code = NULL, currency_source = NULL");
+    await db.run("UPDATE accounts SET default_use = 'business'");
+    await db.run("UPDATE bank_items SET currency_backfill = 'pending'");
+    await db.run(TRANSFER_SUGGEST_SQL);
+    await db.exec('PRAGMA user_version = 4');
+  });
+}
+
 export async function prepareLedger(db: LedgerDb) {
   for (const [table, column, type] of LEGACY_COLUMNS) {
     const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
     if (!cols.some((c) => c.name === column)) await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
   await upgradeToVersion3(db);
+  await upgradeToVersion4(db);
   await markDuplicates(db);
+  await findTransfers(db);
+  await findRefunds(db);
   await db.run("DELETE FROM ledger_meta WHERE key = 'rebuild_suggestions'");
   await seedCategories(db);
 }
@@ -756,6 +1057,8 @@ export function rebuildSuggestions(db: LedgerDb): Promise<boolean> {
     if (!f) return false;
     await db.transaction(async () => {
       await markDuplicates(db);
+      await findTransfers(db);
+      await findRefunds(db);
       await db.run("DELETE FROM ledger_meta WHERE key = 'rebuild_suggestions'");
     });
     return true;
@@ -784,11 +1087,16 @@ export async function addCategory(db: LedgerDb, name: string, kind: CategoryKind
 
 /** Your category choice. Choosing Uncategorized (null) is a decision too: rules and Auto sort leave it blank. */
 export async function setCategory(db: LedgerDb, transaction_id: string, category_id: number | null) {
-  await db.run(
-    "UPDATE transactions SET category_id = ?, category_source = 'you' WHERE transaction_id = ?",
-    category_id,
-    transaction_id,
-  );
+  await db.transaction(async () => {
+    await db.run(
+      "UPDATE transactions SET category_id = ?, category_source = 'you' WHERE transaction_id = ?",
+      category_id,
+      transaction_id,
+    );
+    // Your category answers any open transfer or refund question about this row.
+    await db.run("DELETE FROM transfer_links WHERE status IN ('suggested', 'needs_review') AND (out_id = ? OR in_id = ?)", transaction_id, transaction_id);
+    await db.run("DELETE FROM refund_links WHERE status IN ('suggested', 'needs_review') AND refund_id = ?", transaction_id);
+  });
 }
 
 /** "Let rules and auto sort choose": hands a category back to the rules, which fill it now if one matches. */
@@ -800,8 +1108,15 @@ export async function releaseCategory(db: LedgerDb, transaction_id: string) {
 }
 
 /** Business transactions count in reports; personal ones are kept but left out. */
-export async function setBusiness(db: LedgerDb, transaction_id: string, isBusiness: boolean) {
-  await db.run('UPDATE transactions SET is_business = ? WHERE transaction_id = ?', isBusiness ? 1 : 0, transaction_id);
+export function setBusiness(db: LedgerDb, transaction_id: string, isBusiness: boolean) {
+  return setUse(db, transaction_id, isBusiness ? 'business' : 'personal');
+}
+
+/** Your answer for one row: Business, Personal or Needs a decision (1B.1). */
+export async function setUse(db: LedgerDb, transaction_id: string, use: Use) {
+  await db.run(
+    "UPDATE transactions SET use = ?, is_business = ?, use_source = 'you', use_decided_at = datetime('now') WHERE transaction_id = ?",
+    use, use === 'business' ? 1 : 0, transaction_id);
 }
 
 export async function setNote(db: LedgerDb, transaction_id: string, note: string) {
@@ -1171,18 +1486,44 @@ function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> 
  */
 export async function refreshBankCategories(db: LedgerDb, api: Api, item_id: string, ms = CATEGORY_DOWNLOAD_MS): Promise<number> {
   const { pages } = await withTimeout(fetchUpdate(api, item_id, null), ms, 'The bank took too long to answer');
+  return applyHistory(db, item_id, pages);
+}
+
+/**
+ * Writes what a full history download says onto rows already in the books: Plaid's
+ * category codes, and each row's currency unless you confirmed it yourself (1B.5).
+ * When the bank's currency check is pending, rows the download didn't return become
+ * unknown, never USD by assumption. Adds no rows, deletes none, moves no cursor.
+ */
+async function applyHistory(db: LedgerDb, item_id: string, pages: SyncResult[]): Promise<number> {
   let n = 0;
   await serialized(() => db.transaction(async () => {
     for (const t of pages.flatMap((r) => [...r.added, ...r.modified])) {
       const known = await db.get<{ n: number }>('SELECT 1 AS n FROM transactions WHERE transaction_id = ?', t.transaction_id);
       if (!known) continue;
-      await db.run('UPDATE transactions SET plaid_primary = ?, plaid_detailed = ? WHERE transaction_id = ?',
-        t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null, t.transaction_id);
+      const cur = currencyOf(t);
+      await db.run(
+        `UPDATE transactions SET plaid_primary = ?, plaid_detailed = ?,
+           currency_code = CASE WHEN currency_source = 'you' THEN currency_code ELSE ? END,
+           currency_state = CASE WHEN currency_source = 'you' THEN currency_state ELSE ? END,
+           currency_confirmed_at = CASE WHEN currency_source = 'you' THEN currency_confirmed_at ELSE datetime('now') END,
+           currency_source = CASE WHEN currency_source = 'you' THEN 'you' ELSE 'plaid' END
+         WHERE transaction_id = ?`,
+        t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null, cur.code, cur.state, t.transaction_id);
       n++;
+    }
+    const b = await db.get<{ currency_backfill: string | null }>('SELECT currency_backfill FROM bank_items WHERE item_id = ?', item_id);
+    if (b?.currency_backfill) {
+      await db.run(
+        `UPDATE transactions SET currency_state = 'unknown', currency_source = NULL, currency_confirmed_at = NULL
+          WHERE currency_state IN ('backfill_pending', 'backfill_failed')
+            AND account_id IN (SELECT account_id FROM accounts WHERE item_id = ?)`, item_id);
+      await db.run('UPDATE bank_items SET currency_backfill = NULL WHERE item_id = ?', item_id);
     }
   }));
   return n;
 }
+
 
 /**
  * Fills blank categories. The local rules and category matching run and are saved
@@ -1248,11 +1589,29 @@ export type Pnl = {
   /** True while anything in the period could make the headline wrong. */
   provisional: boolean;
   /** What makes it provisional, as counts. */
-  provisional_reasons: { possible_duplicates: number; orphaned_duplicates: number; changed_decisions: number; uncategorized: number; stale_banks: number };
+  provisional_reasons: {
+    possible_duplicates: number; orphaned_duplicates: number; changed_decisions: number; uncategorized: number; stale_banks: number;
+    needs_decision: number; possible_transfers: number; unknown_currency: number; changed_links: number;
+  };
+  /** Everything unresolved in the period, each row once, with separate income and expense amounts (1B.4). */
+  open: OpenItem[];
+  /** What was reported before the currency check, while any row in the period waits for it (1B.5). */
+  reference: ReferenceFigures | null;
   /** Business transactions not yet categorized (not in the totals above). */
   uncategorized: { count: number; money_in_cents: number; money_out_cents: number };
   /** Other rows in the period left out of the totals, and why. */
-  excluded: { personal: number; pending: number; duplicates: number; transfers: number };
+  excluded: { personal: number; pending: number; duplicates: number; transfers: number; undecided: number; foreign_currency: number };
+};
+
+export type OpenKind = 'possible_duplicate' | 'unknown_currency' | 'needs_decision' | 'uncategorized' | 'possible_transfer';
+export type OpenItem = { kind: OpenKind; count: number; income_cents: number; expense_cents: number };
+export const OPEN_KINDS: OpenKind[] = ['uncategorized', 'needs_decision', 'possible_transfer', 'possible_duplicate', 'unknown_currency'];
+export const OPEN_LABELS: Record<OpenKind, string> = {
+  uncategorized: 'Uncategorized',
+  needs_decision: 'Needs a decision',
+  possible_transfer: 'Possible transfers',
+  possible_duplicate: 'Possible duplicates',
+  unknown_currency: 'Currency not checked',
 };
 
 /** Days without a successful sync after which a bank needs attention (1A.6). */
@@ -1278,13 +1637,19 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
             SUM(CASE WHEN ${ORPHANED} THEN 1 ELSE 0 END) AS orphaned,
             SUM(CASE WHEN COALESCE(d.state, '') = 'needs_review' THEN 1 ELSE 0 END) AS changed,
             SUM(CASE WHEN ${NEEDS_CATEGORY} AND t.pending = 0 THEN 1 ELSE 0 END) AS needs_category,
-            SUM(CASE WHEN t.is_business = 1 AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL THEN 1 ELSE 0 END) AS u_count,
-            SUM(CASE WHEN t.is_business = 1 AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS u_in,
-            SUM(CASE WHEN t.is_business = 1 AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS u_out,
-            SUM(CASE WHEN ${REAL} AND t.is_business = 0 THEN 1 ELSE 0 END) AS personal,
-            SUM(CASE WHEN ${REAL} AND t.is_business = 1 AND t.pending = 1 THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL THEN 1 ELSE 0 END) AS u_count,
+            SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS u_in,
+            SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND t.category_id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS u_out,
+            SUM(CASE WHEN ${REAL} AND t.use = 'personal' THEN 1 ELSE 0 END) AS personal,
+            SUM(CASE WHEN ${NEEDS_DECISION} THEN 1 ELSE 0 END) AS undecided,
+            SUM(CASE WHEN ${REAL} AND t.use = 'business' AND t.pending = 1 THEN 1 ELSE 0 END) AS pending,
             SUM(CASE WHEN NOT ${REAL} THEN 1 ELSE 0 END) AS duplicates,
-            SUM(CASE WHEN ${REAL} AND t.is_business = 1 AND t.pending = 0 AND c.kind = 'transfer' THEN 1 ELSE 0 END) AS transfers
+            SUM(CASE WHEN ${REAL} AND t.use = 'business' AND t.pending = 0 AND ${CURRENCY_FOREIGN} THEN 1 ELSE 0 END) AS foreign_currency,
+            SUM(CASE WHEN ${REAL} AND t.use <> 'personal' AND t.pending = 0 AND c.kind = 'transfer' THEN 1 ELSE 0 END) AS transfers,
+            SUM(CASE WHEN ${REAL} AND t.pending = 0 AND ${CURRENCY_UNVERIFIED} AND t.use <> 'personal' THEN 1 ELSE 0 END) AS unverified_any,
+            SUM(CASE WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'needs_review' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id))
+                       OR EXISTS (SELECT 1 FROM refund_links r WHERE r.status = 'needs_review' AND r.reason = 'changed' AND r.refund_id = t.transaction_id)
+                     THEN 1 ELSE 0 END) AS changed_links
        ${TXN_FROM}
       WHERE t.date >= ? AND t.date <= ?`,
     from,
@@ -1292,6 +1657,12 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
   );
   const v = (k: string) => x?.[k] ?? 0;
   const stale = (await freshness(db, now)).needsAttention.length;
+  const openRows = await db.all<{ kind: OpenKind; count: number; income_cents: number; expense_cents: number }>(
+    `SELECT reason AS kind, COUNT(*) AS count, SUM(oin) AS income_cents, SUM(oout) AS expense_cents FROM (
+       SELECT ${OPEN_REASON} AS reason, ${OPEN_IN} AS oin, ${OPEN_OUT} AS oout ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?
+     ) WHERE reason IS NOT NULL GROUP BY reason`, from, to);
+  const open = OPEN_KINDS.map((k) => openRows.find((r) => r.kind === k)).filter((r): r is OpenItem => !!r);
+  const openCount = (k: OpenKind) => open.find((o) => o.kind === k)?.count ?? 0;
   const income_cents = income.reduce((a, l) => a + l.total_cents, 0);
   const expense_cents = expenses.reduce((a, l) => a + l.total_cents, 0);
   const reasons = {
@@ -1300,6 +1671,10 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
     changed_decisions: v('changed'),
     uncategorized: v('needs_category'),
     stale_banks: stale,
+    needs_decision: openCount('needs_decision'),
+    possible_transfers: openCount('possible_transfer'),
+    unknown_currency: openCount('unknown_currency'),
+    changed_links: v('changed_links'),
   };
   return {
     income,
@@ -1315,8 +1690,13 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
     },
     provisional: Object.values(reasons).some((n) => n > 0),
     provisional_reasons: reasons,
+    open,
+    reference: v('unverified_any') > 0 ? await referenceFigures(db, from, to) : null,
     uncategorized: { count: v('u_count'), money_in_cents: v('u_in'), money_out_cents: v('u_out') },
-    excluded: { personal: v('personal'), pending: v('pending'), duplicates: v('duplicates'), transfers: v('transfers') },
+    excluded: {
+      personal: v('personal'), pending: v('pending'), duplicates: v('duplicates'), transfers: v('transfers'),
+      undecided: v('undecided'), foreign_currency: v('foreign_currency'),
+    },
   };
 }
 
@@ -1329,6 +1709,10 @@ export function provisionalText(p: Pnl): string[] {
     ...n(r.orphaned_duplicates, 'duplicate whose kept copy was removed', 'duplicates whose kept copy was removed'),
     ...n(r.changed_decisions, 'duplicate changed since you decided', 'duplicates changed since you decided'),
     ...n(r.uncategorized, 'uncategorized transaction', 'uncategorized transactions'),
+    ...n(r.needs_decision, 'transaction needs Business or Personal', 'transactions need Business or Personal'),
+    ...n(r.possible_transfers, 'possible transfer', 'possible transfers'),
+    ...n(r.changed_links, 'transfer or refund changed by the bank', 'transfers or refunds changed by the bank'),
+    ...n(r.unknown_currency, 'transaction whose currency isn’t checked', 'transactions whose currency isn’t checked'),
     ...n(r.stale_banks, 'bank needs attention', 'banks need attention'),
   ];
 }
@@ -1358,7 +1742,7 @@ const csvCents = (cents: number) => `"${cents}"`;
 async function csvOf(db: LedgerDb, f: TxnFilter): Promise<{ csv: string; count: number }> {
   const rows = await transactions(db, { ...f, sort: 'date', descending: false, limit: 1_000_000 });
   const cats = new Map((await categories(db)).map((c) => [c.id, c]));
-  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax line', 'Business', 'Pending', 'Status'];
+  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax line', 'Use', 'Pending', 'Status', 'Currency'];
   const body = rows.map((r) => {
     const c = r.category_id == null ? null : cats.get(r.category_id);
     const status = r.duplicate_status === 'possible' ? 'Possible duplicate'
@@ -1366,8 +1750,8 @@ async function csvOf(db: LedgerDb, f: TxnFilter): Promise<{ csv: string; count: 
       : r.pending ? 'Pending' : 'Posted';
     const account = r.account_mask ? `${r.account_name} · ${r.account_mask}` : r.account_name;
     return [csvText(r.date), csvText(r.merchant), csvText(r.description), csvText(account), csvMoney(-r.amount_cents),
-      csvText(c?.name ?? null), csvText(c?.tax_line ?? null), csvText(r.is_business ? 'yes' : 'no'),
-      csvText(r.pending ? 'yes' : 'no'), csvText(status)].join(',');
+      csvText(c?.name ?? null), csvText(c?.tax_line ?? null), csvText(r.use),
+      csvText(r.pending ? 'yes' : 'no'), csvText(status), csvText(r.currency_code ?? r.currency_state)].join(',');
   });
   return { csv: [head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: rows.length };
 }
@@ -1381,7 +1765,7 @@ export const REPORT_CSV_COLUMNS = [
 /**
  * Report CSV for from..to: a header block with the report's totals, then every
  * row in the period, counted or not, with why. Contributions are exact signed
- * cents; summing them rebuilds the report. Currency columns are empty until 1B.5.
+ * cents; summing them rebuilds the report.
  */
 export async function reportCsv(db: LedgerDb, from: string, to: string, now: Date = new Date()): Promise<{ csv: string; count: number }> {
   const p = await profitAndLoss(db, from, to, now);
@@ -1389,6 +1773,7 @@ export async function reportCsv(db: LedgerDb, from: string, to: string, now: Dat
     date: string; merchant: string | null; description: string | null; account_name: string; account_mask: string | null;
     amount_cents: number; category: string | null; tax_line: string | null; is_business: number; pending: number;
     included: number; reason: string; income: number; expense: number; source: string | null; dup: string;
+    currency_code: string | null; currency_state: string; use: string;
     review: number; risk_income: number; risk_expense: number;
   }>(
     `SELECT t.date, t.merchant, t.description, a.name AS account_name, a.mask AS account_mask, t.amount_cents,
@@ -1397,9 +1782,11 @@ export async function reportCsv(db: LedgerDb, from: string, to: string, now: Dat
             ${EXCLUSION_REASON} AS reason,
             CASE WHEN ${INCLUDED} THEN ${INCOME_OF} ELSE 0 END AS income,
             CASE WHEN ${INCLUDED} THEN ${EXPENSE_OF} ELSE 0 END AS expense,
-            CASE WHEN t.category_id IS NULL AND t.category_source IS NULL THEN NULL ELSE COALESCE(t.category_source, 'legacy') END AS source,
+            'category=' || CASE WHEN t.category_id IS NULL AND t.category_source IS NULL THEN 'none' ELSE COALESCE(t.category_source, 'legacy') END
+              || ';use=' || COALESCE(t.use_source, 'none') AS source,
             ${DUP_STATUS} AS dup,
-            CASE WHEN (${NEEDS_CATEGORY}) OR (${DUPLICATE_QUESTION}) THEN 1 ELSE 0 END AS review,
+            t.currency_code AS currency_code, t.currency_state AS currency_state, t.use AS use,
+            CASE WHEN ${ANY_QUESTION} THEN 1 ELSE 0 END AS review,
             CASE WHEN ${AT_RISK} THEN ${INCOME_OF} ELSE 0 END AS risk_income,
             CASE WHEN ${AT_RISK} THEN ${EXPENSE_OF} ELSE 0 END AS risk_expense
        ${TXN_FROM}
@@ -1418,14 +1805,25 @@ export async function reportCsv(db: LedgerDb, from: string, to: string, now: Dat
     ['Income including possible duplicates', csvMoney(p.including_at_risk.income_cents)],
     ['Expenses including possible duplicates', csvMoney(p.including_at_risk.expense_cents)],
     ['Provisional', p.provisional ? 'yes' : 'no'],
+    ...p.open.flatMap((o) => [
+      [`Open: ${OPEN_LABELS[o.kind]} (${o.count}) income`, csvMoney(o.income_cents)],
+      [`Open: ${OPEN_LABELS[o.kind]} (${o.count}) expenses`, csvMoney(o.expense_cents)],
+    ]),
+    ...(p.provisional_reasons.stale_banks ? [['Open: Banks needing attention', String(p.provisional_reasons.stale_banks)]] : []),
+    ...(p.reference ? [
+      ['Reference income (before the currency check)', csvMoney(p.reference.income_cents)],
+      ['Reference expenses (before the currency check)', csvMoney(p.reference.expense_cents)],
+      ['Reference net (before the currency check)', csvMoney(p.reference.net_cents)],
+      ['Reference months', p.reference.months.join(' ')],
+    ] : []),
   ].map(([k, v]) => `${csvText(k)},${v.startsWith('"') ? v : csvText(v)}`);
-  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax line', 'Business', 'Pending', ...REPORT_CSV_COLUMNS];
+  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax line', 'Use', 'Pending', ...REPORT_CSV_COLUMNS];
   const body = rows.map((r) => {
     const account = r.account_mask ? `${r.account_name} · ${r.account_mask}` : r.account_name;
     return [
       csvText(r.date), csvText(r.merchant), csvText(r.description), csvText(account), csvMoney(-r.amount_cents),
-      csvText(r.category), csvText(r.tax_line), csvText(r.is_business ? 'yes' : 'no'), csvText(r.pending ? 'yes' : 'no'),
-      csvText(r.included ? 'yes' : 'no'), csvText(r.reason), csvCents(r.income), csvCents(r.expense), csvText(''), csvText(''),
+      csvText(r.category), csvText(r.tax_line), csvText(r.use), csvText(r.pending ? 'yes' : 'no'),
+      csvText(r.included ? 'yes' : 'no'), csvText(r.reason), csvCents(r.income), csvCents(r.expense), csvText(r.currency_code), csvText(r.currency_state),
       csvText(r.source), csvText(r.dup), csvText(r.review ? 'yes' : 'no'), csvCents(r.risk_income), csvCents(r.risk_expense),
     ].join(',');
   });
@@ -1444,7 +1842,7 @@ export async function transactionsCsv(db: LedgerDb, from: string, to: string): P
 
 // ---- linked banks --------------------------------------------------------------
 
-export type BankAccount = { account_id: string; name: string; mask: string | null; type: string | null; subtype: string | null };
+export type BankAccount = { account_id: string; name: string; mask: string | null; type: string | null; subtype: string | null; default_use: AccountUse };
 export type BankRow = {
   item_id: string;
   institution_name: string | null;
@@ -1465,7 +1863,7 @@ export async function banks(db: LedgerDb): Promise<BankRow[]> {
             (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.account_id = t.account_id WHERE a.item_id = b.item_id) AS transactions
        FROM bank_items b ORDER BY b.linked_at`,
   );
-  const accts = await db.all<BankAccount & { item_id: string }>('SELECT account_id, item_id, name, mask, type, subtype FROM accounts ORDER BY name, mask');
+  const accts = await db.all<BankAccount & { item_id: string }>('SELECT account_id, item_id, name, mask, type, subtype, default_use FROM accounts ORDER BY name, mask');
   return rows.map((r) => ({ ...r, account_list: accts.filter((a) => a.item_id === r.item_id) }));
 }
 
@@ -1613,6 +2011,466 @@ export function decideAccounts(db: LedgerDb, accountA: string, accountB: string,
   }));
 }
 
+// ---- use: Business, Personal or Needs a decision (1B.1) -------------------------------
+
+/** An account's default applies only to transactions that arrive after it's set. */
+export async function setAccountDefaultUse(db: LedgerDb, account_id: string, use: AccountUse) {
+  await db.run('UPDATE accounts SET default_use = ? WHERE account_id = ?', use, account_id);
+}
+
+export type UseReviewRequest = { account_id: string; from: string; to: string; target: Use; includeMine?: boolean };
+export type UseReviewGroup = { use: Use; source: string; count: number; money_in_cents: number; money_out_cents: number; will_change: number };
+export type UseReviewPreview = { groups: UseReviewGroup[]; will_change: number; left_alone_mine: number };
+
+/** The rows a historical review changes. Preview and apply both use this, so the preview is exact. */
+function useReviewRows(db: LedgerDb, r: UseReviewRequest) {
+  return db.all<{ transaction_id: string; use: Use; use_source: string | null; use_decided_at: string | null; amount_cents: number; changes: number }>(
+    `SELECT transaction_id, use, use_source, use_decided_at, amount_cents,
+            CASE WHEN use <> ? AND (COALESCE(use_source, '') <> 'you' OR ? = 1) THEN 1 ELSE 0 END AS changes
+       FROM transactions WHERE account_id = ? AND date >= ? AND date <= ?`,
+    r.target, r.includeMine ? 1 : 0, r.account_id, r.from, r.to);
+}
+
+/** "Review past transactions for this account": counts and amounts per current state and source. Changes nothing. */
+export async function useReviewPreview(db: LedgerDb, r: UseReviewRequest): Promise<UseReviewPreview> {
+  const rows = await useReviewRows(db, r);
+  const groups = new Map<string, UseReviewGroup>();
+  let left = 0;
+  for (const x of rows) {
+    const source = x.use_source ?? 'none';
+    const k = `${x.use}|${source}`;
+    const g = groups.get(k) ?? { use: x.use, source, count: 0, money_in_cents: 0, money_out_cents: 0, will_change: 0 };
+    g.count++;
+    if (x.amount_cents < 0) g.money_in_cents -= x.amount_cents;
+    else g.money_out_cents += x.amount_cents;
+    g.will_change += x.changes;
+    groups.set(k, g);
+    if (!x.changes && x.use !== r.target && x.use_source === 'you') left++;
+  }
+  const list = [...groups.values()].sort((a, b) => a.use.localeCompare(b.use) || a.source.localeCompare(b.source));
+  return { groups: list, will_change: list.reduce((a, g) => a + g.will_change, 0), left_alone_mine: left };
+}
+
+/** Applies a historical review and keeps what each row was, for Undo. */
+export function applyUseReview(db: LedgerDb, r: UseReviewRequest): Promise<{ id: number; changed: number }> {
+  return serialized(async () => {
+    let out = { id: 0, changed: 0 };
+    await db.transaction(async () => {
+      const rows = (await useReviewRows(db, r)).filter((x) => x.changes);
+      await db.run('INSERT INTO use_reviews (account_id, date_from, date_to, target, include_mine, rows_changed) VALUES (?, ?, ?, ?, ?, ?)',
+        r.account_id, r.from, r.to, r.target, r.includeMine ? 1 : 0, rows.length);
+      const rev = await db.get<{ id: number; applied_at: string }>('SELECT id, applied_at FROM use_reviews WHERE id = last_insert_rowid()');
+      if (!rev) throw new Error('review not saved');
+      for (const x of rows) {
+        await db.run('INSERT INTO use_review_rows (review_id, transaction_id, old_use, old_source, old_decided_at) VALUES (?, ?, ?, ?, ?)',
+          rev.id, x.transaction_id, x.use, x.use_source, x.use_decided_at);
+        await db.run("UPDATE transactions SET use = ?, is_business = ?, use_source = 'you', use_decided_at = ? WHERE transaction_id = ?",
+          r.target, r.target === 'business' ? 1 : 0, rev.applied_at, x.transaction_id);
+      }
+      out = { id: rev.id, changed: rows.length };
+    });
+    return out;
+  });
+}
+
+export type UseReview = { id: number; account_id: string; date_from: string; date_to: string; target: Use; include_mine: number; rows_changed: number; applied_at: string; undone_at: string | null };
+
+export function useReviews(db: LedgerDb, account_id?: string): Promise<UseReview[]> {
+  return db.all<UseReview>(
+    `SELECT id, account_id, date_from, date_to, target, include_mine, rows_changed, applied_at, undone_at FROM use_reviews
+      ${account_id ? 'WHERE account_id = ?' : ''} ORDER BY id DESC`, ...(account_id ? [account_id] : []));
+}
+
+/**
+ * Undo restores each row the review changed, unless you've changed that row again
+ * since; those are left as you set them and counted.
+ */
+export function undoUseReview(db: LedgerDb, id: number): Promise<{ restored: number; kept: number }> {
+  return serialized(async () => {
+    let out = { restored: 0, kept: 0 };
+    await db.transaction(async () => {
+      const rev = await db.get<UseReview>('SELECT * FROM use_reviews WHERE id = ?', id);
+      if (!rev || rev.undone_at) throw new Error('Nothing to undo.');
+      const rows = await db.all<{ transaction_id: string; old_use: Use; old_source: string | null; old_decided_at: string | null; unchanged: number | null }>(
+        `SELECT r.transaction_id, r.old_use, r.old_source, r.old_decided_at,
+                (SELECT 1 FROM transactions t WHERE t.transaction_id = r.transaction_id AND t.use = ? AND t.use_source = 'you' AND t.use_decided_at = ?) AS unchanged
+           FROM use_review_rows r WHERE r.review_id = ?`, rev.target, rev.applied_at, id);
+      for (const x of rows) {
+        if (!x.unchanged) {
+          out.kept++;
+          continue;
+        }
+        await db.run('UPDATE transactions SET use = ?, is_business = ?, use_source = ?, use_decided_at = ? WHERE transaction_id = ?',
+          x.old_use, x.old_use === 'business' ? 1 : 0, x.old_source, x.old_decided_at, x.transaction_id);
+        out.restored++;
+      }
+      await db.run("UPDATE use_reviews SET undone_at = datetime('now') WHERE id = ?", id);
+    });
+    return out;
+  });
+}
+
+// ---- transfer pairs (1B.2) ------------------------------------------------------------
+
+/**
+ * Candidate pairs: opposite amounts equal to the cent, within 5 days, between two
+ * different permanent accounts, both posted and real, neither categorized by you
+ * nor already in a confirmed pair, with at least one piece of supporting evidence.
+ * Existing links (rejected ones included) are kept, so a rejection is never re-suggested.
+ */
+const TRANSFER_EVIDENCE = `TRIM(
+    CASE WHEN o.plaid_primary IN ('TRANSFER_OUT', 'TRANSFER_IN') OR i.plaid_primary IN ('TRANSFER_OUT', 'TRANSFER_IN')
+           OR COALESCE(o.plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%' OR COALESCE(i.plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%'
+         THEN 'bank_says_transfer ' ELSE '' END ||
+    CASE WHEN (length(COALESCE(ia.mask, '')) >= 4 AND (COALESCE(o.description, '') || ' ' || COALESCE(o.merchant, '')) LIKE '%' || ia.mask || '%')
+           OR (length(COALESCE(oa.mask, '')) >= 4 AND (COALESCE(i.description, '') || ' ' || COALESCE(i.merchant, '')) LIKE '%' || oa.mask || '%')
+           OR (length(ia.name) >= 4 AND COALESCE(o.description, '') LIKE '%' || ia.name || '%')
+           OR (length(oa.name) >= 4 AND COALESCE(i.description, '') LIKE '%' || oa.name || '%')
+         THEN 'mentions_account ' ELSE '' END ||
+    CASE WHEN COALESCE(ia.type, '') = 'credit' AND COALESCE(oa.type, '') <> 'credit'
+           AND (upper(COALESCE(i.description, '') || ' ' || COALESCE(o.description, '')) LIKE '%PAYMENT%'
+             OR upper(COALESCE(i.description, '') || ' ' || COALESCE(o.description, '')) LIKE '%AUTOPAY%'
+             OR upper(COALESCE(i.description, '') || ' ' || COALESCE(o.description, '')) LIKE '%PYMT%')
+         THEN 'card_payment' ELSE '' END)`;
+
+const rowReal = (t: string, d: string) =>
+  `((COALESCE(${d}.verdict, '') = '' AND ${t}.duplicate_of IS NULL) OR COALESCE(${d}.verdict, '') = 'both_real')`;
+
+export const TRANSFER_SUGGEST_SQL = `
+INSERT OR IGNORE INTO transfer_links (out_id, in_id, status, evidence, source)
+SELECT o.transaction_id, i.transaction_id, 'suggested', ev, 'foxrain' FROM (
+  SELECT o.transaction_id AS oid, i.transaction_id AS iid, ${TRANSFER_EVIDENCE} AS ev
+    FROM transactions o
+    JOIN accounts oa ON oa.account_id = o.account_id
+    JOIN transactions i ON i.amount_cents = -o.amount_cents AND i.account_id <> o.account_id
+    JOIN accounts ia ON ia.account_id = i.account_id
+    LEFT JOIN duplicate_decisions od ON od.transaction_id = o.transaction_id AND od.superseded_at IS NULL
+    LEFT JOIN duplicate_decisions idd ON idd.transaction_id = i.transaction_id AND idd.superseded_at IS NULL
+   WHERE o.amount_cents > 0 AND o.pending = 0 AND i.pending = 0
+     AND abs(julianday(o.date) - julianday(i.date)) <= 5
+     AND COALESCE(oa.ledger_account_id, -1) <> COALESCE(ia.ledger_account_id, -2)
+     AND ${rowReal('o', 'od')} AND ${rowReal('i', 'idd')}
+     AND COALESCE(o.category_source, '') <> 'you' AND COALESCE(i.category_source, '') <> 'you'
+     AND NOT EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed'
+                      AND (k.out_id IN (o.transaction_id, i.transaction_id) OR k.in_id IN (o.transaction_id, i.transaction_id)))
+) x JOIN transactions o ON o.transaction_id = x.oid JOIN transactions i ON i.transaction_id = x.iid
+WHERE x.ev <> ''`;
+
+/** Creates new transfer suggestions and drops suggestions that no longer hold. Never changes a row. */
+export async function findTransfers(db: LedgerDb) {
+  await db.run(
+    `DELETE FROM transfer_links WHERE status = 'suggested' AND (
+        NOT EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = transfer_links.out_id AND t.pending = 0)
+     OR NOT EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = transfer_links.in_id AND t.pending = 0)
+     OR NOT EXISTS (SELECT 1 FROM transactions o JOIN transactions i ON i.transaction_id = transfer_links.in_id
+                     WHERE o.transaction_id = transfer_links.out_id AND i.amount_cents = -o.amount_cents
+                       AND abs(julianday(o.date) - julianday(i.date)) <= 5)
+     OR EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND k.id <> transfer_links.id
+                 AND (k.out_id IN (transfer_links.out_id, transfer_links.in_id) OR k.in_id IN (transfer_links.out_id, transfer_links.in_id))))`);
+  await db.run(TRANSFER_SUGGEST_SQL);
+}
+
+export type TransferLink = {
+  id: number; status: 'suggested' | 'confirmed' | 'rejected' | 'needs_review'; evidence: string | null;
+  out: TxnRow; in: TxnRow | null;
+  /** Another open suggestion shares a row with this one: it's never treated as a pair until you choose. */
+  ambiguous: boolean;
+};
+
+/** Open transfer questions (suggested and changed pairs), or all links with a status. */
+export async function transferLinks(db: LedgerDb, statuses: string[] = ['suggested', 'needs_review']): Promise<TransferLink[]> {
+  const links = await db.all<{ id: number; status: TransferLink['status']; evidence: string | null; out_id: string; in_id: string; shared: number }>(
+    `SELECT l.id, l.status, l.evidence, l.out_id, l.in_id,
+            (SELECT COUNT(*) FROM transfer_links k WHERE k.id <> l.id AND k.status IN ('suggested', 'needs_review')
+               AND (k.out_id IN (l.out_id, l.in_id) OR k.in_id IN (l.out_id, l.in_id))) AS shared
+       FROM transfer_links l WHERE l.status IN (SELECT value FROM json_each(?)) ORDER BY l.out_id, l.id`, JSON.stringify(statuses));
+  const out: TransferLink[] = [];
+  for (const l of links) {
+    const o = await transactionById(db, l.out_id);
+    const i = await transactionById(db, l.in_id);
+    if (!o && !i) continue;
+    out.push({ id: l.id, status: l.status, evidence: l.evidence, out: (o ?? i)!, in: o ? i : null, ambiguous: l.shared > 0 });
+  }
+  return out;
+}
+
+const TRANSFER_CATEGORY = 'Transfer between accounts';
+
+/**
+ * Confirm moves both rows to "Transfer between accounts" (source transfer). Not a
+ * transfer remembers the pair and never suggests it again; on a confirmed pair it
+ * also puts both categories back as they were.
+ */
+export function decideTransfer(db: LedgerDb, id: number, action: 'confirm' | 'reject'): Promise<void> {
+  return serialized(() => db.transaction(async () => {
+    const l = await db.get<{ id: number; status: string; out_id: string; in_id: string;
+      out_prev_category_id: number | null; out_prev_category_source: string | null; in_prev_category_id: number | null; in_prev_category_source: string | null }>(
+      'SELECT * FROM transfer_links WHERE id = ?', id);
+    if (!l) throw new Error('Transfer not found.');
+    const was = l.status;
+    // Repeating an answer changes nothing (a second click must not overwrite the saved categories).
+    if ((action === 'confirm' && was === 'confirmed') || (action === 'reject' && was === 'rejected')) return;
+    if (action === 'confirm') {
+      const cat = await db.get<{ id: number }>('SELECT id FROM categories WHERE name = ?', TRANSFER_CATEGORY);
+      if (!cat) throw new Error(`The category "${TRANSFER_CATEGORY}" is missing.`);
+      const o = await db.get<{ amount_cents: number; date: string; category_id: number | null; category_source: string | null }>(
+        'SELECT amount_cents, date, category_id, category_source FROM transactions WHERE transaction_id = ?', l.out_id);
+      const i = await db.get<{ amount_cents: number; date: string; category_id: number | null; category_source: string | null }>(
+        'SELECT amount_cents, date, category_id, category_source FROM transactions WHERE transaction_id = ?', l.in_id);
+      if (!o || !i) throw new Error('One side of this transfer is no longer in your books.');
+      // On a changed pair the categories saved when it was first confirmed are kept.
+      const keepPrev = was === 'needs_review' && (l.out_prev_category_source != null || l.out_prev_category_id != null);
+      await db.run(
+        `UPDATE transfer_links SET status = 'confirmed', decided_at = datetime('now'), source = 'you',
+           out_amount_cents = ?, in_amount_cents = ?, out_date = ?, in_date = ?,
+           out_prev_category_id = ?, out_prev_category_source = ?, in_prev_category_id = ?, in_prev_category_source = ?
+         WHERE id = ?`,
+        o.amount_cents, i.amount_cents, o.date, i.date,
+        keepPrev ? l.out_prev_category_id : o.category_id, keepPrev ? l.out_prev_category_source : o.category_source,
+        keepPrev ? l.in_prev_category_id : i.category_id, keepPrev ? l.in_prev_category_source : i.category_source, id);
+      await db.run("UPDATE transactions SET category_id = ?, category_source = 'transfer' WHERE transaction_id IN (?, ?)", cat.id, l.out_id, l.in_id);
+      // Other suggestions for either row no longer apply.
+      await db.run(
+        "DELETE FROM transfer_links WHERE id <> ? AND status IN ('suggested', 'needs_review') AND (out_id IN (?, ?) OR in_id IN (?, ?))",
+        id, l.out_id, l.in_id, l.out_id, l.in_id);
+    } else {
+      if (was === 'confirmed' || was === 'needs_review') await restoreTransferCategories(db, l);
+      await db.run("UPDATE transfer_links SET status = 'rejected', decided_at = datetime('now'), source = 'you' WHERE id = ?", id);
+    }
+  }));
+}
+
+async function restoreTransferCategories(db: LedgerDb, l: { out_id: string; in_id: string;
+  out_prev_category_id: number | null; out_prev_category_source: string | null; in_prev_category_id: number | null; in_prev_category_source: string | null }) {
+  await db.run("UPDATE transactions SET category_id = ?, category_source = ? WHERE transaction_id = ? AND category_source = 'transfer'",
+    l.out_prev_category_id, l.out_prev_category_source, l.out_id);
+  await db.run("UPDATE transactions SET category_id = ?, category_source = ? WHERE transaction_id = ? AND category_source = 'transfer'",
+    l.in_prev_category_id, l.in_prev_category_source, l.in_id);
+}
+
+/**
+ * After a sync: a confirmed transfer or refund whose rows the bank changed or removed
+ * goes back to Review, and the categories it set are put back as they were.
+ */
+async function recheckLinks(db: LedgerDb) {
+  const changed = await db.all<{ id: number; out_id: string; in_id: string; out_prev_category_id: number | null; out_prev_category_source: string | null;
+    in_prev_category_id: number | null; in_prev_category_source: string | null }>(
+    `SELECT l.* FROM transfer_links l
+       LEFT JOIN transactions o ON o.transaction_id = l.out_id LEFT JOIN transactions i ON i.transaction_id = l.in_id
+      WHERE l.status = 'confirmed' AND (o.transaction_id IS NULL OR i.transaction_id IS NULL
+        OR o.amount_cents <> l.out_amount_cents OR i.amount_cents <> l.in_amount_cents OR o.date <> l.out_date OR i.date <> l.in_date)`);
+  for (const l of changed) {
+    await restoreTransferCategories(db, l);
+    await db.run("UPDATE transfer_links SET status = 'needs_review' WHERE id = ?", l.id);
+  }
+  const refunds = await db.all<{ id: number; refund_id: string; prev_category_id: number | null; prev_category_source: string | null }>(
+    `SELECT l.id, l.refund_id, l.prev_category_id, l.prev_category_source FROM refund_links l
+       LEFT JOIN transactions r ON r.transaction_id = l.refund_id LEFT JOIN transactions p ON p.transaction_id = l.purchase_id
+      WHERE l.status = 'confirmed' AND (r.transaction_id IS NULL OR p.transaction_id IS NULL
+        OR -r.amount_cents <> l.amount_cents OR p.amount_cents <> l.purchase_amount_cents)`);
+  for (const l of refunds) {
+    await db.run("UPDATE transactions SET category_id = ?, category_source = ? WHERE transaction_id = ? AND category_source = 'refund'",
+      l.prev_category_id, l.prev_category_source === 'none' ? null : l.prev_category_source, l.refund_id);
+    await db.run("UPDATE refund_links SET status = 'needs_review', reason = 'changed' WHERE id = ?", l.id);
+  }
+}
+
+// ---- refunds (1B.3) -------------------------------------------------------------------
+
+/** Money in whose description or bank category says refund, reversal or chargeback. */
+const REFUND_WORDS = `t.amount_cents < 0 AND (
+     upper(COALESCE(t.description, '') || ' ' || COALESCE(t.merchant, '')) LIKE '%REFUND%'
+  OR upper(COALESCE(t.description, '') || ' ' || COALESCE(t.merchant, '')) LIKE '%REVERSAL%'
+  OR upper(COALESCE(t.description, '') || ' ' || COALESCE(t.merchant, '')) LIKE '%REVERSED%'
+  OR upper(COALESCE(t.description, '') || ' ' || COALESCE(t.merchant, '')) LIKE '%CHARGEBACK%'
+  OR upper(COALESCE(t.plaid_detailed, '')) LIKE '%REFUND%')`;
+
+/**
+ * Suggests each new refund against the latest earlier purchase from the same
+ * merchant that still has room for it. Flags instead of suggesting when the refund
+ * is larger than what's left of any purchase, when you also earn from that merchant,
+ * or when the refund sits in an income category. Never changes a row.
+ */
+export async function findRefunds(db: LedgerDb) {
+  const refunds = await db.all<{ transaction_id: string; amount_cents: number; date: string; merchant: string | null; kind: string | null }>(
+    `SELECT t.transaction_id, t.amount_cents, t.date, t.merchant, c.kind ${TXN_FROM}
+      WHERE ${REFUND_WORDS} AND t.pending = 0 AND ${REAL} AND COALESCE(t.category_source, '') NOT IN ('you', 'refund', 'transfer')
+        AND NOT EXISTS (SELECT 1 FROM refund_links r WHERE r.refund_id = t.transaction_id)`);
+  for (const r of refunds) {
+    const amount = -r.amount_cents;
+    const flag = (reason: string) => db.run(
+      "INSERT OR IGNORE INTO refund_links (refund_id, purchase_id, amount_cents, status, reason) VALUES (?, '', ?, 'needs_review', ?)",
+      r.transaction_id, amount, reason);
+    if (r.merchant) {
+      const earns = await db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n ${TXN_FROM} WHERE lower(t.merchant) = lower(?) AND t.transaction_id <> ? AND t.amount_cents < 0
+            AND c.kind = 'income' AND COALESCE(t.category_source, '') <> 'refund' AND NOT (${REFUND_WORDS})`, r.merchant, r.transaction_id);
+      if (earns?.n) {
+        await flag('income_merchant');
+        continue;
+      }
+      const purchases = await db.all<{ transaction_id: string; amount_cents: number; linked: number }>(
+        `SELECT t.transaction_id, t.amount_cents,
+                COALESCE((SELECT SUM(l.amount_cents) FROM refund_links l WHERE l.purchase_id = t.transaction_id AND l.status = 'confirmed'), 0) AS linked
+           ${TXN_FROM}
+          WHERE lower(t.merchant) = lower(?) AND t.amount_cents > 0 AND t.pending = 0 AND ${REAL} AND c.kind = 'expense' AND t.date <= ?
+          ORDER BY t.date DESC, t.transaction_id`, r.merchant, r.date);
+      const fit = purchases.find((p) => p.amount_cents - p.linked >= amount);
+      if (fit) {
+        await db.run("INSERT OR IGNORE INTO refund_links (refund_id, purchase_id, amount_cents, status) VALUES (?, ?, ?, 'suggested')",
+          r.transaction_id, fit.transaction_id, amount);
+        continue;
+      }
+      if (purchases.length) {
+        await flag('too_large');
+        continue;
+      }
+    }
+    if (r.kind === 'income') await flag('income_category');
+  }
+}
+
+export type RefundLink = {
+  id: number; status: 'suggested' | 'confirmed' | 'rejected' | 'needs_review';
+  reason: 'too_large' | 'income_merchant' | 'income_category' | 'changed' | null;
+  amount_cents: number; refund: TxnRow; purchase: TxnRow | null;
+  purchase_category: string | null;
+  /** Set when the refund is in a later month than the purchase: it reduces that later month's expenses. */
+  later_month: string | null;
+};
+
+export async function refundLinks(db: LedgerDb, statuses: string[] = ['suggested', 'needs_review']): Promise<RefundLink[]> {
+  const links = await db.all<{ id: number; status: RefundLink['status']; reason: RefundLink['reason']; amount_cents: number; refund_id: string; purchase_id: string }>(
+    'SELECT id, status, reason, amount_cents, refund_id, purchase_id FROM refund_links WHERE status IN (SELECT value FROM json_each(?)) ORDER BY id',
+    JSON.stringify(statuses));
+  const out: RefundLink[] = [];
+  for (const l of links) {
+    const refund = await transactionById(db, l.refund_id);
+    if (!refund) continue;
+    const purchase = l.purchase_id ? await transactionById(db, l.purchase_id) : null;
+    const cat = purchase?.category_id == null ? null : await db.get<{ name: string }>('SELECT name FROM categories WHERE id = ?', purchase.category_id);
+    const later = purchase && purchase.date.slice(0, 7) !== refund.date.slice(0, 7) ? refund.date.slice(0, 7) : null;
+    out.push({ id: l.id, status: l.status, reason: l.reason, amount_cents: l.amount_cents, refund, purchase, purchase_category: cat?.name ?? null, later_month: later });
+  }
+  return out;
+}
+
+/**
+ * Confirm puts the refund in the purchase's category (source refund). The refunds
+ * linked to one purchase can't add up to more than it. Not a refund remembers the answer.
+ */
+export function decideRefund(db: LedgerDb, id: number, action: 'confirm' | 'reject'): Promise<void> {
+  return serialized(() => db.transaction(async () => {
+    const l = await db.get<{ id: number; status: string; refund_id: string; purchase_id: string; amount_cents: number;
+      prev_category_id: number | null; prev_category_source: string | null }>('SELECT * FROM refund_links WHERE id = ?', id);
+    if (!l) throw new Error('Refund not found.');
+    if ((action === 'confirm' && l.status === 'confirmed') || (action === 'reject' && l.status === 'rejected')) return;
+    if (action === 'confirm') {
+      if (!l.purchase_id) throw new Error('There is no purchase to link this refund to.');
+      const p = await db.get<{ amount_cents: number; category_id: number | null }>('SELECT amount_cents, category_id FROM transactions WHERE transaction_id = ?', l.purchase_id);
+      const r = await db.get<{ amount_cents: number; category_id: number | null; category_source: string | null }>(
+        'SELECT amount_cents, category_id, category_source FROM transactions WHERE transaction_id = ?', l.refund_id);
+      if (!p || !r) throw new Error('The refund or its purchase is no longer in your books.');
+      if (p.category_id == null) throw new Error('The purchase has no category yet.');
+      const linked = await db.get<{ n: number | null }>(
+        "SELECT SUM(amount_cents) AS n FROM refund_links WHERE purchase_id = ? AND status = 'confirmed' AND id <> ?", l.purchase_id, id);
+      if ((linked?.n ?? 0) + -r.amount_cents > p.amount_cents) throw new Error('The refunds for this purchase would add up to more than the purchase.');
+      await db.run(
+        `UPDATE refund_links SET status = 'confirmed', reason = NULL, decided_at = datetime('now'), amount_cents = ?, purchase_amount_cents = ?,
+           prev_category_id = CASE WHEN status = 'needs_review' AND prev_category_source IS NOT NULL THEN prev_category_id ELSE ? END,
+           prev_category_source = CASE WHEN status = 'needs_review' AND prev_category_source IS NOT NULL THEN prev_category_source ELSE ? END
+         WHERE id = ?`, -r.amount_cents, p.amount_cents, r.category_id, r.category_source ?? 'none', id);
+      await db.run("UPDATE transactions SET category_id = ?, category_source = 'refund' WHERE transaction_id = ?", p.category_id, l.refund_id);
+      await db.run("DELETE FROM refund_links WHERE refund_id = ? AND id <> ? AND status IN ('suggested', 'needs_review')", l.refund_id, id);
+    } else {
+      if (l.status === 'confirmed') {
+        await db.run("UPDATE transactions SET category_id = ?, category_source = ? WHERE transaction_id = ? AND category_source = 'refund'",
+          l.prev_category_id, l.prev_category_source === 'none' ? null : l.prev_category_source, l.refund_id);
+      }
+      await db.run("UPDATE refund_links SET status = 'rejected', decided_at = datetime('now') WHERE id = ?", id);
+    }
+  }));
+}
+
+// ---- currency (1B.5) ------------------------------------------------------------------
+
+export type CurrencyRequest = { account_id: string; from: string; to: string };
+export type CurrencyGroup = { state: CurrencyState; code: string | null; count: number; money_in_cents: number; money_out_cents: number; will_change: number };
+
+const CURRENCY_CHANGES = "currency_state IN ('unknown', 'backfill_pending', 'backfill_failed')";
+
+/** "Confirm currency": counts and amounts by current state for an account and date range. Changes nothing. */
+export async function currencyPreview(db: LedgerDb, r: CurrencyRequest): Promise<{ groups: CurrencyGroup[]; will_change: number }> {
+  const groups = await db.all<CurrencyGroup>(
+    `SELECT currency_state AS state, currency_code AS code, COUNT(*) AS count,
+            SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END) AS money_in_cents,
+            SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END) AS money_out_cents,
+            SUM(CASE WHEN ${CURRENCY_CHANGES} THEN 1 ELSE 0 END) AS will_change
+       FROM transactions WHERE account_id = ? AND date >= ? AND date <= ?
+      GROUP BY currency_state, currency_code ORDER BY currency_state, currency_code`, r.account_id, r.from, r.to);
+  return { groups, will_change: groups.reduce((a, g) => a + g.will_change, 0) };
+}
+
+/** Confirms the unverified rows in the range as USD or another currency, recorded as yours with the time. */
+export function confirmCurrency(db: LedgerDb, r: CurrencyRequest & { code: string }): Promise<number> {
+  const code = r.code.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) return Promise.reject(new Error('Enter a three-letter currency code, such as USD.'));
+  return serialized(async () => {
+    let n = 0;
+    await db.transaction(async () => {
+      const c = await db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM transactions WHERE account_id = ? AND date >= ? AND date <= ? AND ${CURRENCY_CHANGES}`,
+        r.account_id, r.from, r.to);
+      n = c?.n ?? 0;
+      await db.run(
+        `UPDATE transactions SET currency_code = ?, currency_state = ?, currency_source = 'you', currency_confirmed_at = datetime('now')
+          WHERE account_id = ? AND date >= ? AND date <= ? AND ${CURRENCY_CHANGES}`,
+        code, code === 'USD' ? 'confirmed_usd' : 'confirmed_foreign', r.account_id, r.from, r.to);
+    });
+    return n;
+  });
+}
+
+export type ReferenceFigures = { income_cents: number; expense_cents: number; net_cents: number; months: string[]; app_version: string; captured_at: string };
+
+/**
+ * What Foxrain reported before the currency check, for the whole months inside from..to.
+ * Shown next to a provisional report so history is never shown as $0 with no explanation.
+ */
+export async function referenceFigures(db: LedgerDb, from: string, to: string): Promise<ReferenceFigures | null> {
+  const rows = await db.all<{ period: string; income_cents: number; expense_cents: number; net_cents: number; app_version: string; captured_at: string }>(
+    "SELECT * FROM report_reference WHERE length(period) = 7 AND period || '-01' >= ? AND date(period || '-01', '+1 month', '-1 day') <= ? ORDER BY period",
+    from, to);
+  if (!rows.length) return null;
+  return {
+    income_cents: rows.reduce((a, r) => a + r.income_cents, 0),
+    expense_cents: rows.reduce((a, r) => a + r.expense_cents, 0),
+    net_cents: rows.reduce((a, r) => a + r.net_cents, 0),
+    months: rows.map((r) => r.period),
+    app_version: rows[0].app_version,
+    captured_at: rows[0].captured_at,
+  };
+}
+
+export type AssessmentRow = { year: string; item_id: string; institution_name: string | null; linked: number; rows: number; income_cents: number; expense_cents: number };
+
+/** The currency check summary captured in the upgrade, until you've seen it. */
+export function currencyAssessment(db: LedgerDb, includeSeen = false): Promise<AssessmentRow[]> {
+  return db.all<AssessmentRow>(
+    `SELECT year, item_id, institution_name, linked, rows, income_cents, expense_cents FROM currency_assessment
+      ${includeSeen ? '' : 'WHERE seen_at IS NULL'} ORDER BY year DESC, institution_name`);
+}
+
+export async function markAssessmentSeen(db: LedgerDb) {
+  await db.run("UPDATE currency_assessment SET seen_at = datetime('now') WHERE seen_at IS NULL");
+}
+
+/** Accounts for the currency and use pickers, including ones with no recent sync. */
+export function allAccounts(db: LedgerDb) {
+  return db.all<{ account_id: string; name: string; mask: string | null; institution_name: string | null; default_use: AccountUse; type: string | null }>(
+    `SELECT a.account_id, a.name, a.mask, b.institution_name, a.default_use, a.type
+       FROM accounts a JOIN bank_items b ON b.item_id = a.item_id ORDER BY b.institution_name, a.name, a.mask`);
+}
+
 /**
  * Disconnects a bank at Plaid (through the server) and deletes its accounts
  * and transactions here. If the server no longer knows the bank, the local
@@ -1643,6 +2501,7 @@ export function removeBank(db: LedgerDb, api: Api, item_id: string): Promise<voi
       await db.run('DELETE FROM accounts WHERE item_id = ?', item_id);
       await db.run('DELETE FROM bank_items WHERE item_id = ?', item_id);
       await markDuplicates(db); // a copy kept by the removed bank hands over to the survivor
+      await recheckLinks(db); // a transfer or refund that lost one side goes back to Review
     });
   });
 }

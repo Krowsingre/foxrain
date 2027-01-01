@@ -13,6 +13,8 @@ function openLedger() {
   const s = new Database(join(dir, 'test.db'));
   s.pragma("key='test'");
   s.exec(L.SCHEMA);
+  // Written before 1B: new links count as business here, as they did then (1B tests use their own books).
+  s.exec("CREATE TEMP TRIGGER test_business_default AFTER INSERT ON accounts BEGIN UPDATE accounts SET default_use = 'business' WHERE account_id = NEW.account_id; END");
   const db: L.LedgerDb = {
     exec: async (q) => void s.exec(q),
     run: async (q, ...p) => void s.prepare(q).run(...p),
@@ -34,7 +36,7 @@ function openLedger() {
 
 const acct = { account_id: 'a1', name: 'Card', mask: '0916', type: 'credit', subtype: null, balances: { current: 0 } };
 const tx = (id: string, o: Partial<L.PlaidTransaction> = {}): L.PlaidTransaction => ({
-  transaction_id: id, account_id: 'a1', date: '2026-12-01', amount: 5, merchant_name: 'Cafe', name: 'Cafe', pending: false, ...o,
+  transaction_id: id, account_id: 'a1', date: '2026-12-01', amount: 5, merchant_name: 'Cafe', name: 'Cafe', pending: false, iso_currency_code: 'USD', ...o,
 });
 function api(added: L.PlaidTransaction[], fail = false) {
   let calls = 0;

@@ -16,20 +16,20 @@ export const SCHEMA_OLD = SCHEMA_072
 
 export const KEY = 'test-key-0123456789abcdef';
 
-const addColumn: Migration = { to: 4, up: (db) => db.exec('ALTER TABLE transactions ADD COLUMN flow_type TEXT') };
+const addColumn: Migration = { to: 5, up: (db) => db.exec('ALTER TABLE transactions ADD COLUMN flow_type TEXT') };
 
 export const SETS: Record<string, Migration[]> = {
   real: MIGRATIONS,
   'v2-good': [...MIGRATIONS, addColumn],
   'v2-bad-check': [...MIGRATIONS, { ...addColumn, check: () => { throw new Error('check failed'); } }],
   'v2-bad-post': [...MIGRATIONS, { ...addColumn, verifyAfterCommit: () => { throw new Error('post-commit check failed'); } }],
-  'v2-deletes': [...MIGRATIONS, { to: 4, up: (db) => db.exec("DELETE FROM transactions WHERE transaction_id = 't2'") }],
+  'v2-deletes': [...MIGRATIONS, { to: 5, up: (db) => db.exec("DELETE FROM transactions WHERE transaction_id = 't2'") }],
 };
 
 /** Successive versions, for the snapshot-retention test. */
 export function chain(n: number): Migration[] {
   const out = [...MIGRATIONS];
-  for (let v = 4; v <= n; v++) out.push({ to: v, up: (db) => db.exec(`CREATE TABLE IF NOT EXISTS t${v} (x)`) });
+  for (let v = 5; v <= n; v++) out.push({ to: v, up: (db) => db.exec(`CREATE TABLE IF NOT EXISTS t${v} (x)`) });
   return out;
 }
 

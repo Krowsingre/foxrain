@@ -35,6 +35,8 @@ async function books() {
   const s = new Database(join(dir, 'test.db'));
   s.pragma("key='test'");
   s.exec(L.SCHEMA);
+  // Written before 1B: new links count as business here, as they did then (1B tests use their own books).
+  s.exec("CREATE TEMP TRIGGER test_business_default AFTER INSERT ON accounts BEGIN UPDATE accounts SET default_use = 'business' WHERE account_id = NEW.account_id; END");
   const db = wrap(s);
   await L.prepareLedger(db);
   return { db, s, close: () => (s.close(), rmSync(dir, { recursive: true, force: true })) };
@@ -43,7 +45,7 @@ async function books() {
 type Acct = L.PlaidAccount;
 const acct = (id: string, o: Partial<Acct> = {}): Acct => ({ account_id: id, name: 'Card', mask: '0916', type: 'credit', subtype: null, balances: { current: 0 }, ...o });
 const tx = (id: string, o: Partial<L.PlaidTransaction> = {}): L.PlaidTransaction => ({
-  transaction_id: id, account_id: 'a1', date: '2026-12-01', amount: 5, merchant_name: 'Cafe', name: 'Cafe', pending: false, ...o,
+  transaction_id: id, account_id: 'a1', date: '2026-12-01', amount: 5, merchant_name: 'Cafe', name: 'Cafe', pending: false, iso_currency_code: 'USD', ...o,
 });
 type Page = { accounts?: Acct[]; added?: L.PlaidTransaction[]; modified?: L.PlaidTransaction[]; removed?: string[]; fail?: boolean };
 function api(pages: Record<string, Page>) {
@@ -239,7 +241,7 @@ test('1A.2: every report path agrees with the hand-computed totals', async () =>
   assert.deepEqual(p.at_risk, { income_cents: 0, expense_cents: HAND.riskExpense, count: 1 });
   assert.deepEqual(p.including_at_risk, { income_cents: HAND.income, expense_cents: HAND.expense + HAND.riskExpense, net_cents: HAND.income - HAND.expense - HAND.riskExpense });
   assert.equal(p.provisional, true);
-  assert.deepEqual(p.provisional_reasons, { possible_duplicates: 1, orphaned_duplicates: 0, changed_decisions: 0, uncategorized: 1, stale_banks: 0 });
+  assert.deepEqual(p.provisional_reasons, { possible_duplicates: 1, orphaned_duplicates: 0, changed_decisions: 0, uncategorized: 1, stale_banks: 0, needs_decision: 0, possible_transfers: 0, unknown_currency: 0, changed_links: 0 });
   // Daily totals
   const days = await L.dailyTotals(db, ...DEC);
   assert.equal(days.reduce((a, d) => a + d.income_cents, 0), HAND.income);
@@ -253,7 +255,7 @@ test('1A.2: every report path agrees with the hand-computed totals', async () =>
     assert.equal(rows.reduce((a, r) => a + kind * r.amount_cents, 0), line.total_cents, line.name);
   }
   // Review counts: the uncategorized row and the possible duplicate.
-  assert.deepEqual(await L.reviewCounts(db, ...DEC), { uncategorized: 1, duplicates: 1, total: 2 });
+  assert.deepEqual(await L.reviewCounts(db, ...DEC), { uncategorized: 1, duplicates: 1, decision: 0, transfers: 0, refunds: 0, currency: 0, total: 2 });
   close();
 });
 
@@ -348,6 +350,8 @@ test('1A.3 (re-audit F03): a pre-0.9 Keep both becomes a legacy decision with no
   const db = wrap((r as { db: Database.Database }).db);
   assert.deepEqual(await active(db, 't4'), { verdict: 'both_real', state: 'active', source: 'legacy', other_transaction_id: null });
   assert.deepEqual(await active(db, 't3'), { verdict: 'copy', state: 'active', source: 'legacy', other_transaction_id: 't2' });
+  // As after the 1B currency check (these rows came from Plaid in USD).
+  await db.run("UPDATE transactions SET currency_state = 'confirmed_usd', currency_code = 'USD'");
   const before = await L.profitAndLoss(db, ...DEC, NOW);
   assert.equal(before.expense_cents, 2500 + 2500, 't2 and the kept t4 count; the confirmed copy t3 does not');
   // t4 is never matched again, even though it equals t2 exactly.

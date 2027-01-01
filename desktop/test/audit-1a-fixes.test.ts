@@ -36,6 +36,8 @@ async function books() {
   const s = new Database(join(dir, 'test.db'));
   s.pragma("key='test'");
   s.exec(L.SCHEMA);
+  // Written before 1B: new links count as business here, as they did then.
+  s.exec("CREATE TEMP TRIGGER test_business_default AFTER INSERT ON accounts BEGIN UPDATE accounts SET default_use = 'business' WHERE account_id = NEW.account_id; END");
   const db = wrap(s);
   await L.prepareLedger(db);
   return { db, close: () => (s.close(), rmSync(dir, { recursive: true, force: true })) };
@@ -43,7 +45,7 @@ async function books() {
 
 const acct = (id: string, o: Partial<L.PlaidAccount> = {}): L.PlaidAccount => ({ account_id: id, name: 'Card', mask: '0916', type: 'credit', subtype: null, balances: { current: 0 }, ...o });
 const tx = (id: string, o: Partial<L.PlaidTransaction> = {}): L.PlaidTransaction => ({
-  transaction_id: id, account_id: 'a1', date: '2026-12-01', amount: 50, merchant_name: 'Shop', name: 'Shop', pending: false, ...o,
+  transaction_id: id, account_id: 'a1', date: '2026-12-01', amount: 50, merchant_name: 'Shop', name: 'Shop', pending: false, iso_currency_code: 'USD', ...o,
 });
 const page = (o: Partial<L.SyncResult> & { next_cursor: string }): L.SyncResult =>
   ({ item_id: 'i1', has_more: false, accounts: [acct('a1')], added: [], modified: [], removed: [], ...o });
@@ -293,6 +295,8 @@ test('finding 3: after the Windows upgrade the first report already matches the 
   const s = (r as { db: Database.Database }).db;
   const db = wrap(s);
   assert.equal(await L.rebuildSuggestions(db), true, 'the upgrade leaves the rebuild for the first writable open');
+  // As after the 1B currency check (these rows came from Plaid in USD).
+  await db.run("UPDATE transactions SET currency_state = 'confirmed_usd', currency_code = 'USD'");
   const first = await L.profitAndLoss(db, ...DEC, NOW);
   assert.deepEqual([first.expense_cents, first.at_risk.expense_cents], [10000, 0]);
   const csv = await L.reportCsv(db, ...DEC, NOW);
@@ -301,7 +305,8 @@ test('finding 3: after the Windows upgrade the first report already matches the 
   await L.syncItem(db, { sync: async () => page({ next_cursor: 'c', accounts: [acct('a1', { name: 'Checking', mask: '1234' })] }), removeItem: async () => ({}) } as unknown as L.Api, 'i1');
   assert.deepEqual(money(await L.profitAndLoss(db, ...DEC, NOW)), money(first));
   assert.deepEqual(await L.dailyTotals(db, ...DEC), days);
-  assert.equal((await L.reportCsv(db, ...DEC, NOW)).csv, csv.csv);
+  const rows = (c: string) => c.split('\r\n').filter((l) => !l.startsWith('"Open: Banks'));
+  assert.deepEqual(rows((await L.reportCsv(db, ...DEC, NOW)).csv), rows(csv.csv));
   assert.equal(await L.transactionCount(db, { ...{ from: DEC[0], to: DEC[1] }, reportOnly: true }), 2);
   assert.equal((await L.reviewCounts(db, ...DEC)).duplicates, 0);
   assert.equal(await L.rebuildSuggestions(db), false, 'runs once');
