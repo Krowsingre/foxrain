@@ -318,7 +318,7 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
       })} style={{ marginBottom: 12 }} />
       {tab === 'duplicates' && legacy.length > 0 && (
         <View style={[s.box, { marginBottom: 12 }]}>
-          <Text style={[s.h3, { paddingTop: 14 }]}>Decisions from before 0.8</Text>
+          <Text style={[s.h3, { paddingTop: 14 }]}>Decisions from before 0.9</Text>
           <P small>Confirm each to attach it to a specific pair.</P>
           {legacy.map((l) => (
             <View key={l.transaction_id} style={[s.line, s.lineSep]}>

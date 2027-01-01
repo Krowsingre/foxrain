@@ -866,7 +866,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
           <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to review" />
           {view === 'duplicates' && legacy.length > 0 && (
             <>
-              <h3 className="sub">Decisions from before 0.8</h3>
+              <h3 className="sub">Decisions from before 0.9</h3>
               <p className="quiet">Confirm each to attach it to a specific pair.</p>
               <div className="box">
                 {legacy.map((r) => (

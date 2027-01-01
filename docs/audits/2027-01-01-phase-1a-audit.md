@@ -60,6 +60,8 @@ No page errors in any run. Screens were not walked on iPhone (see gaps).
 
 Both are small and don't change any totals. Nothing else differs from the plan.
 
+**embre approved both on 1 January 2027.** The plan now lists `uncategorized`, and the heading reads "Decisions from before 0.9".
+
 ## 4. Gaps
 
 - **A real 0.7.x or 0.8.x database.** The plan's 1A gate says the upgrade must run on a copy of a real database. Tests use the real 0.7.2 schema with synthetic rows. This needs your own books: copying `foxrain.db` and running 0.9.0 against the copy, or installing 0.9.0 once it's released (Phase 0 snapshots the ledger first).
