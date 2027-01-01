@@ -161,6 +161,166 @@ const STARTER_CATEGORIES_V2: { name: string; kind: string; tax_line: string | nu
   { name: 'Credit card payment', kind: 'transfer', tax_line: null },
 ];
 
+/** Version 4 (1B) tables, frozen as shipped. */
+const SCHEMA_V4_TABLES = `
+-- 1B.1: a historical review of one account's use, kept so it can be undone.
+CREATE TABLE IF NOT EXISTS use_reviews (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id    TEXT NOT NULL,
+  date_from     TEXT NOT NULL,
+  date_to       TEXT NOT NULL,
+  target        TEXT NOT NULL CHECK (target IN ('business', 'personal', 'undecided')),
+  include_mine  INTEGER NOT NULL DEFAULT 0,
+  rows_changed  INTEGER NOT NULL DEFAULT 0,
+  applied_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  undone_at     TEXT
+);
+CREATE TABLE IF NOT EXISTS use_review_rows (
+  review_id       INTEGER NOT NULL REFERENCES use_reviews(id) ON DELETE CASCADE,
+  transaction_id  TEXT NOT NULL,
+  old_use         TEXT NOT NULL,
+  old_source      TEXT,
+  old_decided_at  TEXT,
+  PRIMARY KEY (review_id, transaction_id)
+);
+
+-- 1B.2: transfer pairs. Suggestions and rejections can overlap; only confirmed pairs are exclusive.
+CREATE TABLE IF NOT EXISTS transfer_links (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  out_id      TEXT NOT NULL,
+  in_id       TEXT NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('suggested', 'confirmed', 'rejected', 'needs_review')),
+  evidence    TEXT,
+  decided_at  TEXT,
+  source      TEXT,
+  -- Both rows as they were when confirmed, and their categories before, for a change or an undo.
+  out_amount_cents INTEGER, in_amount_cents INTEGER, out_date TEXT, in_date TEXT,
+  out_prev_category_id INTEGER, out_prev_category_source TEXT,
+  in_prev_category_id INTEGER, in_prev_category_source TEXT,
+  UNIQUE (out_id, in_id)
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_in ON transfer_links(in_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transfer_out_confirmed ON transfer_links(out_id) WHERE status = 'confirmed';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transfer_in_confirmed ON transfer_links(in_id) WHERE status = 'confirmed';
+CREATE TRIGGER IF NOT EXISTS transfer_confirm_once_insert BEFORE INSERT ON transfer_links WHEN NEW.status = 'confirmed'
+BEGIN
+  SELECT RAISE(ABORT, 'already in a confirmed transfer') WHERE EXISTS (
+    SELECT 1 FROM transfer_links x WHERE x.status = 'confirmed'
+       AND (x.out_id IN (NEW.out_id, NEW.in_id) OR x.in_id IN (NEW.out_id, NEW.in_id)));
+END;
+CREATE TRIGGER IF NOT EXISTS transfer_confirm_once_update BEFORE UPDATE OF status ON transfer_links WHEN NEW.status = 'confirmed'
+BEGIN
+  SELECT RAISE(ABORT, 'already in a confirmed transfer') WHERE EXISTS (
+    SELECT 1 FROM transfer_links x WHERE x.status = 'confirmed' AND x.id <> NEW.id
+       AND (x.out_id IN (NEW.out_id, NEW.in_id) OR x.in_id IN (NEW.out_id, NEW.in_id)));
+END;
+
+-- 1B.3: refunds linked to the purchase they return. Confirmed links never exceed the purchase.
+CREATE TABLE IF NOT EXISTS refund_links (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  refund_id      TEXT NOT NULL,
+  purchase_id    TEXT NOT NULL,      -- '' for a flag with no purchase to suggest
+  amount_cents   INTEGER NOT NULL,
+  status         TEXT NOT NULL CHECK (status IN ('suggested', 'confirmed', 'rejected', 'needs_review')),
+  -- Why a flag needs you: too_large, income_merchant, income_category, changed.
+  reason         TEXT,
+  decided_at     TEXT,
+  prev_category_id INTEGER,
+  prev_category_source TEXT,
+  purchase_amount_cents INTEGER,
+  UNIQUE (refund_id, purchase_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_refund_confirmed ON refund_links(refund_id) WHERE status = 'confirmed';
+
+-- 1B.5: what Foxrain reported before the currency check, per month (YYYY-MM) and year (YYYY).
+CREATE TABLE IF NOT EXISTS report_reference (
+  period         TEXT PRIMARY KEY,
+  income_cents   INTEGER NOT NULL,
+  expense_cents  INTEGER NOT NULL,
+  net_cents      INTEGER NOT NULL,
+  app_version    TEXT NOT NULL,
+  captured_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- 1B.5: rows and totals waiting for the currency check, by year and bank, captured in the upgrade.
+CREATE TABLE IF NOT EXISTS currency_assessment (
+  year              TEXT NOT NULL,
+  item_id           TEXT NOT NULL,
+  institution_name  TEXT,
+  linked            INTEGER NOT NULL,
+  rows              INTEGER NOT NULL,
+  income_cents      INTEGER NOT NULL,
+  expense_cents     INTEGER NOT NULL,
+  captured_at       TEXT NOT NULL DEFAULT (datetime('now')),
+  seen_at           TEXT,
+  PRIMARY KEY (year, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_txn_amount ON transactions(amount_cents);
+`;
+
+/** 1B.5: what the 1A policy reported, per month and year, as reference figures. Frozen. */
+const REFERENCE_V4 = `
+INSERT OR IGNORE INTO report_reference (period, income_cents, expense_cents, net_cents, app_version)
+SELECT p, SUM(inc), SUM(exp), SUM(inc) - SUM(exp), '0.9.0 or earlier' FROM (
+  SELECT substr(t.date, 1, 7) AS p, CASE WHEN c.kind = 'income' THEN -t.amount_cents ELSE 0 END AS inc,
+         CASE WHEN c.kind = 'expense' THEN t.amount_cents ELSE 0 END AS exp
+    FROM transactions t JOIN categories c ON c.id = t.category_id
+    LEFT JOIN duplicate_decisions d ON d.transaction_id = t.transaction_id AND d.superseded_at IS NULL
+   WHERE t.is_business = 1 AND t.pending = 0 AND c.kind IN ('income', 'expense')
+     AND ((COALESCE(d.verdict, '') = '' AND t.duplicate_of IS NULL) OR COALESCE(d.verdict, '') = 'both_real')
+  UNION ALL
+  SELECT substr(t.date, 1, 4), CASE WHEN c.kind = 'income' THEN -t.amount_cents ELSE 0 END,
+         CASE WHEN c.kind = 'expense' THEN t.amount_cents ELSE 0 END
+    FROM transactions t JOIN categories c ON c.id = t.category_id
+    LEFT JOIN duplicate_decisions d ON d.transaction_id = t.transaction_id AND d.superseded_at IS NULL
+   WHERE t.is_business = 1 AND t.pending = 0 AND c.kind IN ('income', 'expense')
+     AND ((COALESCE(d.verdict, '') = '' AND t.duplicate_of IS NULL) OR COALESCE(d.verdict, '') = 'both_real')
+) GROUP BY p`;
+
+/** 1B.5: the currency check summary by year and bank. Frozen. */
+const ASSESSMENT_V4 = `
+INSERT OR IGNORE INTO currency_assessment (year, item_id, institution_name, linked, rows, income_cents, expense_cents)
+SELECT substr(t.date, 1, 4), b.item_id, b.institution_name,
+       CASE WHEN COALESCE(b.last_error, '') LIKE '%unknown item%' THEN 0 ELSE 1 END, COUNT(*),
+       SUM(CASE WHEN c.kind = 'income' AND t.is_business = 1 AND t.pending = 0 THEN -t.amount_cents ELSE 0 END),
+       SUM(CASE WHEN c.kind = 'expense' AND t.is_business = 1 AND t.pending = 0 THEN t.amount_cents ELSE 0 END)
+  FROM transactions t JOIN accounts a ON a.account_id = t.account_id JOIN bank_items b ON b.item_id = a.item_id
+  LEFT JOIN categories c ON c.id = t.category_id
+ GROUP BY substr(t.date, 1, 4), b.item_id`;
+
+/** 1B.2: the one-time pass that creates transfer suggestions only. Frozen. */
+const TRANSFER_SUGGEST_V4 = `
+INSERT OR IGNORE INTO transfer_links (out_id, in_id, status, evidence, source)
+SELECT o.transaction_id, i.transaction_id, 'suggested', ev, 'foxrain' FROM (
+  SELECT o.transaction_id AS oid, i.transaction_id AS iid, TRIM(
+    CASE WHEN o.plaid_primary IN ('TRANSFER_OUT', 'TRANSFER_IN') OR i.plaid_primary IN ('TRANSFER_OUT', 'TRANSFER_IN')
+           OR COALESCE(o.plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%' OR COALESCE(i.plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%'
+         THEN 'bank_says_transfer ' ELSE '' END ||
+    CASE WHEN (length(COALESCE(ia.mask, '')) >= 4 AND (COALESCE(o.description, '') || ' ' || COALESCE(o.merchant, '')) LIKE '%' || ia.mask || '%')
+           OR (length(COALESCE(oa.mask, '')) >= 4 AND (COALESCE(i.description, '') || ' ' || COALESCE(i.merchant, '')) LIKE '%' || oa.mask || '%')
+           OR (length(ia.name) >= 4 AND COALESCE(o.description, '') LIKE '%' || ia.name || '%')
+           OR (length(oa.name) >= 4 AND COALESCE(i.description, '') LIKE '%' || oa.name || '%')
+         THEN 'mentions_account ' ELSE '' END ||
+    CASE WHEN COALESCE(ia.type, '') = 'credit' AND COALESCE(oa.type, '') <> 'credit'
+           AND (upper(COALESCE(i.description, '') || ' ' || COALESCE(o.description, '')) LIKE '%PAYMENT%'
+             OR upper(COALESCE(i.description, '') || ' ' || COALESCE(o.description, '')) LIKE '%AUTOPAY%'
+             OR upper(COALESCE(i.description, '') || ' ' || COALESCE(o.description, '')) LIKE '%PYMT%')
+         THEN 'card_payment' ELSE '' END) AS ev
+    FROM transactions o
+    JOIN accounts oa ON oa.account_id = o.account_id
+    JOIN transactions i ON i.amount_cents = -o.amount_cents AND i.account_id <> o.account_id
+    JOIN accounts ia ON ia.account_id = i.account_id
+    LEFT JOIN duplicate_decisions od ON od.transaction_id = o.transaction_id AND od.superseded_at IS NULL
+    LEFT JOIN duplicate_decisions idd ON idd.transaction_id = i.transaction_id AND idd.superseded_at IS NULL
+   WHERE o.amount_cents > 0 AND o.pending = 0 AND i.pending = 0
+     AND abs(julianday(o.date) - julianday(i.date)) <= 5
+     AND COALESCE(oa.ledger_account_id, -1) <> COALESCE(ia.ledger_account_id, -2)
+     AND ((COALESCE(od.verdict, '') = '' AND o.duplicate_of IS NULL) OR COALESCE(od.verdict, '') = 'both_real') AND ((COALESCE(idd.verdict, '') = '' AND i.duplicate_of IS NULL) OR COALESCE(idd.verdict, '') = 'both_real')
+     AND COALESCE(o.category_source, '') <> 'you' AND COALESCE(i.category_source, '') <> 'you'
+     AND NOT EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed'
+                      AND (k.out_id IN (o.transaction_id, i.transaction_id) OR k.in_id IN (o.transaction_id, i.transaction_id)))
+) x JOIN transactions o ON o.transaction_id = x.oid JOIN transactions i ON i.transaction_id = x.iid
+WHERE x.ev <> ''`;
+
 export const MIGRATIONS: Migration[] = [
   {
     // Version 1 (shipped in 0.8.0): the 0.7.2 ledger, made explicit. Older
@@ -246,6 +406,51 @@ export const MIGRATIONS: Migration[] = [
       const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
       if (n('SELECT COUNT(*) AS n FROM accounts WHERE ledger_account_id IS NULL') > 0) throw new Error('an account has no permanent identity');
       if (n("SELECT COUNT(*) AS n FROM duplicate_decisions WHERE superseded_at IS NOT NULL") > 0) throw new Error('an upgrade decision was superseded');
+    },
+  },
+  {
+    // Version 4 (1B): use with three states, account defaults, transfer and refund
+    // links, currency states, and what was reported before the currency check.
+    // New columns and tables only; no existing value changes.
+    to: 4,
+    up: (db) => {
+      const addColumn = (table: string, column: string, type: string) => {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+        if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      };
+      addColumn('accounts', 'default_use', "TEXT NOT NULL DEFAULT 'ask' CHECK (default_use IN ('business', 'personal', 'ask'))");
+      addColumn('bank_items', 'currency_backfill', 'TEXT');
+      addColumn('transactions', 'use', "TEXT NOT NULL DEFAULT 'business' CHECK (use IN ('business', 'personal', 'undecided'))");
+      addColumn('transactions', 'use_source', 'TEXT');
+      addColumn('transactions', 'use_decided_at', 'TEXT');
+      addColumn('transactions', 'currency_code', 'TEXT');
+      addColumn('transactions', 'currency_state',
+        "TEXT NOT NULL DEFAULT 'backfill_pending' CHECK (currency_state IN ('confirmed_usd', 'confirmed_foreign', 'unknown', 'backfill_pending', 'backfill_failed'))");
+      addColumn('transactions', 'currency_source', 'TEXT');
+      addColumn('transactions', 'currency_confirmed_at', 'TEXT');
+      db.exec(SCHEMA_V4_TABLES);
+      // Reference figures and the summary are captured before anything else in this version.
+      db.exec(REFERENCE_V4);
+      db.exec(ASSESSMENT_V4);
+      db.exec(`
+        UPDATE transactions SET use = CASE WHEN is_business = 1 THEN 'business' ELSE 'personal' END, use_source = 'legacy';
+        UPDATE accounts SET default_use = 'business';
+        UPDATE bank_items SET currency_backfill = 'pending';
+      `);
+      db.exec(TRANSFER_SUGGEST_V4);
+      // Refund suggestions and the matcher run on the first writable open (rebuildSuggestions).
+      db.exec("INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('rebuild_suggestions', '1')");
+    },
+    check: (db) => {
+      const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+      if (n("SELECT COUNT(*) AS n FROM transactions WHERE use_source IS NOT 'legacy' OR (use = 'business') <> (is_business = 1)") > 0)
+        throw new Error('a transaction did not keep its business or personal choice');
+      if (n("SELECT COUNT(*) AS n FROM transactions WHERE currency_state <> 'backfill_pending'") > 0) throw new Error('a currency was assumed');
+      if (n("SELECT COUNT(*) AS n FROM accounts WHERE default_use <> 'business'") > 0) throw new Error('an existing account would change its reports');
+      if (n("SELECT COUNT(*) AS n FROM transfer_links WHERE status <> 'suggested'") > 0) throw new Error('the upgrade decided a transfer');
+      if (n('SELECT COUNT(*) AS n FROM refund_links') > 0) throw new Error('the upgrade decided a refund');
+      const rows = n('SELECT COUNT(*) AS n FROM transactions');
+      if (n('SELECT COALESCE(SUM(rows), 0) AS n FROM currency_assessment') !== rows) throw new Error('the currency summary misses rows');
     },
   },
 ];

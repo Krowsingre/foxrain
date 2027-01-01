@@ -12,6 +12,8 @@ function openLedger() {
   const s = new Database(join(dir, 'test.db'));
   s.pragma("key='test'");
   s.exec(L.SCHEMA);
+  // Written before 1B: new links count as business here, as they did then (1B tests use their own books).
+  s.exec("CREATE TEMP TRIGGER test_business_default AFTER INSERT ON accounts BEGIN UPDATE accounts SET default_use = 'business' WHERE account_id = NEW.account_id; END");
   const db: L.LedgerDb = {
     exec: async (q) => void s.exec(q),
     run: async (q, ...p) => void s.prepare(q).run(...p),
@@ -33,7 +35,7 @@ function openLedger() {
 
 const acct = (id: string, name = 'Card', mask = '0916') => ({ account_id: id, name, mask, type: 'credit', subtype: null, balances: { current: 0 } });
 const tx = (id: string, o: Partial<L.PlaidTransaction> = {}): L.PlaidTransaction => ({
-  transaction_id: id, account_id: 'a1', date: '2026-12-01', amount: 5, merchant_name: 'Cafe', name: 'Cafe', pending: false, ...o,
+  transaction_id: id, account_id: 'a1', date: '2026-12-01', amount: 5, merchant_name: 'Cafe', name: 'Cafe', pending: false, iso_currency_code: 'USD', ...o,
 });
 function fakeApi(pages: Record<string, { accounts?: ReturnType<typeof acct>[]; added?: L.PlaidTransaction[]; removed?: string[]; fail?: boolean }>) {
   return {
@@ -145,7 +147,7 @@ test('report CSV holds exactly the profit and loss rows and totals match to the 
   const amounts = included.map((c) => Math.round(Number(c[4]) * 100));
   assert.equal(amounts.reduce((a, b) => a + b, 0), pnl.net_cents);
   assert.equal(pnl.net_cents, 123456 - 1999);
-  assert.deepEqual(pnl.excluded, { personal: 1, pending: 1, duplicates: 0, transfers: 0 });
+  assert.deepEqual(pnl.excluded, { personal: 1, pending: 1, duplicates: 0, transfers: 0, undecided: 0, foreign_currency: 0 });
   assert.equal(pnl.uncategorized.count, 1);
   close();
 });
