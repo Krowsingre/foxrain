@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
-  BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, TxnFilter, TxnRow, TxnSort,
+  AccountSuggestion, BankRow, Category, CategoryKind, DayTotals, DuplicateAction, Freshness, Pnl, Rule, RulePreview,
+  TxnFilter, TxnRow, TxnSort,
 } from '../../../../shared/ledger';
-import { autoSortText } from '../../../../shared/ledger';
+import { autoSortText, freshnessText, provisionalText } from '../../../../shared/ledger';
+import { duplicateView, provisionalLines } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -233,7 +235,7 @@ function Shell() {
     const result = await openPlaidLink(await fx.linkToken());
     if (!result) return;
     setBusy('Saving transactions…');
-    const n = await fx.bankLinked(result.publicToken, result.institution);
+    const n = await fx.bankLinked(result.publicToken, result.institution, result.institutionId);
     toast(`${result.institution ?? 'Bank'} linked · ${n} transactions`);
   }), [run, toast]);
   const linkBank = useCallback(() => needServer(linkNow), [needServer, linkNow]);
@@ -353,7 +355,7 @@ function Shell() {
 
 function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotals[] }) {
   const { from, to, label } = ctx.period;
-  const provisional = ctx.review.total > 0;
+  const provisional = !!pnl?.provisional;
   const stats = [
     { name: 'Net profit', value: pnl?.net_cents ?? 0, color: '#327360', pick: (d: DayTotals) => d.income_cents - d.expense_cents },
     { name: 'Income', value: pnl?.income_cents ?? 0, color: '#388475', pick: (d: DayTotals) => d.income_cents },
@@ -467,8 +469,8 @@ function TxnTable({ ctx, rows, total, more, sort, setSort, emptyText }: {
               </strong>
             </span>
             <span className="tag">
-              {r.duplicate_of ? (
-                <span className="warn">{r.duplicate_confirmed ? 'Duplicate' : 'Possible duplicate'}</span>
+              {duplicateView(r)?.badge ? (
+                <span className="warn">{duplicateView(r)!.badge}</span>
               ) : c ? (
                 <>
                   <i className="dot" style={{ color: categoryColor(c) }} />
@@ -503,12 +505,11 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
   const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [synced, setSynced] = useState<string | null>(null);
-  const [bankCount, setBankCount] = useState<number | null>(null);
+  const [fresh, setFresh] = useState<Freshness | null>(null);
+  const bankCount = fresh?.total ?? null;
 
   useEffect(() => {
-    fx.lastSynced().then(setSynced);
-    fx.banks().then((b) => setBankCount(b.length));
+    fx.freshness().then(setFresh);
   }, [ctx.version]);
 
   const filter: TxnFilter = {
@@ -524,7 +525,7 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
     <>
       {ctx.header(
         'Transactions',
-        <>All accounts · {synced ? `Synced ${syncedAt(synced)} on this device` : 'Not synced yet'}</>,
+        <>All accounts{fresh && <> · <button className="link" onClick={() => ctx.go('banks')}>{freshnessText(fresh)}</button></>}</>,
         <>
           {picker}
           <button className="btn primary" disabled={!!ctx.busy} onClick={ctx.sync}>
@@ -698,7 +699,9 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
   const name = merchantName(row);
-  const dup = !!row.duplicate_of;
+  const dv = duplicateView(row);
+  const dup = !!dv;
+  const manualBlank = row.category_id == null && row.category_source === 'you';
   useEffect(() => {
     if (row.duplicate_of) fx.transaction(row.duplicate_of).then(setKept);
   }, [row.duplicate_of]);
@@ -727,16 +730,24 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
     }
   };
 
-  const decide = async (d: 'keep' | 'confirm') => {
+  const decide = async (d: DuplicateAction, done: string) => {
     try {
       await saveFields();
       await fx.decideDuplicate(row.transaction_id, d);
       onClose();
       await ctx.refresh();
-      ctx.toast({
-        text: d === 'keep' ? 'Both charges included' : 'Duplicate excluded',
-        undo: () => fx.decideDuplicate(row.transaction_id, 'reopen'),
-      });
+      ctx.toast(d === 'reopen' ? done : { text: done, undo: () => fx.decideDuplicate(row.transaction_id, 'reopen') });
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+
+  const release = async () => {
+    try {
+      await fx.releaseCategory(row.transaction_id);
+      onClose();
+      await ctx.refresh();
+      ctx.toast('Rules and auto sort can choose');
     } catch (e) {
       ctx.toast(errorText(e));
     }
@@ -752,11 +763,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
       {row.description && row.description !== name && <small>{row.description}</small>}
       {dup && (
         <>
-          <p className="quiet sub">
-            {row.duplicate_confirmed
-              ? 'You confirmed this is a copy. It stays out of profit and loss.'
-              : 'This looks like a copy of another charge. It stays out of profit and loss until you decide.'}
-          </p>
+          <p className="quiet sub">{dv!.text}</p>
           {kept && (
             <div className="compare">
               {[['This copy', row], ['Kept copy', kept]].map(([label, r]) => {
@@ -778,6 +785,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
       <label htmlFor="d-cat">Category</label>
       <CategorySelect id="d-cat" categories={ctx.categories} value={category} onChange={setCategory} />
       {row.category_source && category === row.category_id && <small>{SOURCE_LABEL[row.category_source] ?? ''}</small>}
+      {manualBlank && category == null && <button className="link" onClick={release}>Let rules and auto sort choose</button>}
       {changedCategory && (
         <label className="check">
           <input type="checkbox" checked={makeRule} onChange={(e) => setMakeRule(e.target.checked)} />
@@ -791,18 +799,17 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
       </select>
       <label htmlFor="d-note">Note</label>
       <input id="d-note" value={note} onChange={(e) => setNote(e.target.value)} />
-      {dup && !row.duplicate_confirmed ? (
-        <>
-          <button className="btn primary wide" onClick={() => decide('keep')}>Keep both charges</button>
-          <button className="btn wide" onClick={() => decide('confirm')}>Confirm duplicate</button>
-        </>
-      ) : dup ? (
+      {dv && row.duplicate_status === 'possible' ? (
+        dv.actions.map((a, i) => (
+          <button key={a.action} className={`btn wide ${i === 0 ? 'primary' : ''}`} onClick={() => decide(a.action, a.done)}>{a.label}</button>
+        ))
+      ) : (
         <>
           <button className="btn primary wide" onClick={save}>Save changes</button>
-          <button className="btn wide" onClick={() => decide('keep')}>Restore: keep both charges</button>
+          {dv?.actions.map((a) => (
+            <button key={a.action} className="btn wide" onClick={() => decide(a.action, a.done)}>{a.label}</button>
+          ))}
         </>
-      ) : (
-        <button className="btn primary wide" onClick={save}>Save changes</button>
       )}
     </Dialog>
   );
@@ -817,6 +824,11 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
   const filter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, review: view, search, sort: sort.by, descending: sort.descending };
   const { rows, total, more } = useRows(filter, [ctx.version]);
   const n = ctx.review.total;
+  const [legacy, setLegacy] = useState<TxnRow[]>([]);
+  const [pairing, setPairing] = useState<TxnRow | null>(null);
+  useEffect(() => {
+    fx.legacyDecisions().then(setLegacy);
+  }, [ctx.version]);
   return (
     <>
       {ctx.header(
@@ -852,9 +864,58 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
             </label>
           </div>
           <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to review" />
+          {view === 'duplicates' && legacy.length > 0 && (
+            <>
+              <h3 className="sub">Decisions from before 0.9</h3>
+              <p className="quiet">Confirm each to attach it to a specific pair.</p>
+              <div className="box">
+                {legacy.map((r) => (
+                  <div key={r.transaction_id} className="line">
+                    <div>
+                      {merchantName(r)} {signed(r.amount_cents)}
+                      <small>{shortDate(r.date)} · {r.duplicate_status === 'legacy_both_real' ? 'You kept both' : 'You confirmed a copy'}</small>
+                    </div>
+                    <button className="btn" onClick={() => setPairing(r)}>Confirm</button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+          {pairing && <LegacyDialog ctx={ctx} row={pairing} onClose={() => setPairing(null)} />}
         </>
       )}
     </>
+  );
+}
+
+/** Confirming a legacy decision: pick the current possible counterpart, or none (1A.3). */
+function LegacyDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () => void }) {
+  const [candidates, setCandidates] = useState<TxnRow[] | null>(null);
+  useEffect(() => {
+    fx.duplicateCandidates(row.transaction_id).then(setCandidates);
+  }, [row.transaction_id]);
+  const confirm = async (other: string | null) => {
+    try {
+      await fx.confirmLegacyDecision(row.transaction_id, other);
+      onClose();
+      await ctx.refresh();
+      ctx.toast('Decision confirmed');
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <Dialog title={`${merchantName(row)} ${signed(row.amount_cents)}`} onClose={onClose}>
+      <small>{longDate(row.date)} · {accountLabel(row)}</small>
+      <p className="quiet sub">{row.duplicate_status === 'legacy_both_real' ? 'You kept both.' : 'You confirmed this is a copy.'} Pair it with:</p>
+      {candidates?.map((c) => (
+        <button key={c.transaction_id} className="btn wide" onClick={() => confirm(c.transaction_id)}>
+          {merchantName(c)} {signed(c.amount_cents)} · {shortDate(c.date)} · {accountLabel(c)}
+        </button>
+      ))}
+      {candidates && candidates.length === 0 && <p className="quiet">No matching transaction today.</p>}
+      {candidates && <button className="btn wide" onClick={() => confirm(null)}>Confirm without a pair</button>}
+    </Dialog>
   );
 }
 
@@ -881,6 +942,13 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
       {!ctx.periodValid ? <InvalidRange /> : (
         <>
           <Summary ctx={ctx} pnl={pnl} days={days} />
+          {pnl?.provisional && (
+            <section className="box provisional">
+              <h3>Provisional</h3>
+              {provisionalLines(pnl).map((l) => <div key={l} className="line"><span>{l}</span></div>)}
+              <div className="line"><span className="quiet">{provisionalText(pnl).join(' · ')}</span></div>
+            </section>
+          )}
           {n > 0 && (
             <button className="btn wide review-link" onClick={() => ctx.go('review')}>
               Review {n} unresolved item{n === 1 ? '' : 's'} ›
@@ -1003,12 +1071,14 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
 function RuleDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [text, setText] = useState('');
   const [category, setCategory] = useState<number | null>(null);
-  const [preview, setPreview] = useState(0);
+  const [preview, setPreview] = useState<RulePreview>({ wins: 0, lostToOtherRules: 0, plan: [] });
   const [error, setError] = useState('');
   useEffect(() => {
-    const t = setTimeout(() => fx.rulePreview(text).then(setPreview), 150);
+    const t = setTimeout(() => fx.rulePreview(text, category).then(setPreview), 150);
     return () => clearTimeout(t);
-  }, [text]);
+  }, [text, category]);
+  const wins = preview.wins;
+  const lost = preview.lostToOtherRules;
   const add = async () => {
     if (!text.trim() || category == null) return setError('Enter a merchant and pick a category.');
     try {
@@ -1027,8 +1097,9 @@ function RuleDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       <label htmlFor="r-cat">Assign category</label>
       <CategorySelect id="r-cat" categories={ctx.categories} value={category} onChange={setCategory} />
       {error && <p className="error">{error}</p>}
+      {lost > 0 && <small>{lost} more match but another rule fills them</small>}
       <button className="btn primary wide" onClick={add}>
-        Apply to {preview} uncategorized entr{preview === 1 ? 'y' : 'ies'}
+        Apply to {wins} uncategorized entr{wins === 1 ? 'y' : 'ies'}
       </button>
     </Dialog>
   );
@@ -1069,9 +1140,18 @@ function CategoryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 function BanksPage({ ctx }: { ctx: Ctx }) {
   const [banks, setBanks] = useState<BankRow[] | null>(null);
   const [removing, setRemoving] = useState<BankRow | null>(null);
+  const [fresh, setFresh] = useState<Freshness | null>(null);
+  const [suggestions, setSuggestions] = useState<AccountSuggestion[]>([]);
   useEffect(() => {
     fx.banks().then(setBanks);
+    fx.freshness().then(setFresh);
+    fx.accountSuggestions().then(setSuggestions);
   }, [ctx.version]);
+  const stale = new Set(fresh?.needsAttention.map((b) => b.item_id));
+  const answer = (s: AccountSuggestion, d: 'same' | 'different') => ctx.run('', async () => {
+    await fx.decideAccounts(s.a.account_id, s.b.account_id, d);
+    ctx.toast(d === 'same' ? 'Marked as the same account' : 'Marked as different accounts');
+  });
   const syncOne = (b: BankRow) => ctx.needServer(() => ctx.run('Syncing…', async () => {
     const n = await fx.syncBank(b.item_id);
     ctx.toast(`${b.institution_name ?? 'Bank'} updated · ${n} change${n === 1 ? '' : 's'}`);
@@ -1080,7 +1160,7 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
     <>
       {ctx.header(
         'Banks',
-        'Bank feed updated on this device',
+        fresh ? freshnessText(fresh) : '',
         <>
           {!!banks?.length && (
             <button className="btn" disabled={!!ctx.busy} onClick={ctx.sync}>
@@ -1101,11 +1181,11 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
               <div>
                 <strong>{b.institution_name ?? 'Bank'}</strong>
                 <small>{b.account_list.map((a) => (a.mask ? `${a.name} · ${a.mask}` : a.name)).join(', ') || 'No accounts yet'} · {b.transactions} transactions</small>
-                {b.last_error ? (
-                  <small className="bad">Last sync failed: {b.last_error}</small>
-                ) : (
-                  <small>{b.last_sync_at ? `Synced ${syncedAt(b.last_sync_at)}` : 'Not synced yet'}</small>
-                )}
+                {b.last_error && <small className="bad">Last sync failed: {b.last_error}</small>}
+                <small className={stale.has(b.item_id) ? 'bad' : ''}>
+                  {b.last_success_at ? `Last updated ${syncedAt(b.last_success_at)}` : 'Not updated yet'}
+                  {stale.has(b.item_id) ? ' · Needs attention' : ''}
+                </small>
               </div>
               <div className="actions">
                 <button className="btn" disabled={!!ctx.busy} onClick={() => syncOne(b)}>{b.last_error ? 'Retry' : 'Sync'}</button>
@@ -1117,6 +1197,26 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
           {banks.length === 0 && <div className="line"><p className="quiet">No banks linked yet.</p></div>}
         </div>
       )}
+      {suggestions.map((sg) => (
+        <section key={`${sg.a.account_id}|${sg.b.account_id}`} className="box">
+          <h3>{sg.a.mask ? `${sg.a.name} · ${sg.a.mask}` : sg.a.name} may be linked twice</h3>
+          <div className="compare">
+            {[sg.a, sg.b].map((x, i) => (
+              <div key={x.account_id}>
+                <h3>Link {i + 1}</h3>
+                <small>{x.institution_name ?? 'Bank'}</small>
+                <small>{x.first_date ? `${longDate(x.first_date)} to ${longDate(x.last_date!)}` : 'No transactions'}</small>
+                <small>{x.transactions} transaction{x.transactions === 1 ? '' : 's'}</small>
+              </div>
+            ))}
+          </div>
+          <small>{sg.matching_rows} matching transaction{sg.matching_rows === 1 ? '' : 's'}</small>
+          <div className="actions">
+            <button className="btn" disabled={!!ctx.busy} onClick={() => answer(sg, 'same')}>Same account</button>
+            <button className="btn" disabled={!!ctx.busy} onClick={() => answer(sg, 'different')}>Different accounts</button>
+          </div>
+        </section>
+      ))}
       <p className="quiet sub">Each device keeps its own books. Changes made here don’t reach your iPhone.</p>
       {removing && (
         <Dialog title={`Remove ${removing.institution_name ?? 'bank'}?`} onClose={() => setRemoving(null)}>
@@ -1194,14 +1294,12 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
             <button
               key={r.transaction_id}
               className="btn wide"
-              onClick={async () => {
-                await fx.decideDuplicate(r.transaction_id, 'keep');
-                await load();
-                await ctx.refresh();
-                ctx.toast('Both charges included');
+              onClick={() => {
+                onClose();
+                ctx.open(r);
               }}
             >
-              Restore {merchantName(r)} {signed(r.amount_cents)} · {shortDate(r.date)}
+              {merchantName(r)} {signed(r.amount_cents)} · {shortDate(r.date)}
             </button>
           ))}
         </>

@@ -82,10 +82,14 @@ test('an existing row stays the kept copy when an identical one arrives', async 
 test('confirming a duplicate takes it out of Review and reports; reopening brings it back', async () => {
   const { db, close } = openLedger();
   await L.prepareLedger(db);
+  // The same bank linked twice: a suggestion until you say it's the same account (1A.1).
   await L.saveLinkedItem(db, 'i1', 'Blue');
-  await L.saveLinkedItem(db, 'i2', 'Green');
+  await L.saveLinkedItem(db, 'i2', 'Blue');
   const api = fakeApi({ i1: { added: [tx('x1')] }, i2: { accounts: [acct('a2')], added: [tx('x2', { account_id: 'a2' })] } });
   await L.syncAll(db, api);
+  assert.equal((await L.reviewCounts(db, '2026-12-01', '2026-12-31')).duplicates, 0);
+  assert.equal((await L.accountSuggestions(db)).length, 1);
+  await L.decideAccounts(db, 'a1', 'a2', 'same');
   assert.equal((await L.reviewCounts(db, '2026-12-01', '2026-12-31')).duplicates, 1);
   await L.decideDuplicate(db, 'x2', 'confirm');
   assert.equal((await L.reviewCounts(db, '2026-12-01', '2026-12-31')).duplicates, 0);
@@ -132,8 +136,13 @@ test('report CSV holds exactly the profit and loss rows and totals match to the 
   await L.setCategory(db, 'pen', await catId(db, 'Meals'));
   const pnl = await L.profitAndLoss(db, '2026-12-01', '2026-12-31');
   const { csv, count } = await L.reportCsv(db, '2026-12-01', '2026-12-31');
-  assert.equal(count, 2);
-  const amounts = csv.trim().split('\r\n').slice(1).map((l) => Math.round(Number(l.split('","')[4]) * 100));
+  assert.equal(count, 5, 'every row in the period, counted or not');
+  const lines = csv.trim().split('\r\n');
+  const table = lines.slice(lines.indexOf('') + 2).map((l) => l.slice(1, -1).split('","'));
+  const col = lines[lines.indexOf('') + 1].slice(1, -1).split('","');
+  const included = table.filter((c) => c[col.indexOf('report_included')] === 'yes');
+  assert.equal(included.length, 2);
+  const amounts = included.map((c) => Math.round(Number(c[4]) * 100));
   assert.equal(amounts.reduce((a, b) => a + b, 0), pnl.net_cents);
   assert.equal(pnl.net_cents, 123456 - 1999);
   assert.deepEqual(pnl.excluded, { personal: 1, pending: 1, duplicates: 0, transfers: 0 });
@@ -147,7 +156,7 @@ test('rules fill blanks only, record where a category came from, and preview fir
   await L.saveLinkedItem(db, 'i1', 'Blue');
   await L.syncItem(db, fakeApi({ i1: { added: [tx('u1', { name: 'Uber 1', merchant_name: 'Uber' }), tx('u2', { name: 'Uber 2', merchant_name: 'Uber', amount: 6 })] } }), 'i1');
   await L.setCategory(db, 'u1', await catId(db, 'Meals'));
-  assert.equal(await L.rulePreview(db, 'uber'), 1);
+  assert.equal((await L.rulePreview(db, 'uber')).wins, 1);
   await L.addRule(db, 'uber', await catId(db, 'Travel'));
   const rows = await db.all<{ transaction_id: string; category_source: string }>('SELECT transaction_id, category_source FROM transactions ORDER BY transaction_id');
   assert.deepEqual(rows.map((r) => r.category_source), ['you', 'rule']);

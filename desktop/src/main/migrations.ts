@@ -80,6 +80,43 @@ CREATE TABLE IF NOT EXISTS receipts (
 );
 `;
 
+/** Tables added in version 3 (1A), exactly as they shipped. */
+const SCHEMA_V3_ADDITIONS = `
+CREATE TABLE IF NOT EXISTS ledger_accounts (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  display_name       TEXT,
+  origin_account_id  TEXT UNIQUE,
+  created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS account_identity_decisions (
+  plaid_account_a         TEXT NOT NULL,
+  plaid_account_b         TEXT NOT NULL,
+  decision                TEXT NOT NULL CHECK (decision IN ('same', 'different')),
+  decided_at              TEXT NOT NULL DEFAULT (datetime('now')),
+  prev_ledger_account_id  INTEGER,
+  -- JSON list of the Plaid accounts moved by a 'same' answer, so a reversal moves exactly those back.
+  moved_accounts          TEXT,
+  PRIMARY KEY (plaid_account_a, plaid_account_b)
+);
+CREATE TABLE IF NOT EXISTS duplicate_decisions (
+  id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  transaction_id        TEXT NOT NULL,
+  other_transaction_id  TEXT,
+  verdict               TEXT NOT NULL CHECK (verdict IN ('copy', 'both_real')),
+  state                 TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'needs_review', 'orphaned')),
+  decided_at            TEXT,
+  decided_amount_cents  INTEGER,
+  decided_description   TEXT,
+  -- The other row as it was when you decided; a change to either side asks again.
+  decided_other_amount_cents  INTEGER,
+  decided_other_description   TEXT,
+  source                TEXT NOT NULL CHECK (source IN ('you', 'legacy')),
+  superseded_at         TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dup_decision_active ON duplicate_decisions(transaction_id) WHERE superseded_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_dup_decision_other ON duplicate_decisions(other_transaction_id);
+`;
+
 /** Columns that databases from before 0.7.2 may lack, as 0.7.2 added them on open. */
 const COLUMNS_V1: [table: string, column: string, type: string][] = [
   ['transactions', 'plaid_primary', 'TEXT'],
@@ -145,6 +182,55 @@ export const MIGRATIONS: Migration[] = [
     check: (db) => {
       const { n } = db.prepare('SELECT COUNT(*) AS n FROM categories').get() as { n: number };
       if (n === 0) throw new Error('no categories after version 2');
+    },
+  },
+  {
+    // Version 3 (1A): account identity, kept duplicate decisions, per-bank freshness.
+    // New tables and columns only; no existing value changes. duplicate_of, the
+    // matcher's suggestion, is recomputed by account identity at the next sync or
+    // decision, not here, so opening the books changes nothing in transactions.
+    to: 3,
+    up: (db) => {
+      db.exec(SCHEMA_V3_ADDITIONS);
+      const addColumn = (table: string, column: string, type: string) => {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+        if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      };
+      addColumn('bank_items', 'institution_id', 'TEXT');
+      addColumn('bank_items', 'last_attempt_at', 'TEXT');
+      addColumn('bank_items', 'last_success_at', 'TEXT');
+      addColumn('accounts', 'ledger_account_id', 'INTEGER REFERENCES ledger_accounts(id)');
+      addColumn('accounts', 'persistent_account_id', 'TEXT');
+
+      db.exec(`
+        INSERT OR IGNORE INTO ledger_accounts (display_name, origin_account_id) SELECT name, account_id FROM accounts;
+        UPDATE accounts SET ledger_account_id = (SELECT id FROM ledger_accounts WHERE origin_account_id = accounts.account_id);
+        UPDATE bank_items SET last_success_at = last_sync_at;
+        INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description, source)
+          SELECT transaction_id, NULL, 'both_real', 'active', NULL, amount_cents, description, 'legacy'
+            FROM transactions WHERE not_duplicate = 1;
+        INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description, source)
+          SELECT transaction_id, duplicate_of, 'copy', 'active', NULL, amount_cents, description, 'legacy'
+            FROM transactions WHERE duplicate_confirmed = 1 AND duplicate_of IS NOT NULL AND not_duplicate = 0;
+        UPDATE duplicate_decisions SET
+          decided_other_amount_cents = (SELECT amount_cents FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id),
+          decided_other_description = (SELECT description FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id)
+         WHERE other_transaction_id IS NOT NULL;
+      `);
+
+      // Every decision from before 0.9 is carried over (counted before duplicate_of is recomputed).
+      const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+      if (n("SELECT COUNT(*) AS n FROM duplicate_decisions WHERE source = 'legacy' AND verdict = 'both_real'")
+          !== n('SELECT COUNT(*) AS n FROM transactions WHERE not_duplicate = 1')) throw new Error('a Keep both decision was not carried over');
+      if (n("SELECT COUNT(*) AS n FROM duplicate_decisions WHERE source = 'legacy' AND verdict = 'copy'")
+          !== n('SELECT COUNT(*) AS n FROM transactions WHERE duplicate_confirmed = 1 AND duplicate_of IS NOT NULL AND not_duplicate = 0'))
+        throw new Error('a confirmed duplicate was not carried over');
+
+    },
+    check: (db) => {
+      const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+      if (n('SELECT COUNT(*) AS n FROM accounts WHERE ledger_account_id IS NULL') > 0) throw new Error('an account has no permanent identity');
+      if (n("SELECT COUNT(*) AS n FROM duplicate_decisions WHERE superseded_at IS NOT NULL") > 0) throw new Error('an upgrade decision was superseded');
     },
   },
 ];

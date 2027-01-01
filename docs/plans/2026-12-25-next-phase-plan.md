@@ -34,9 +34,10 @@ These apply to every release.
 | Release | Status |
 | --- | --- |
 | Phase 0 | Built and released: desktop 0.8.0 (PR #12) and fixes in 0.8.1 (PR #13). iPhone not yet covered. |
-| 1A, 1B | Revised here. Not built. |
+| 1A | Built in desktop 0.9.0 (Windows and the shared ledger the iPhone uses). Not released. |
+| 1B | Revised here. Not built. |
 | Duplicate reporting policy | **Approved 25 December 2026: option A** (see 1A.2). The re-audit agreed. |
-| R1 · Start without a server | Added 1 January 2027 by the approved Payday plan (see Payday amendments). Windows built in desktop 0.8.2, not released yet. iPhone follows the driver proof. |
+| R1 · Start without a server | Added 1 January 2027 by the approved Payday plan (see Payday amendments). Windows built and released in desktop 0.8.2. iPhone follows the driver proof. |
 | 1C · Manual accounts | Added 1 January 2027 by the approved Payday plan. Not built. |
 | 2B | Blocked on a working portable-restore proof (see 2B.0). Not built. 2B.1 now also needs the 2A.1 matching logic (see Payday amendments). |
 | 2A | Revised here. Not built. |
@@ -193,7 +194,7 @@ The report CSV holds every row in the period, counted or not, with these columns
 | Column | Values |
 | --- | --- |
 | `report_included` | `yes` / `no`: counts in the headline total. |
-| `exclusion_reason` | Empty when included; otherwise one of `possible_duplicate`, `confirmed_duplicate`, `orphaned_duplicate`, `personal`, `undecided_use`, `transfer`, `pending`, `currency_unverified`, `currency_foreign`. |
+| `exclusion_reason` | Empty when included; otherwise one of `possible_duplicate`, `confirmed_duplicate`, `orphaned_duplicate`, `personal`, `undecided_use`, `transfer`, `pending`, `uncategorized` (approved 1 January 2027), `currency_unverified`, `currency_foreign`. |
 | `income_contribution` | Exact signed cents added to income (0 when excluded). |
 | `expense_contribution` | Exact signed cents added to expenses (0 when excluded; a refund is negative). |
 | `currency_code`, `currency_state` | From 1B.5. |
@@ -219,7 +220,7 @@ A header block at the top repeats the headline income, expenses and net, the tot
 - **Legacy decisions (F03):** "Keep both" in 0.5 to 0.7.2 runs `setNotDuplicate`, which sets `not_duplicate = 1` and clears `duplicate_of`, so the counterpart was never kept. The migration doesn't invent one:
   - `not_duplicate = 1` becomes a `both_real` decision with `other_transaction_id = NULL` and `source = 'legacy'`. It means "you said this row is real" and keeps the row counted and out of duplicate matching, exactly as today.
   - `duplicate_confirmed = 1` with `duplicate_of` set becomes a `copy` decision with that counterpart and `source = 'legacy'` (the pair is known).
-  - Review shows legacy decisions in a separate, optional list: "Decisions from before 0.8. Confirm each to attach it to a specific pair." Confirming shows the current possible counterparts and turns the decision into a pair decision with `source = 'you'`. Not confirming changes nothing.
+  - Review shows legacy decisions in a separate, optional list: "Decisions from before 0.9. Confirm each to attach it to a specific pair." Confirming shows the current possible counterparts and turns the decision into a pair decision with `source = 'you'`. Not confirming changes nothing.
 - **Migration check:** the number of `not_duplicate = 1` rows equals the number of legacy `both_real` decisions, and the number of `duplicate_confirmed = 1` rows equals the number of legacy `copy` decisions. Checked inside the migration transaction (Phase 0 step 7).
 - **Tests:** the re-audit's reproduction (two rows, Keep both, check database state): migrated to a legacy `both_real` with no counterpart, row still counted, never re-flagged. The first audit's sequence (confirm, bank changes description, re-run detection): decision kept, `needs_review`. Confirming a legacy decision attaches it to the chosen pair. Reopen deletes the decision explicitly.
 - **Done when:** no code path other than your action removes or rewrites a duplicate decision, and every pre-0.8 decision survives the upgrade with the same report effect.
