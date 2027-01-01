@@ -99,7 +99,8 @@ test('1B.1: a new link asks; its rows need a decision, are excluded, listed in R
   assert.equal(q.expense_cents, 0);
   assert.equal(q.provisional, false);
   assert.equal(q.excluded.personal, 1);
-  assert.equal((await L.reviewCounts(db, ...DEC)).total, 0);
+  // F4: a personal row keeps its business category and is listed for you, never changed.
+  assert.deepEqual(await L.reviewCounts(db, ...DEC).then((r) => [r.scope, r.total]), [1, 1]);
   // Business: counted.
   await L.setUse(db, 'g1', 'business');
   assert.equal((await pnl(db)).expense_cents, 8000);

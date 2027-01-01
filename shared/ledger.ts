@@ -437,6 +437,9 @@ export type TxnRow = {
   /** 1 while Review asks you to confirm the type. */
   type_question: number;
   category_kind: CategoryKind | null;
+  category_scope: CategoryScope | null;
+  /** 1 when the category is of the other use (F4): Review lists it with a suggestion. */
+  scope_question: number;
   /** 1 when the row is one side of a confirmed transfer pair. */
   in_transfer_pair: number;
   /** Your decision's state, when there is one: active, needs_review or orphaned. */
@@ -539,6 +542,8 @@ const PNL_FLOW = `${FLOW_TYPE} IN ('earned_income', 'refund', 'spending', 'inter
  */
 const TYPE_UNCONFIRMED = `((${FLOW_SOURCE} = 'legacy' AND t.flow_type_confidence = 'uncertain')
     OR (${FLOW_SOURCE} = 'rule' AND ${plaidDisagrees('t.')}))`;
+/** F4: a row whose category is of the other use (kept from before 0.12, or kept when you changed its use). Listed, never changed for you. */
+const SCOPE_QUESTION = `${REAL} AND c.kind IN ('income', 'expense') AND t.use <> 'undecided' AND c.scope <> t.use`;
 /** Waiting for "Confirm type" in Review: an uncertain legacy type, or a transfer category with no confirmed pair. */
 const TYPE_QUESTION = `${REAL} AND t.pending = 0 AND (${TYPE_UNCONFIRMED} OR (c.kind = 'transfer' AND ${FLOW_TYPE} = 'undetermined'))`;
 
@@ -556,7 +561,7 @@ const DUPLICATE_QUESTION = `${POSSIBLE} OR COALESCE(d.state, '') IN ('needs_revi
 /** Waiting for a currency check (business rows only; personal ones never count). */
 const CURRENCY_QUESTION = `t.use <> 'personal' AND ${REAL} AND ${CURRENCY_UNVERIFIED}`;
 /** Anything waiting in Review. */
-const ANY_QUESTION = `((${NEEDS_CATEGORY}) OR (${DUPLICATE_QUESTION}) OR (${NEEDS_DECISION}) OR (${POSSIBLE_TRANSFER}) OR (${REFUND_QUESTION}) OR (${CURRENCY_QUESTION}) OR (${TYPE_QUESTION}))`;
+const ANY_QUESTION = `((${NEEDS_CATEGORY}) OR (${DUPLICATE_QUESTION}) OR (${NEEDS_DECISION}) OR (${POSSIBLE_TRANSFER}) OR (${REFUND_QUESTION}) OR (${CURRENCY_QUESTION}) OR (${TYPE_QUESTION}) OR (${SCOPE_QUESTION}))`;
 
 /**
  * Each posted row that could change the headline gets one open reason, the first
@@ -607,7 +612,7 @@ export type TxnFilter = {
   /** Only rows counted in profit and loss. */
   reportOnly?: boolean;
   /** Review lists instead of the ledger. */
-  review?: 'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | null;
+  review?: 'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | 'scope' | null;
   /** Ledger only: include rows marked as duplicates. */
   showDuplicates?: boolean;
   sort?: TxnSort;
@@ -649,6 +654,7 @@ function filterSql(f: TxnFilter) {
   else if (f.review === 'refunds') where.push(`(${REFUND_QUESTION})`);
   else if (f.review === 'currency') where.push(CURRENCY_QUESTION);
   else if (f.review === 'type') where.push(`(${TYPE_QUESTION})`);
+  else if (f.review === 'scope') where.push(`(${SCOPE_QUESTION})`);
   else if (f.review === 'all') where.push(ANY_QUESTION);
   else if (!f.showDuplicates && !f.reportOnly) where.push(`NOT (${HIDDEN_IN_LEDGER})`);
   if (f.from) {
@@ -675,7 +681,8 @@ const TXN_COLUMNS = `t.transaction_id, t.date, t.amount_cents, t.merchant, t.des
             CASE WHEN ${CONFIRMED_COPY} THEN 1 ELSE 0 END AS duplicate_confirmed,
             ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source, d.other_transaction_id AS decision_other, t.origin,
             ${FLOW_TYPE} AS flow_type, ${FLOW_SOURCE} AS flow_type_source, t.flow_type_confidence,
-            CASE WHEN ${TYPE_QUESTION} THEN 1 ELSE 0 END AS type_question, c.kind AS category_kind,
+            CASE WHEN ${TYPE_QUESTION} THEN 1 ELSE 0 END AS type_question, c.kind AS category_kind, c.scope AS category_scope,
+            CASE WHEN ${SCOPE_QUESTION} THEN 1 ELSE 0 END AS scope_question,
             CASE WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) THEN 1 ELSE 0 END AS in_transfer_pair`;
 
 export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]> {
@@ -716,6 +723,7 @@ export async function reviewCounts(db: LedgerDb, from: string, to: string) {
             SUM(CASE WHEN ${REFUND_QUESTION} THEN 1 ELSE 0 END) AS refunds,
             SUM(CASE WHEN ${CURRENCY_QUESTION} THEN 1 ELSE 0 END) AS currency,
             SUM(CASE WHEN ${TYPE_QUESTION} THEN 1 ELSE 0 END) AS type,
+            SUM(CASE WHEN ${SCOPE_QUESTION} THEN 1 ELSE 0 END) AS scope,
             SUM(CASE WHEN ${ANY_QUESTION} THEN 1 ELSE 0 END) AS total
        ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?`,
     from,
@@ -731,7 +739,7 @@ export async function reviewCounts(db: LedgerDb, from: string, to: string) {
   const v = (k: string) => r?.[k] ?? 0;
   return {
     uncategorized: v('uncategorized'), duplicates: v('duplicates'), decision: v('decision'),
-    transfers: pairs?.transfers ?? 0, refunds: pairs?.refunds ?? 0, currency: v('currency'), type: v('type'), total: v('total'),
+    transfers: pairs?.transfers ?? 0, refunds: pairs?.refunds ?? 0, currency: v('currency'), type: v('type'), scope: v('scope'), total: v('total'),
   };
 }
 
@@ -1073,10 +1081,28 @@ export async function syncAll(db: LedgerDb, api: Api): Promise<SyncSummary> {
 // ---- categories ----------------------------------------------------------------
 
 export type CategoryKind = 'income' | 'expense' | 'transfer';
-export type Category = { id: number; name: string; kind: CategoryKind; tax_line: string | null };
+export type CategoryScope = 'business' | 'personal';
+export type Flexibility = 'fixed' | 'needed' | 'optional' | 'irregular';
+export type Category = {
+  id: number; name: string; kind: CategoryKind; tax_line: string | null;
+  /** F4: business and personal categories are separate; transfer categories fit either. */
+  scope: CategoryScope;
+  /** 1 when retired: hidden from pickers and automatic sorting, kept on every row that has it. */
+  archived: number;
+  /** Personal expense categories only (used by goals). */
+  flexibility: Flexibility | null;
+  flexibility_source: 'default' | 'you' | null;
+  protected_cents: number | null;
+};
+
+/** F4: a row takes a category of its own use. Transfer categories fit any row; a row awaiting Business or Personal takes either. */
+export function categoryFits(use: Use, c: Pick<Category, 'scope' | 'kind'>): boolean {
+  if (c.kind === 'transfer' || use === 'undecided') return true;
+  return c.scope === use;
+}
 
 /** Starter chart of accounts, mapped to IRS Schedule C lines where one fits. */
-export const DEFAULT_CATEGORIES: Omit<Category, 'id'>[] = [
+export const DEFAULT_CATEGORIES: Pick<Category, 'name' | 'kind' | 'tax_line'>[] = [
   { name: 'Sales / revenue', kind: 'income', tax_line: 'Line 1' },
   { name: 'Other income', kind: 'income', tax_line: 'Line 6' },
   { name: 'Advertising', kind: 'expense', tax_line: 'Line 8' },
@@ -1355,21 +1381,86 @@ export async function seedCategories(db: LedgerDb) {
 
 export function categories(db: LedgerDb): Promise<Category[]> {
   return db.all<Category>(
-    "SELECT id, name, kind, tax_line FROM categories ORDER BY CASE kind WHEN 'income' THEN 0 WHEN 'expense' THEN 1 ELSE 2 END, name",
+    `SELECT id, name, kind, tax_line, scope, archived, flexibility, flexibility_source, protected_cents FROM categories
+      ORDER BY CASE scope WHEN 'business' THEN 0 ELSE 1 END, CASE kind WHEN 'income' THEN 0 WHEN 'expense' THEN 1 ELSE 2 END, name`,
   );
 }
 
-export async function addCategory(db: LedgerDb, name: string, kind: CategoryKind) {
+async function checkCategoryName(db: LedgerDb, name: string, scope: CategoryScope, except: number | null) {
   const clean = name.trim();
   if (!clean) throw new Error('Category name is empty.');
-  await db.run('INSERT INTO categories (name, kind) VALUES (?, ?)', clean, kind);
+  const same = await db.get<{ id: number }>('SELECT id FROM categories WHERE scope = ? AND name = ? AND id IS NOT ?', scope, clean, except);
+  if (same) throw new Error(`There’s already a ${scope} category called ${clean}.`);
+  return clean;
 }
+
+export async function addCategory(db: LedgerDb, name: string, kind: CategoryKind, scope: CategoryScope = 'business') {
+  const clean = await checkCategoryName(db, name, scope, null);
+  // A new personal expense category starts on the cautious default (F4).
+  const flex = scope === 'personal' && kind === 'expense';
+  await db.run('INSERT INTO categories (name, kind, scope, flexibility, flexibility_source) VALUES (?, ?, ?, ?, ?)',
+    clean, kind, scope, flex ? 'needed' : null, flex ? 'default' : null);
+}
+
+/** F4: renaming keeps the id, so every row, rule and plan keeps it. */
+export async function renameCategory(db: LedgerDb, id: number, name: string) {
+  const c = await db.get<{ scope: CategoryScope }>('SELECT scope FROM categories WHERE id = ?', id);
+  if (!c) throw new Error('That category is gone.');
+  await db.run('UPDATE categories SET name = ? WHERE id = ?', await checkCategoryName(db, name, c.scope, id), id);
+}
+
+/** F4: a used category is archived: hidden from pickers and automatic sorting, kept on its rows. */
+export async function setCategoryArchived(db: LedgerDb, id: number, archived: boolean) {
+  await db.run('UPDATE categories SET archived = ? WHERE id = ?', archived ? 1 : 0, id);
+}
+
+/** How many rows, rules and splits use a category. */
+export async function categoryUse(db: LedgerDb, id: number): Promise<number> {
+  const r = await db.get<{ n: number }>(
+    `SELECT (SELECT COUNT(*) FROM transactions WHERE category_id = ?) + (SELECT COUNT(*) FROM rules WHERE category_id = ?)
+          + (SELECT COUNT(*) FROM transaction_splits WHERE category_id = ?) AS n`, id, id, id);
+  return r?.n ?? 0;
+}
+
+/** Deletes a category nothing uses. One that's used can only be archived (F4). */
+export async function deleteCategory(db: LedgerDb, id: number) {
+  if ((await categoryUse(db, id)) > 0) throw new Error('This category is in use. Archive it instead.');
+  await db.run('DELETE FROM categories WHERE id = ?', id);
+}
+
+/** F4: your flexibility for a personal expense category, and the amount a month never suggested for cutting. */
+export async function setCategoryFlexibility(db: LedgerDb, id: number, flexibility: Flexibility, protected_cents: number) {
+  const c = await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', id);
+  if (!c || c.scope !== 'personal' || c.kind !== 'expense') throw new Error('Flexibility is for personal spending categories.');
+  if (!['fixed', 'needed', 'optional', 'irregular'].includes(flexibility)) throw new Error('Unknown flexibility.');
+  if (!Number.isInteger(protected_cents) || protected_cents < 0) throw new Error('Enter the protected amount in dollars and cents.');
+  await db.run("UPDATE categories SET flexibility = ?, flexibility_source = 'you', protected_cents = ? WHERE id = ?", flexibility, protected_cents, id);
+}
+
+/**
+ * F4 for goals: what may be suggested for cutting from a month's spending in a category.
+ * Until you confirm it, a category is Needed but flexible with its whole baseline protected, so nothing.
+ * Fixed spending is never cut; otherwise only what's above the protected amount.
+ */
+export function cuttableCents(c: Pick<Category, 'scope' | 'kind' | 'flexibility' | 'flexibility_source' | 'protected_cents'>, spent_cents: number): number {
+  if (c.scope !== 'personal' || c.kind !== 'expense' || c.flexibility_source !== 'you') return 0;
+  if (c.flexibility === 'fixed' || spent_cents <= 0) return 0;
+  return Math.max(0, spent_cents - (c.protected_cents ?? 0));
+}
+
 
 /** Your category choice. Choosing Uncategorized (null) is a decision too: rules and Auto sort leave it blank. */
 export async function setCategory(db: LedgerDb, transaction_id: string, category_id: number | null) {
   await db.transaction(async () => {
-    const before = await db.get<{ kind: CategoryKind | null }>(
-      'SELECT c.kind FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.transaction_id = ?', transaction_id);
+    const before = await db.get<{ kind: CategoryKind | null; use: Use }>(
+      'SELECT c.kind, t.use FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.transaction_id = ?', transaction_id);
+    if (category_id != null && before) {
+      const next = await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', category_id);
+      if (!next) throw new Error('That category is gone.');
+      if (!categoryFits(before.use, next)) {
+        throw new Error(next.scope === 'business' ? 'That’s a business category. This transaction is personal.' : 'That’s a personal category. This transaction is business.');
+      }
+    }
     // A side of a confirmed transfer you recategorize reopens the pair: the other side gets
     // back its earlier category and the pair waits in Review (audit A2).
     const pair = await db.get<{ id: number; out_id: string; in_id: string; out_prev_category_id: number | null; out_prev_category_source: string | null;
@@ -1405,6 +1496,28 @@ async function releaseFlowTypeAfterCategory(db: LedgerDb, transaction_id: string
     `UPDATE transactions SET flow_type = NULL, flow_type_source = NULL, flow_type_decided_at = NULL, flow_type_confidence = NULL
       WHERE transaction_id = ? AND (flow_type_source = 'legacy' OR (flow_type_source = 'you' AND ?))`,
     transaction_id, kindChanged ? 1 : 0);
+}
+
+/** F4: the nearest category of the other scope, by name, for Review's suggestion. Never applied for you. */
+export const SCOPE_SUGGESTIONS: Record<string, string> = {
+  // business → personal
+  'Meals': 'Dining out', 'Travel': 'Transport', 'Car & truck': 'Transport', 'Insurance': 'Personal insurance',
+  'Interest & bank fees': 'Interest and fees', 'Rent or lease': 'Housing', 'Utilities': 'Home utilities', 'Taxes & licenses': 'Taxes and reserves',
+  'Software & subscriptions': 'Subscriptions', 'Supplies': 'Household essentials', 'Repairs & maintenance': 'Housing',
+  'Sales / revenue': 'Personal income', 'Other income': 'Personal income',
+  // personal → business
+  'Dining out': 'Meals', 'Transport': 'Travel', 'Personal insurance': 'Insurance', 'Interest and fees': 'Interest & bank fees',
+  'Housing': 'Rent or lease', 'Home utilities': 'Utilities', 'Taxes and reserves': 'Taxes & licenses', 'Subscriptions': 'Software & subscriptions',
+  'Household essentials': 'Supplies', 'Personal income': 'Other income',
+};
+/** The suggested category for a row in Review's list, or the catch-all of its use and kind. */
+export function scopeSuggestion(row: Pick<TxnRow, 'use' | 'category_id'>, cats: Category[]): Category | null {
+  const cur = cats.find((c) => c.id === row.category_id);
+  if (!cur || row.use === 'undecided') return null;
+  const live = cats.filter((c) => c.scope === row.use && c.kind === cur.kind && !c.archived);
+  const named = SCOPE_SUGGESTIONS[cur.name];
+  const fallback = row.use === 'personal' ? (cur.kind === 'income' ? 'Personal income' : 'Other personal') : cur.kind === 'income' ? 'Other income' : 'Other expense';
+  return live.find((c) => c.name === named) ?? live.find((c) => c.name === fallback) ?? null;
 }
 
 /** Which types fit a row: money in or money out, and whether it's a transfer. */
@@ -1612,6 +1725,11 @@ async function insertEntry(db: LedgerDb, key: string, account_id: string, e: Man
   category_id: number | null, category_source: string | null): Promise<string> {
   const a = await manualAccount(db, account_id);
   const use: Use = e.use ?? (a.default_use === 'ask' ? 'undecided' : a.default_use);
+  if (category_id != null) {
+    const c = await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', category_id);
+    if (!c) throw new Error('That category is gone.');
+    if (!categoryFits(use, c)) throw new Error(c.scope === 'business' ? 'That’s a business category. This entry is personal.' : 'That’s a personal category. This entry is business.');
+  }
   const code = a.currency_code ?? 'USD';
   const id = await newId(db);
   await db.run(
@@ -1747,25 +1865,29 @@ export async function planRules(
   db: LedgerDb,
   opts: { extraRule?: { match_text: string; category_id: number | null } } = {},
 ): Promise<{ plan: RulePlanEntry[]; extraLost: string[] }> {
-  const saved = await db.all<{ id: number; match_text: string; category_id: number; priority: number }>(
-    'SELECT id, match_text, category_id, priority FROM rules ORDER BY priority DESC, id DESC');
-  type R = { id: number | null; text: string; category_id: number | null; priority: number };
-  const list: R[] = saved.map((x) => ({ id: x.id, text: asciiLower(x.match_text), category_id: x.category_id, priority: x.priority }));
+  const saved = await db.all<{ id: number; match_text: string; category_id: number; priority: number; scope: CategoryScope; kind: CategoryKind; archived: number }>(
+    `SELECT r.id, r.match_text, r.category_id, r.priority, c.scope, c.kind, c.archived FROM rules r JOIN categories c ON c.id = r.category_id
+      ORDER BY r.priority DESC, r.id DESC`);
+  type R = { id: number | null; text: string; category_id: number | null; priority: number; cat: Pick<Category, 'scope' | 'kind'> | null; archived: boolean };
+  const list: R[] = saved.map((x) => ({ id: x.id, text: asciiLower(x.match_text), category_id: x.category_id, priority: x.priority, cat: x, archived: x.archived === 1 }));
   const extraText = opts.extraRule?.match_text.trim();
   if (extraText) {
-    const extra: R = { id: null, text: asciiLower(extraText), category_id: opts.extraRule!.category_id, priority: 0 };
+    const ec = opts.extraRule!.category_id;
+    const cat = ec == null || ec < 0 ? null : await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', ec);
+    const extra: R = { id: null, text: asciiLower(extraText), category_id: ec, priority: 0, cat, archived: false };
     // Newest at its priority: before every saved rule of the same or lower priority.
     const at = list.findIndex((x) => x.priority <= 0);
     list.splice(at < 0 ? list.length : at, 0, extra);
   }
-  const rows = await db.all<{ transaction_id: string; text: string }>(
-    `SELECT t.transaction_id, COALESCE(t.merchant, '') || ' ' || COALESCE(t.description, '') AS text
+  const rows = await db.all<{ transaction_id: string; text: string; use: Use }>(
+    `SELECT t.transaction_id, COALESCE(t.merchant, '') || ' ' || COALESCE(t.description, '') AS text, t.use
        FROM transactions t ${DUP_JOIN} WHERE ${AUTO_ELIGIBLE} ORDER BY t.transaction_id`);
   const plan: RulePlanEntry[] = [];
   const extraLost: string[] = [];
   for (const row of rows) {
     const text = asciiLower(row.text);
-    const matches = list.filter((x) => x.text && text.includes(x.text));
+    // F4: a rule never crosses scopes or fills in an archived category; the next rule that fits can.
+    const matches = list.filter((x) => x.text && text.includes(x.text) && !x.archived && (!x.cat || categoryFits(row.use, x.cat)));
     if (!matches.length) continue;
     const win = matches[0];
     if (win.id === null && win.category_id == null) continue;
@@ -2022,16 +2144,18 @@ export function plaidCategoryName(code: string | null): string | null {
 
 /** Fills uncategorized transactions from Plaid's guess. Never overrides a choice already made. */
 export async function applyPlaidCategories(db: LedgerDb): Promise<number> {
-  const cats = await db.all<{ id: number; name: string; kind: CategoryKind }>('SELECT id, name, kind FROM categories');
+  // The map names business categories; a personal row is never given one (F4).
+  const cats = await db.all<{ id: number; name: string; kind: CategoryKind; scope: CategoryScope }>(
+    "SELECT id, name, kind, scope FROM categories WHERE scope = 'business' AND archived = 0");
   const byName = new Map(cats.map((c) => [c.name, c]));
-  const rows = await db.all<{ transaction_id: string; amount_cents: number; plaid_primary: string | null; plaid_detailed: string | null }>(
-    `SELECT t.transaction_id, t.amount_cents, t.plaid_primary, t.plaid_detailed FROM transactions t ${DUP_JOIN}
+  const rows = await db.all<{ transaction_id: string; amount_cents: number; plaid_primary: string | null; plaid_detailed: string | null; use: Use }>(
+    `SELECT t.transaction_id, t.amount_cents, t.plaid_primary, t.plaid_detailed, t.use FROM transactions t ${DUP_JOIN}
       WHERE ${AUTO_ELIGIBLE} AND (t.plaid_detailed IS NOT NULL OR t.plaid_primary IS NOT NULL)`,
   );
   let n = 0;
   for (const r of rows) {
     const c = byName.get(plaidCategoryName(r.plaid_detailed ?? r.plaid_primary) ?? '');
-    if (!c || (c.kind === 'income' && r.amount_cents >= 0)) continue;
+    if (!c || (c.kind === 'income' && r.amount_cents >= 0) || !categoryFits(r.use, c)) continue;
     await db.run("UPDATE transactions SET category_id = ?, category_source = 'plaid' WHERE transaction_id = ? AND category_id IS NULL", c.id, r.transaction_id);
     n++;
   }
