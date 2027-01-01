@@ -4,11 +4,12 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { UpdateState } from '../main';
 import type {
   AccountSuggestion, AccountUse, AssessmentRow, AutoSortResult, BankRow, Category, CategoryKind, CurrencyGroup, CurrencyRequest,
-  DayTotals, DuplicateAction, Freshness, Pnl, RefundLink, Rule, RulePreview, SyncSummary, TransferLink, TxnFilter, TxnRow, Use,
+  DayTotals, DuplicateAction, Freshness, ManualAccount, ManualAccountInput, ManualEntryInput, Pnl, RefundLink, Rule, RulePreview, SyncSummary, TransferLink, TxnFilter, TxnRow, Use,
   UseReview, UseReviewPreview, UseReviewRequest,
 } from '../../../shared/ledger';
 
 type ReviewCounts = Awaited<ReturnType<typeof import('../../../shared/ledger').reviewCounts>>;
+type ManualEntryEdit = Parameters<typeof import('../../../shared/ledger').updateManualEntry>[2];
 type AccountChoice = Awaited<ReturnType<typeof import('../../../shared/ledger').allAccounts>>[number];
 
 const call = <T,>(channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args) as Promise<T>;
@@ -64,6 +65,14 @@ const foxrain = {
   confirmCurrency: (r: CurrencyRequest & { code: string }) => call<number>('ledger:confirmCurrency', r),
   currencyAssessment: () => call<AssessmentRow[]>('ledger:currencyAssessment'),
   markAssessmentSeen: () => call<void>('ledger:markAssessmentSeen'),
+
+  manualAccounts: () => call<ManualAccount[]>('manual:accounts'),
+  addManualAccount: (a: ManualAccountInput) => call<string>('manual:addAccount', a),
+  updateManualAccount: (id: string, a: ManualAccountInput) => call<void>('manual:updateAccount', id, a),
+  removeManualAccount: (id: string) => call<void>('manual:removeAccount', id),
+  addManualEntry: (e: ManualEntryInput) => call<string>('manual:addEntry', e),
+  updateManualEntry: (id: string, e: ManualEntryEdit) => call<void>('manual:updateEntry', id, e),
+  deleteManualEntry: (id: string) => call<void>('manual:deleteEntry', id),
 
   rules: () => call<Rule[]>('rules:list'),
   addRule: (text: string, categoryId: number) => call<number>('rules:add', text, categoryId),

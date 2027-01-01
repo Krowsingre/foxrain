@@ -5,7 +5,8 @@ import {
   ActivityIndicator, Alert, FlatList, Pressable, ScrollView, Share, Switch, Text, TextInput, View,
 } from 'react-native';
 import type {
-  AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness, Pnl,
+  AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness,
+  ManualAccount, ManualAccountKind, Pnl,
   RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, Use, UseReview, UseReviewPreview,
 } from '../../shared/ledger';
 import { autoSortText, freshnessText, provisionalText } from '../../shared/ledger';
@@ -13,6 +14,7 @@ import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
+  MANUAL_KIND_LABEL, entryKey, parseCents,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -202,6 +204,7 @@ export function LedgerPage({ ctx }: { ctx: Ctx }) {
   const [use, setUse] = useState<'all' | 'business' | 'personal'>('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
+  const [adding, setAdding] = useState(false);
   const { pnl, days } = usePnl(ctx);
   const [fresh, setFresh] = useState<Freshness | null>(null);
   useEffect(() => { books.freshness().then(setFresh).catch(() => setFresh(null)); }, [ctx.version]);
@@ -217,13 +220,15 @@ export function LedgerPage({ ctx }: { ctx: Ctx }) {
     scope.search && `“${scope.search}”`,
     catName,
     scope.reportOnly && 'In profit and loss',
-    (scope.accountId || scope.itemId) && 'One bank',
+    scope.itemId && 'One bank',
+    scope.accountId && 'One account',
   ].filter(Boolean) as string[];
 
   const header = (
     <>
       <PageHead ctx={ctx} title="Transactions" sub="All accounts" />
       {fresh && <Btn kind="link" label={freshnessText(fresh)} onPress={() => ctx.go('banks')} style={{ alignSelf: 'flex-start' }} />}
+      <Btn icon="add" label="Add entry" onPress={() => setAdding(true)} style={{ alignSelf: 'flex-start', marginTop: 8 }} />
       <Summary ctx={ctx} pnl={pnl} days={days} />
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, marginBottom: 10 }}>
         <Tabs items={[{ id: 'all', label: 'All' }, { id: 'business', label: 'Business' }, { id: 'personal', label: 'Personal' }]} value={use} onChange={setUse} />
@@ -249,10 +254,12 @@ export function LedgerPage({ ctx }: { ctx: Ctx }) {
             <View style={{ alignItems: 'center', gap: 12 }}>
               <P quiet>No transactions in {ctx.period.label}.</P>
               <Btn kind="primary" icon="add" label="Link bank" onPress={ctx.linkBank} />
+              <Btn icon="add" label="Add manual account" onPress={() => ctx.go('banks')} />
             </View>
           )
         }
       />
+      <EntrySheet ctx={ctx} open={adding} onClose={() => setAdding(false)} />
       <FiltersSheet ctx={ctx} open={filtersOpen} onClose={() => setFiltersOpen(false)} showDuplicates={showDuplicates} setShowDuplicates={setShowDuplicates} />
     </>
   );
@@ -263,14 +270,17 @@ function FiltersSheet({ ctx, open, onClose, showDuplicates, setShowDuplicates }:
 }) {
   const [search, setSearch] = useState(ctx.scope.search ?? '');
   const [banks, setBanks] = useState<BankRow[]>([]);
+  const [manual, setManual] = useState<ManualAccount[]>([]);
   useEffect(() => {
     if (open) {
       setSearch(ctx.scope.search ?? '');
       books.banks().then(setBanks).catch(() => setBanks([]));
+      books.manualAccounts().then(setManual).catch(() => setManual([]));
     }
   }, [open, ctx.scope.search]);
   const accountOptions: { value: string; label: string; group?: string }[] = [{ value: '', label: 'All accounts' }];
   for (const b of banks) for (const a of b.account_list) accountOptions.push({ value: a.account_id, label: accountLabel({ account_name: a.name, account_mask: a.mask }), group: b.institution_name ?? 'Bank' });
+  for (const a of manual) accountOptions.push({ value: a.account_id, label: a.name, group: 'Manual accounts' });
   return (
     <Sheet visible={open} title="Filters" onClose={onClose}>
       <Text style={s.label}>Search</Text>
@@ -694,11 +704,19 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
   const [reviewing, setReviewing] = useState<{ account_id: string; label: string } | null>(null);
   const [fresh, setFresh] = useState<Freshness | null>(null);
   const [suggestions, setSuggestions] = useState<AccountSuggestion[]>([]);
+  const [manual, setManual] = useState<ManualAccount[]>([]);
+  const [editing, setEditing] = useState<ManualAccount | 'new' | null>(null);
   useEffect(() => {
     books.banks().then(setBanks).catch(() => setBanks([]));
     books.freshness().then(setFresh).catch(() => setFresh(null));
     books.accountSuggestions().then(setSuggestions).catch(() => setSuggestions([]));
+    books.manualAccounts().then(setManual).catch(() => setManual([]));
   }, [ctx.version]);
+  const removeManual = (a: ManualAccount) =>
+    Alert.alert(`Remove ${a.name}?`, 'This account has no transactions.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: () => ctx.run('', async () => { await books.removeManualAccount(a.account_id); await ctx.refresh(); ctx.toast(`Removed ${a.name}`); }) },
+    ]);
   const stale = new Set(fresh?.needsAttention.map((b) => b.item_id));
   const answer = (sg: AccountSuggestion, d: 'same' | 'different') => ctx.run('', async () => {
     await books.decideAccounts(sg.a.account_id, sg.b.account_id, d);
@@ -719,6 +737,7 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
         <Btn kind="primary" icon="add" label="Link bank" onPress={ctx.linkBank} style={{ flex: 1 }} />
         <Btn icon="sync" label="Sync all" onPress={ctx.sync} disabled={!banks?.length} style={{ flex: 1 }} />
       </View>
+      <Btn icon="add" label="Add manual account" onPress={() => setEditing('new')} style={{ marginTop: 10 }} />
       {banks == null ? <ActivityIndicator style={{ marginTop: 30 }} /> : banks.length === 0 ? (
         <P quiet style={{ marginTop: 24 }}>No banks linked yet.</P>
       ) : (
@@ -778,9 +797,179 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
           </View>
         </View>
       ))}
+      {manual.length > 0 && (
+        <View style={s.box}>
+          <Text style={[s.h3, { paddingTop: 14 }]}>Manual accounts</Text>
+          {manual.map((a, i) => (
+            <View key={a.account_id} style={[{ paddingVertical: 14, gap: 10 }, i > 0 && s.lineSep]}>
+              <View>
+                <Text style={s.h3}>{a.name}</Text>
+                <P small>
+                  {MANUAL_KIND_LABEL[a.kind]}{a.currency_code !== 'USD' ? ` · ${a.currency_code}` : ''} · {a.transactions} {a.transactions === 1 ? 'transaction' : 'transactions'}
+                  {a.balance_cents != null ? ` · Balance ${money(a.balance_cents)}` : ''}
+                </P>
+                {a.opening_balance_cents != null && <P small>Opening balance {money(a.opening_balance_cents)} on {longDate(a.opening_balance_date!)}</P>}
+                <P small>Never synced</P>
+              </View>
+              <Choice<AccountUse> label={`New transactions on ${a.name}`} value={a.default_use}
+                options={(['business', 'personal', 'ask'] as const).map((u) => ({ value: u, label: ACCOUNT_USE_LABEL[u] }))}
+                onChange={(u) => ctx.run('', async () => { await books.setDefaultUse(a.account_id, u); await ctx.refresh(); ctx.toast(`New transactions: ${ACCOUNT_USE_LABEL[u]}`); })} />
+              <Btn kind="link" label="Review past transactions for this account" onPress={() => setReviewing({ account_id: a.account_id, label: a.name })} />
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <Btn label="Edit" style={{ flex: 1 }} onPress={() => setEditing(a)} />
+                <Btn label="View ledger" style={{ flex: 1.4 }} onPress={() => ctx.go('ledger', { accountId: a.account_id })} />
+                {a.transactions === 0 && <Btn label="Remove" style={{ flex: 1.2 }} onPress={() => removeManual(a)} />}
+              </View>
+            </View>
+          ))}
+        </View>
+      )}
       <P quiet style={{ marginTop: 18 }}>Each device keeps its own books. Changes made here don’t reach Windows.</P>
       <UseReviewSheet ctx={ctx} account={reviewing} onClose={() => setReviewing(null)} />
+      {editing && <ManualAccountSheet ctx={ctx} account={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
     </ScrollView>
+  );
+}
+
+/** Add or edit an account you keep by hand (1C). It is never synced. */
+function ManualAccountSheet({ ctx, account, onClose }: { ctx: Ctx; account: ManualAccount | null; onClose: () => void }) {
+  const [name, setName] = useState(account?.name ?? '');
+  const [kind, setKind] = useState<ManualAccountKind>(account?.kind ?? 'cash');
+  const [currency, setCurrency] = useState(account?.currency_code ?? 'USD');
+  const [opening, setOpening] = useState(account?.opening_balance_cents != null ? (account.opening_balance_cents / 100).toFixed(2) : '');
+  const [openingDate, setOpeningDate] = useState(account?.opening_balance_date ?? new Date().toISOString().slice(0, 10));
+  const [use, setUse] = useState<AccountUse>(account?.default_use ?? 'ask');
+  const save = () => ctx.run('', async () => {
+    const cents = opening.trim() === '' ? null : parseCents(opening);
+    if (opening.trim() !== '' && cents == null) throw new Error('Opening balance is not an amount.');
+    const input = { name, kind, currency_code: currency, opening_balance_cents: cents, opening_balance_date: cents == null ? null : openingDate, default_use: use };
+    if (account) await books.updateManualAccount(account.account_id, input);
+    else await books.addManualAccount(input);
+    onClose();
+    await ctx.refresh();
+    ctx.toast(account ? 'Changes saved' : `Added ${name.trim()}`);
+  });
+  return (
+    <Sheet visible title={account ? `Edit ${account.name}` : 'Add manual account'} onClose={onClose}>
+      <Text style={s.label}>Name</Text>
+      <TextInput style={s.input} value={name} onChangeText={setName} accessibilityLabel="Name" />
+      <Choice<ManualAccountKind> label="Type" value={kind} options={(['cash', 'bank', 'card'] as const).map((k) => ({ value: k, label: MANUAL_KIND_LABEL[k] }))} onChange={setKind} />
+      {!account && (
+        <>
+          <Text style={s.label}>Currency</Text>
+          <TextInput style={s.input} value={currency} maxLength={3} autoCapitalize="characters" onChangeText={(t) => setCurrency(t.toUpperCase())} accessibilityLabel="Currency" />
+        </>
+      )}
+      <Text style={s.label}>Opening balance</Text>
+      <TextInput style={s.input} value={opening} onChangeText={setOpening} keyboardType="numbers-and-punctuation" placeholder="None" placeholderTextColor={C.muted} accessibilityLabel="Opening balance" />
+      {opening.trim() !== '' && (
+        <>
+          <Text style={s.label}>Opening balance date</Text>
+          <TextInput style={s.input} value={openingDate} onChangeText={setOpeningDate} placeholder="YYYY-MM-DD" placeholderTextColor={C.muted} accessibilityLabel="Opening balance date" />
+        </>
+      )}
+      <Choice<AccountUse> label="New transactions" value={use} options={(['business', 'personal', 'ask'] as const).map((u) => ({ value: u, label: ACCOUNT_USE_LABEL[u] }))} onChange={setUse} />
+      <Btn kind="primary" label={account ? 'Save changes' : 'Add account'} style={{ marginTop: 20 }} onPress={save} />
+    </Sheet>
+  );
+}
+
+/** Add an entry to a manual account (1C): income, a purchase, a deposit, a withdrawal or a transfer. */
+function EntrySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClose: () => void }) {
+  const [accounts, setAccounts] = useState<ManualAccount[] | null>(null);
+  const [key, setKey] = useState(entryKey);
+  const [account, setAccount] = useState('');
+  const [direction, setDirection] = useState<'out' | 'in'>('out');
+  const [date, setDate] = useState('');
+  const [amount, setAmount] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<number | null>(null);
+  const [other, setOther] = useState('');
+  const [use, setUse] = useState<Use | ''>('');
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    setKey(entryKey());
+    setDirection('out');
+    setDate(new Date().toISOString().slice(0, 10));
+    setAmount('');
+    setDescription('');
+    setCategory(null);
+    setOther('');
+    setUse('');
+    setNote('');
+    books.manualAccounts().then((a) => { setAccounts(a); setAccount(a[0]?.account_id ?? ''); }).catch(() => setAccounts([]));
+  }, [open]);
+  if (!open) return null;
+  if (accounts && accounts.length === 0) {
+    return (
+      <Sheet visible title="Add entry" onClose={onClose}>
+        <P quiet>No manual accounts yet.</P>
+        <Btn kind="primary" label="Add manual account" style={{ marginTop: 16 }} onPress={() => { onClose(); ctx.go('banks'); }} />
+      </Sheet>
+    );
+  }
+  const save = () => ctx.run('', async () => {
+    const cents = parseCents(amount);
+    if (cents == null || cents <= 0) throw new Error('Amount must be more than 0.');
+    await books.addManualEntry({
+      entry_key: key, account_id: account, date, amount_cents: cents, direction, description,
+      category_id: other ? null : category, use: use || undefined, note: note || null, transfer_account_id: other || null,
+    });
+    onClose();
+    await ctx.refresh();
+    ctx.toast('Entry added');
+  });
+  const choices = accounts ?? [];
+  return (
+    <Sheet visible title="Add entry" onClose={onClose}>
+      <Choice<string> label="Account" value={account} options={choices.map((a) => ({ value: a.account_id, label: a.name }))} onChange={setAccount} />
+      <View style={{ marginTop: 12 }}>
+        <Tabs items={[{ id: 'out', label: 'Money out' }, { id: 'in', label: 'Money in' }]} value={direction} onChange={setDirection} />
+      </View>
+      <Text style={s.label}>Date</Text>
+      <TextInput style={s.input} value={date} onChangeText={setDate} placeholder="YYYY-MM-DD" placeholderTextColor={C.muted} accessibilityLabel="Date" />
+      <Text style={s.label}>Amount</Text>
+      <TextInput style={s.input} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" accessibilityLabel="Amount" />
+      <Text style={s.label}>Description</Text>
+      <TextInput style={s.input} value={description} onChangeText={setDescription} accessibilityLabel="Description" />
+      <Choice<string> label={direction === 'out' ? 'Transfer to' : 'Transfer from'} value={other}
+        options={[{ value: '', label: 'Not a transfer' }, ...choices.filter((a) => a.account_id !== account).map((a) => ({ value: a.account_id, label: a.name }))]} onChange={setOther} />
+      {!other && <Choice label="Category" value={category} options={[{ value: null, label: 'Uncategorized' }, ...categoryOptions(ctx.categories)]} onChange={setCategory} />}
+      <Choice<string> label="Use" value={use} options={[{ value: '', label: 'Account default' }, ...(['business', 'personal', 'undecided'] as const).map((u) => ({ value: u, label: USE_LABEL[u] }))]}
+        onChange={(v) => setUse(v as Use | '')} />
+      <Text style={s.label}>Note</Text>
+      <TextInput style={s.input} value={note} onChangeText={setNote} accessibilityLabel="Note" />
+      <Btn kind="primary" label="Add entry" style={{ marginTop: 20 }} onPress={save} />
+    </Sheet>
+  );
+}
+
+/** Correct the date, amount or description of an entry you added. */
+function EntryEditSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () => void }) {
+  const [direction, setDirection] = useState<'out' | 'in'>(row.amount_cents > 0 ? 'out' : 'in');
+  const [date, setDate] = useState(row.date);
+  const [amount, setAmount] = useState((Math.abs(row.amount_cents) / 100).toFixed(2));
+  const [description, setDescription] = useState(row.description ?? '');
+  const save = () => ctx.run('', async () => {
+    const cents = parseCents(amount);
+    if (cents == null || cents <= 0) throw new Error('Amount must be more than 0.');
+    await books.updateManualEntry(row.transaction_id, { date, amount_cents: cents, direction, description });
+    onClose();
+    await ctx.refresh();
+    ctx.toast('Changes saved');
+  });
+  return (
+    <Sheet visible title="Edit entry" onClose={onClose}>
+      <Tabs items={[{ id: 'out', label: 'Money out' }, { id: 'in', label: 'Money in' }]} value={direction} onChange={setDirection} />
+      <Text style={s.label}>Date</Text>
+      <TextInput style={s.input} value={date} onChangeText={setDate} placeholder="YYYY-MM-DD" placeholderTextColor={C.muted} accessibilityLabel="Date" />
+      <Text style={s.label}>Amount</Text>
+      <TextInput style={s.input} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" accessibilityLabel="Amount" />
+      <Text style={s.label}>Description</Text>
+      <TextInput style={s.input} value={description} onChangeText={setDescription} accessibilityLabel="Description" />
+      <Btn kind="primary" label="Save changes" style={{ marginTop: 20 }} onPress={save} />
+    </Sheet>
   );
 }
 
@@ -851,8 +1040,10 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
   const [note, setNote] = useState('');
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
+  const [editing, setEditing] = useState(false);
   useEffect(() => {
     if (!row) return;
+    setEditing(false);
     setCategory(row.category_id);
     setUse(row.use);
     setNote(row.note ?? '');
@@ -895,7 +1086,19 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
     await ctx.refresh();
     ctx.toast('Rules and auto sort can choose');
   });
-  const detail = (r: TxnRow) => `${longDate(r.date)} · ${accountLabel(r)}${r.institution_name ? ` · ${r.institution_name}` : ''} · ${r.pending ? 'Pending' : 'Posted'}`;
+  const detail = (r: TxnRow) =>
+    `${longDate(r.date)} · ${accountLabel(r)}${r.institution_name ? ` · ${r.institution_name}` : ''} · ${r.origin === 'manual' ? 'Added by you' : r.pending ? 'Pending' : 'Posted'}`;
+  const remove = () =>
+    Alert.alert(`Delete ${name}?`, 'Deletes this entry, its category and note from this iPhone. This can’t be undone.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete entry', style: 'destructive', onPress: () => ctx.run('', async () => {
+        await books.deleteManualEntry(row.transaction_id);
+        onClose();
+        await ctx.refresh();
+        ctx.toast('Entry deleted');
+      }) },
+    ]);
+  if (editing) return <EntryEditSheet ctx={ctx} row={row} onClose={onClose} />;
 
   return (
     <Sheet visible title={name} onClose={onClose}>
@@ -934,6 +1137,12 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
         <>
           <Btn kind="primary" label="Save" style={{ marginTop: 20 }} onPress={save} />
           {dv?.actions.map((a) => <Btn key={a.action} label={a.label} style={{ marginTop: 10 }} onPress={() => decide(a.action, a.done)} />)}
+          {row.origin === 'manual' && (
+            <>
+              <Btn label="Edit date, amount or description" style={{ marginTop: 10 }} onPress={() => setEditing(true)} />
+              <Btn label="Delete entry" style={{ marginTop: 10 }} onPress={remove} />
+            </>
+          )}
         </>
       )}
     </Sheet>

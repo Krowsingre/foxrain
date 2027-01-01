@@ -244,6 +244,16 @@ function handlers() {
   ipcMain.handle('ledger:currencyAssessment', async () => ledger.currencyAssessment(await getDb()));
   ipcMain.handle('ledger:markAssessmentSeen', async () => ledger.markAssessmentSeen(await getWritableDb()));
 
+  // Phase 1C: accounts and entries you keep by hand. None of these need the server.
+  ipcMain.handle('manual:accounts', async () => ledger.manualAccounts(await getDb()));
+  ipcMain.handle('manual:addAccount', async (_e, a: ledger.ManualAccountInput) => ledger.addManualAccount(await getWritableDb(), a));
+  ipcMain.handle('manual:updateAccount', async (_e, id: string, a: ledger.ManualAccountInput) => ledger.updateManualAccount(await getWritableDb(), id, a));
+  ipcMain.handle('manual:removeAccount', async (_e, id: string) => ledger.removeManualAccount(await getWritableDb(), id));
+  ipcMain.handle('manual:addEntry', async (_e, e: ledger.ManualEntryInput) => ledger.addManualEntry(await getWritableDb(), e));
+  ipcMain.handle('manual:updateEntry', async (_e, id: string, e: Parameters<typeof ledger.updateManualEntry>[2]) =>
+    ledger.updateManualEntry(await getWritableDb(), id, e));
+  ipcMain.handle('manual:deleteEntry', async (_e, id: string) => ledger.deleteManualEntry(await getWritableDb(), id));
+
   ipcMain.handle('rules:list', async () => ledger.rules(await getDb()));
   ipcMain.handle('rules:add', async (_e, text: string, categoryId: number) => ledger.addRule(await getWritableDb(), text, categoryId));
   ipcMain.handle('rules:delete', async (_e, id: number) => ledger.deleteRule(await getWritableDb(), id));

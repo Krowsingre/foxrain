@@ -213,7 +213,15 @@ CREATE TABLE IF NOT EXISTS accounts (
   ledger_account_id      INTEGER REFERENCES ledger_accounts(id),
   persistent_account_id  TEXT,
   -- Use for transactions that arrive after it's set (1B.1). New links ask.
-  default_use            TEXT NOT NULL DEFAULT 'ask' CHECK (default_use IN ('business', 'personal', 'ask'))
+  default_use            TEXT NOT NULL DEFAULT 'ask' CHECK (default_use IN ('business', 'personal', 'ask')),
+  -- 1C: an account you keep by hand belongs to the local item MANUAL_ITEM, never synced.
+  source                 TEXT NOT NULL DEFAULT 'bank' CHECK (source IN ('bank', 'manual')),
+  kind                   TEXT,               -- manual accounts: 'cash', 'bank' or 'card'
+  currency_code          TEXT,               -- manual accounts: the currency you chose
+  opening_balance_cents  INTEGER,            -- manual accounts: money in the account on opening_balance_date
+  opening_balance_date   TEXT,
+  opening_balance_source TEXT,               -- 'you'
+  created_at             TEXT
 );
 
 -- Your answer to "may be linked twice". plaid_account_a < plaid_account_b.
@@ -261,7 +269,10 @@ CREATE TABLE IF NOT EXISTS transactions (
   currency_state   TEXT NOT NULL DEFAULT 'backfill_pending'
                    CHECK (currency_state IN ('confirmed_usd', 'confirmed_foreign', 'unknown', 'backfill_pending', 'backfill_failed')),
   currency_source  TEXT,               -- 'plaid' or 'you'
-  currency_confirmed_at TEXT
+  currency_confirmed_at TEXT,
+  -- 1C: 'bank' or 'manual'. A manual entry's entry_key makes a repeated save a no-op.
+  origin           TEXT NOT NULL DEFAULT 'bank' CHECK (origin IN ('bank', 'manual')),
+  entry_key        TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(date);
 
@@ -318,6 +329,9 @@ CREATE TABLE IF NOT EXISTS ledger_meta (
 );
 ${SCHEMA_V4_TABLES}`;
 
+/** The item that manual accounts belong to. It is never synced, listed as a bank, or removed. */
+export const MANUAL_ITEM = 'manual';
+
 export const toCents = (amount: number) => Math.round(amount * 100);
 
 export type DuplicateStatus = 'none' | 'possible' | 'confirmed_copy' | 'both_real' | 'legacy_both_real' | 'orphaned';
@@ -353,6 +367,8 @@ export type TxnRow = {
   decision_source: string | null;
   /** The other row your decision names; the one to compare against when reconfirming. */
   decision_other: string | null;
+  /** 'bank' or 'manual' (an entry you added by hand, 1C). */
+  origin: 'bank' | 'manual';
 };
 
 export type Use = 'business' | 'personal' | 'undecided';
@@ -536,7 +552,7 @@ const TXN_COLUMNS = `t.transaction_id, t.date, t.amount_cents, t.merchant, t.des
             t.category_id, t.category_source, t.is_business, t.use, t.use_source, t.currency_code, t.currency_state,
             t.note, t.duplicate_of,
             CASE WHEN ${CONFIRMED_COPY} THEN 1 ELSE 0 END AS duplicate_confirmed,
-            ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source, d.other_transaction_id AS decision_other`;
+            ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source, d.other_transaction_id AS decision_other, t.origin`;
 
 export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]> {
   const { sql, params } = filterSql(f);
@@ -710,7 +726,8 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(account_id) DO UPDATE SET name = excluded.name,
                current_balance_cents = excluded.current_balance_cents,
-               persistent_account_id = COALESCE(excluded.persistent_account_id, accounts.persistent_account_id)`,
+               persistent_account_id = COALESCE(excluded.persistent_account_id, accounts.persistent_account_id)
+             WHERE accounts.source = 'bank'`,
             a.account_id, item_id, a.name, a.type, a.subtype, a.mask,
             a.balances.current == null ? null : toCents(a.balances.current),
             a.persistent_account_id ?? null,
@@ -737,7 +754,8 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
              currency_code = CASE WHEN currency_source = 'you' THEN currency_code ELSE excluded.currency_code END,
              currency_state = CASE WHEN currency_source = 'you' THEN currency_state ELSE excluded.currency_state END,
              currency_confirmed_at = CASE WHEN currency_source = 'you' THEN currency_confirmed_at ELSE excluded.currency_confirmed_at END,
-             currency_source = CASE WHEN currency_source = 'you' THEN 'you' ELSE 'plaid' END`,
+             currency_source = CASE WHEN currency_source = 'you' THEN 'you' ELSE 'plaid' END
+           WHERE transactions.origin = 'bank'`,
           t.transaction_id, t.account_id, t.date, toCents(t.amount),
           t.merchant_name, t.name, t.pending ? 1 : 0,
           t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null,
@@ -753,7 +771,7 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
         // The copy you kept excluded loses the row it repeated: keep your decision,
         // but show its amount as at risk until you answer again (1A.3a).
         await markOrphaned(db, t.transaction_id);
-        await db.run('DELETE FROM transactions WHERE transaction_id = ?', t.transaction_id);
+        await db.run("DELETE FROM transactions WHERE transaction_id = ? AND origin = 'bank'", t.transaction_id);
       }
       changes = upserts.length + removed.length;
       await recheckLinks(db);
@@ -830,6 +848,7 @@ export type SyncSummary = {
 
 /** Syncs one bank and records the outcome on it (shown on Banks). */
 export async function syncBank(db: LedgerDb, api: Api, item_id: string): Promise<number> {
+  if (item_id === MANUAL_ITEM) throw new Error('Manual accounts are never synced.');
   await db.run("UPDATE bank_items SET last_attempt_at = datetime('now') WHERE item_id = ?", item_id);
   let n: number;
   try {
@@ -877,7 +896,7 @@ async function failCurrencyBackfill(db: LedgerDb, item_id: string) {
 
 /** Syncs every bank. One bank failing doesn't stop the others; each keeps its own cursor. */
 export async function syncAll(db: LedgerDb, api: Api): Promise<SyncSummary> {
-  const items = await db.all<{ item_id: string; institution_name: string | null }>('SELECT item_id, institution_name FROM bank_items');
+  const items = await db.all<{ item_id: string; institution_name: string | null }>('SELECT item_id, institution_name FROM bank_items WHERE item_id <> ?', MANUAL_ITEM);
   const summary: SyncSummary = { changes: 0, failed: [] };
   for (const { item_id, institution_name } of items) {
     try {
@@ -948,6 +967,16 @@ export const LEGACY_COLUMNS: [table: string, column: string, type: string][] = [
   ['transactions', 'currency_state', "TEXT NOT NULL DEFAULT 'backfill_pending' CHECK (currency_state IN ('confirmed_usd', 'confirmed_foreign', 'unknown', 'backfill_pending', 'backfill_failed'))"],
   ['transactions', 'currency_source', 'TEXT'],
   ['transactions', 'currency_confirmed_at', 'TEXT'],
+  // Ledger version 5 (1C).
+  ['accounts', 'source', "TEXT NOT NULL DEFAULT 'bank' CHECK (source IN ('bank', 'manual'))"],
+  ['accounts', 'kind', 'TEXT'],
+  ['accounts', 'currency_code', 'TEXT'],
+  ['accounts', 'opening_balance_cents', 'INTEGER'],
+  ['accounts', 'opening_balance_date', 'TEXT'],
+  ['accounts', 'opening_balance_source', 'TEXT'],
+  ['accounts', 'created_at', 'TEXT'],
+  ['transactions', 'origin', "TEXT NOT NULL DEFAULT 'bank' CHECK (origin IN ('bank', 'manual'))"],
+  ['transactions', 'entry_key', 'TEXT'],
 ];
 
 /**
@@ -1032,6 +1061,17 @@ async function upgradeToVersion4(db: LedgerDb) {
   });
 }
 
+/** iPhone only: version 5 (1C) adds the entry-key index. No existing row changes. The local item is written with the first manual account. */
+async function upgradeToVersion5(db: LedgerDb) {
+  await db.exec(MANUAL_INDEXES);
+  const v = await db.get<{ user_version: number }>('PRAGMA user_version');
+  if ((v?.user_version ?? 0) >= 5) return;
+  await db.exec('PRAGMA user_version = 5');
+}
+
+export const MANUAL_INDEXES = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_entry_key ON transactions(entry_key) WHERE entry_key IS NOT NULL;`;
+
 export async function prepareLedger(db: LedgerDb) {
   for (const [table, column, type] of LEGACY_COLUMNS) {
     const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
@@ -1039,6 +1079,7 @@ export async function prepareLedger(db: LedgerDb) {
   }
   await upgradeToVersion3(db);
   await upgradeToVersion4(db);
+  await upgradeToVersion5(db);
   await markDuplicates(db);
   await findTransfers(db);
   await findRefunds(db);
@@ -1121,6 +1162,207 @@ export async function setUse(db: LedgerDb, transaction_id: string, use: Use) {
 
 export async function setNote(db: LedgerDb, transaction_id: string, note: string) {
   await db.run('UPDATE transactions SET note = ? WHERE transaction_id = ?', note.trim() || null, transaction_id);
+}
+
+// ---- manual accounts and entries (1C) ------------------------------------------
+
+export type ManualAccountKind = 'cash' | 'bank' | 'card';
+export type ManualAccountInput = {
+  name: string;
+  kind: ManualAccountKind;
+  /** ISO code; only set when the account is added. Default USD. */
+  currency_code?: string;
+  /** Money in the account at the start of opening_balance_date. It is a starting position, never income. */
+  opening_balance_cents?: number | null;
+  opening_balance_date?: string | null;
+  default_use?: AccountUse;
+};
+export type ManualAccount = {
+  account_id: string; name: string; kind: ManualAccountKind; currency_code: string;
+  opening_balance_cents: number | null; opening_balance_date: string | null; default_use: AccountUse;
+  /** Opening balance plus money in, less money out, from the opening date on. Null without an opening balance. */
+  balance_cents: number | null;
+  transactions: number;
+};
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const newId = async (db: LedgerDb) => `manual-${(await db.get<{ id: string }>('SELECT lower(hex(randomblob(16))) AS id'))!.id}`;
+
+function checkAccountInput(a: ManualAccountInput) {
+  if (!a.name.trim()) throw new Error('Account name is empty.');
+  if (!['cash', 'bank', 'card'].includes(a.kind)) throw new Error('Choose cash, bank or card.');
+  if (a.opening_balance_cents != null && !Number.isInteger(a.opening_balance_cents)) throw new Error('Opening balance is not an amount.');
+  if (a.opening_balance_cents != null && !(a.opening_balance_date && DATE_RE.test(a.opening_balance_date)))
+    throw new Error('An opening balance needs its date.');
+}
+
+/** A local account with no bank link. It is never synced or sent to the server. */
+export async function addManualAccount(db: LedgerDb, a: ManualAccountInput): Promise<string> {
+  checkAccountInput(a);
+  const code = (a.currency_code ?? 'USD').trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) throw new Error('Currency must be a 3-letter code, such as USD.');
+  const id = await newId(db);
+  await db.transaction(async () => {
+    await db.run("INSERT OR IGNORE INTO bank_items (item_id, institution_name) VALUES ('manual', NULL)");
+    await db.run(
+      `INSERT INTO accounts (account_id, item_id, name, type, source, kind, currency_code, default_use,
+                             opening_balance_cents, opening_balance_date, opening_balance_source, created_at)
+       VALUES (?, 'manual', ?, ?, 'manual', ?, ?, ?, ?, ?, ?, datetime('now'))`,
+      id, a.name.trim(), a.kind === 'card' ? 'credit' : 'depository', a.kind, code, a.default_use ?? 'ask',
+      a.opening_balance_cents ?? null, a.opening_balance_cents == null ? null : (a.opening_balance_date ?? null),
+      a.opening_balance_cents == null ? null : 'you');
+    await assignLedgerAccount(db, id);
+  });
+  return id;
+}
+
+/** Name, kind and opening balance of a manual account. The currency stays as it was added. */
+export async function updateManualAccount(db: LedgerDb, account_id: string, a: ManualAccountInput) {
+  checkAccountInput(a);
+  if (!(await db.get("SELECT 1 AS x FROM accounts WHERE account_id = ? AND source = 'manual'", account_id)))
+    throw new Error('Manual account not found.');
+  await db.run(
+    `UPDATE accounts SET name = ?, kind = ?, type = ?, opening_balance_cents = ?, opening_balance_date = ?, opening_balance_source = ?
+      WHERE account_id = ? AND source = 'manual'`,
+    a.name.trim(), a.kind, a.kind === 'card' ? 'credit' : 'depository', a.opening_balance_cents ?? null,
+    a.opening_balance_cents == null ? null : (a.opening_balance_date ?? null), a.opening_balance_cents == null ? null : 'you', account_id);
+  if (a.default_use) await db.run('UPDATE accounts SET default_use = ? WHERE account_id = ?', a.default_use, account_id);
+}
+
+/** Only an account with no entries can be removed, so no history is lost. */
+export async function removeManualAccount(db: LedgerDb, account_id: string) {
+  const n = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE account_id = ?', account_id);
+  if (n!.n > 0) throw new Error('Delete this account’s entries first.');
+  if (!(await db.get("SELECT 1 AS x FROM accounts WHERE account_id = ? AND source = 'manual'", account_id)))
+    throw new Error('Manual account not found.');
+  await db.run('DELETE FROM accounts WHERE account_id = ?', account_id);
+}
+
+export function manualAccounts(db: LedgerDb): Promise<ManualAccount[]> {
+  return db.all<ManualAccount>(
+    `SELECT a.account_id, a.name, a.kind, a.currency_code, a.opening_balance_cents, a.opening_balance_date, a.default_use,
+            CASE WHEN a.opening_balance_cents IS NULL THEN NULL ELSE a.opening_balance_cents -
+              COALESCE((SELECT SUM(t.amount_cents) FROM transactions t WHERE t.account_id = a.account_id AND t.date >= a.opening_balance_date), 0) END
+              AS balance_cents,
+            (SELECT COUNT(*) FROM transactions t WHERE t.account_id = a.account_id) AS transactions
+       FROM accounts a WHERE a.source = 'manual' ORDER BY a.name`);
+}
+
+export type ManualEntryInput = {
+  /** Made once when the form opens; saving the same form twice adds one entry. */
+  entry_key: string;
+  account_id: string;
+  date: string;
+  /** Always positive; direction says which way the money went. */
+  amount_cents: number;
+  direction: 'in' | 'out';
+  description: string;
+  category_id?: number | null;
+  /** Default: the account's default (Ask gives Needs a decision). */
+  use?: Use;
+  note?: string | null;
+  /** A transfer to or from another manual account: that account gets the other side, and the pair is confirmed. */
+  transfer_account_id?: string | null;
+};
+
+function checkEntry(e: Pick<ManualEntryInput, 'date' | 'amount_cents' | 'direction' | 'description'>) {
+  if (!DATE_RE.test(e.date)) throw new Error('Date must be YYYY-MM-DD.');
+  if (!Number.isInteger(e.amount_cents) || e.amount_cents <= 0) throw new Error('Amount must be more than 0.');
+  if (e.direction !== 'in' && e.direction !== 'out') throw new Error('Choose money in or money out.');
+  if (!e.description.trim()) throw new Error('Description is empty.');
+}
+
+async function manualAccount(db: LedgerDb, account_id: string) {
+  const a = await db.get<{ currency_code: string | null; default_use: AccountUse }>(
+    "SELECT currency_code, default_use FROM accounts WHERE account_id = ? AND source = 'manual'", account_id);
+  if (!a) throw new Error('Entries can only be added to a manual account.');
+  return a;
+}
+
+async function insertEntry(db: LedgerDb, key: string, account_id: string, e: ManualEntryInput, signed: number,
+  category_id: number | null, category_source: string | null): Promise<string> {
+  const a = await manualAccount(db, account_id);
+  const use: Use = e.use ?? (a.default_use === 'ask' ? 'undecided' : a.default_use);
+  const code = a.currency_code ?? 'USD';
+  const id = await newId(db);
+  await db.run(
+    `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending,
+                               category_id, category_source, use, use_source, use_decided_at, is_business, note,
+                               currency_code, currency_state, currency_source, currency_confirmed_at, origin, entry_key)
+     VALUES (?, ?, ?, ?, NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'you', datetime('now'), 'manual', ?)`,
+    id, account_id, e.date, signed, e.description.trim(), category_id, category_source,
+    use, e.use ? 'you' : 'account', e.use ? new Date().toISOString() : null, use === 'business' ? 1 : 0, e.note?.trim() || null,
+    code, code === 'USD' ? 'confirmed_usd' : 'confirmed_foreign', key);
+  return id;
+}
+
+/**
+ * Adds an entry you typed: income, a purchase, a deposit, a withdrawal or a transfer.
+ * Repeating a save with the same entry_key returns the first entry and adds nothing.
+ */
+export function addManualEntry(db: LedgerDb, e: ManualEntryInput): Promise<string> {
+  return serialized(async () => {
+    checkEntry(e);
+    if (!e.entry_key) throw new Error('Entry key is missing.');
+    const seen = await db.get<{ transaction_id: string }>('SELECT transaction_id FROM transactions WHERE entry_key = ?', e.entry_key);
+    if (seen) return seen.transaction_id;
+    const signed = e.direction === 'out' ? e.amount_cents : -e.amount_cents;
+    let linkId: number | null = null;
+    let id = '';
+    await db.transaction(async () => {
+      if (e.transfer_account_id) {
+        if (e.transfer_account_id === e.account_id) throw new Error('Choose a different account for the other side.');
+        const cat = await db.get<{ id: number }>('SELECT id FROM categories WHERE name = ?', TRANSFER_CATEGORY);
+        if (!cat) throw new Error(`The category "${TRANSFER_CATEGORY}" is missing.`);
+        const mine = await insertEntry(db, e.entry_key, e.account_id, e, signed, null, null);
+        const other = await insertEntry(db, `${e.entry_key}:other`, e.transfer_account_id, { ...e, note: null }, -signed, null, null);
+        const [out_id, in_id] = signed > 0 ? [mine, other] : [other, mine];
+        await db.run("INSERT INTO transfer_links (out_id, in_id, status, evidence) VALUES (?, ?, 'suggested', 'entered')", out_id, in_id);
+        linkId = (await db.get<{ id: number }>('SELECT id FROM transfer_links WHERE out_id = ? AND in_id = ?', out_id, in_id))!.id;
+        id = mine;
+        return;
+      }
+      const cat = e.category_id ?? null;
+      id = await insertEntry(db, e.entry_key, e.account_id, e, signed, cat, cat == null ? null : 'you');
+    });
+    if (linkId != null) await confirmTransfer(db, linkId);
+    else {
+      await writeRulePlan(db, await planRules(db));
+      await findTransfers(db);
+      await findRefunds(db);
+    }
+    return id;
+  });
+}
+
+/** A correction to an entry you typed. Bank rows can't be edited this way. */
+export function updateManualEntry(db: LedgerDb, transaction_id: string,
+  e: Pick<ManualEntryInput, 'date' | 'amount_cents' | 'direction' | 'description'>): Promise<void> {
+  return serialized(async () => {
+    checkEntry(e);
+    if (!(await db.get("SELECT 1 AS x FROM transactions WHERE transaction_id = ? AND origin = 'manual'", transaction_id)))
+      throw new Error('Only entries you added can be changed.');
+    await db.run(
+      'UPDATE transactions SET date = ?, amount_cents = ?, description = ? WHERE transaction_id = ?',
+      e.date, e.direction === 'out' ? e.amount_cents : -e.amount_cents, e.description.trim(), transaction_id);
+    await recheckLinks(db);
+    await findTransfers(db);
+    await findRefunds(db);
+  });
+}
+
+/** Deletes an entry you typed, with its splits and receipts. A transfer it was part of goes back to Review. */
+export function deleteManualEntry(db: LedgerDb, transaction_id: string): Promise<void> {
+  return serialized(() => db.transaction(async () => {
+    const row = await db.get<{ origin: string }>('SELECT origin FROM transactions WHERE transaction_id = ?', transaction_id);
+    if (row?.origin !== 'manual') throw new Error('Only entries you added can be deleted.');
+    await db.run('DELETE FROM transaction_splits WHERE transaction_id = ?', transaction_id);
+    await db.run('DELETE FROM receipts WHERE transaction_id = ?', transaction_id);
+    await db.run('DELETE FROM transactions WHERE transaction_id = ?', transaction_id);
+    await recheckLinks(db);
+    await db.run("DELETE FROM transfer_links WHERE status <> 'confirmed' AND (out_id = ? OR in_id = ?)", transaction_id, transaction_id);
+    await db.run("DELETE FROM refund_links WHERE status <> 'confirmed' AND (refund_id = ? OR purchase_id = ?)", transaction_id, transaction_id);
+  }));
 }
 
 // ---- auto-categorize rules ----------------------------------------------------
@@ -1259,14 +1501,15 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
          FROM transactions t
          JOIN accounts a ON a.account_id = t.account_id
          ${DUP_JOIN}
-        WHERE COALESCE(d.verdict, '') <> 'both_real'
+        WHERE COALESCE(d.verdict, '') <> 'both_real' AND t.origin = 'bank'
        WINDOW w AS (
          PARTITION BY COALESCE(a.ledger_account_id, -1), CASE WHEN a.ledger_account_id IS NULL THEN a.account_id END,
                       t.date, t.amount_cents, COALESCE(t.merchant, ''), COALESCE(t.description, ''), t.pending
          ORDER BY COALESCE(d.verdict, '') = 'copy', t.duplicate_of IS NOT NULL, t.rowid)
      )
      UPDATE transactions
-        SET duplicate_of = (SELECT CASE WHEN n > 1 THEN keep END FROM ranked WHERE ranked.transaction_id = transactions.transaction_id)`,
+        SET duplicate_of = (SELECT CASE WHEN n > 1 THEN keep END FROM ranked WHERE ranked.transaction_id = transactions.transaction_id)
+      WHERE origin = 'bank'`,
   );
   // A copy you confirmed whose pair has changed: keep the decision, ask again.
   await db.run(
@@ -1541,6 +1784,7 @@ export async function autoSort(db: LedgerDb, api: Api | null): Promise<AutoSortR
   await local();
   const stale = await db.all<{ item_id: string }>(
     `SELECT a.item_id FROM transactions t JOIN accounts a ON a.account_id = t.account_id
+      WHERE a.item_id <> '${'manual'}'
       GROUP BY a.item_id HAVING COUNT(t.plaid_detailed) = 0`,
   );
   let refresh: AutoSortResult['refresh'] = 'not-needed';
@@ -1861,7 +2105,7 @@ export async function banks(db: LedgerDb): Promise<BankRow[]> {
     `SELECT b.item_id, b.institution_name, b.linked_at, b.last_sync_at, b.last_error, b.last_attempt_at, b.last_success_at,
             (SELECT COUNT(*) FROM accounts a WHERE a.item_id = b.item_id) AS accounts,
             (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.account_id = t.account_id WHERE a.item_id = b.item_id) AS transactions
-       FROM bank_items b ORDER BY b.linked_at`,
+       FROM bank_items b WHERE b.item_id <> 'manual' ORDER BY b.linked_at`,
   );
   const accts = await db.all<BankAccount & { item_id: string }>('SELECT account_id, item_id, name, mask, type, subtype, default_use FROM accounts ORDER BY name, mask');
   return rows.map((r) => ({ ...r, account_list: accts.filter((a) => a.item_id === r.item_id) }));
@@ -1869,7 +2113,7 @@ export async function banks(db: LedgerDb): Promise<BankRow[]> {
 
 /** When any bank last synced on this device (SQLite UTC time), or null. */
 export async function lastSynced(db: LedgerDb): Promise<string | null> {
-  const r = await db.get<{ t: string | null }>('SELECT MAX(last_success_at) AS t FROM bank_items');
+  const r = await db.get<{ t: string | null }>("SELECT MAX(last_success_at) AS t FROM bank_items WHERE item_id <> 'manual'");
   return r?.t ?? null;
 }
 
@@ -1888,7 +2132,7 @@ const sqliteTime = (t: string) => new Date(t.replace(' ', 'T') + 'Z');
 /** Which banks are current. One bank syncing never makes another look current. */
 export async function freshness(db: LedgerDb, now: Date = new Date()): Promise<Freshness> {
   const rows = await db.all<{ item_id: string; institution_name: string | null; last_success_at: string | null; last_error: string | null }>(
-    'SELECT item_id, institution_name, last_success_at, last_error FROM bank_items ORDER BY linked_at');
+    "SELECT item_id, institution_name, last_success_at, last_error FROM bank_items WHERE item_id <> 'manual' ORDER BY linked_at");
   const limit = now.getTime() - STALE_DAYS * 86_400_000;
   const needsAttention = rows.filter((b) => !b.last_success_at || sqliteTime(b.last_success_at).getTime() < limit);
   return { total: rows.length, updated: rows.length - needsAttention.length, needsAttention };
@@ -1922,7 +2166,7 @@ export async function accountSuggestions(db: LedgerDb): Promise<AccountSuggestio
        FROM accounts x JOIN accounts y ON x.account_id < y.account_id
        JOIN bank_items bx ON bx.item_id = x.item_id
        JOIN bank_items by ON by.item_id = y.item_id
-      WHERE x.item_id <> y.item_id
+      WHERE x.item_id <> y.item_id AND x.source = 'bank' AND y.source = 'bank'
         AND x.name = y.name AND COALESCE(x.mask, '') = COALESCE(y.mask, '')
         AND COALESCE(x.ledger_account_id, -1) <> COALESCE(y.ledger_account_id, -2)
         AND CASE WHEN bx.institution_id IS NOT NULL AND by.institution_id IS NOT NULL
@@ -2202,7 +2446,14 @@ const TRANSFER_CATEGORY = 'Transfer between accounts';
  * also puts both categories back as they were.
  */
 export function decideTransfer(db: LedgerDb, id: number, action: 'confirm' | 'reject'): Promise<void> {
-  return serialized(() => db.transaction(async () => {
+  return serialized(() => decideTransferNow(db, id, action));
+}
+
+/** A transfer you entered between two manual accounts is your answer already. */
+const confirmTransfer = (db: LedgerDb, id: number) => decideTransferNow(db, id, 'confirm');
+
+function decideTransferNow(db: LedgerDb, id: number, action: 'confirm' | 'reject'): Promise<void> {
+  return (db.transaction(async () => {
     const l = await db.get<{ id: number; status: string; out_id: string; in_id: string;
       out_prev_category_id: number | null; out_prev_category_source: string | null; in_prev_category_id: number | null; in_prev_category_source: string | null }>(
       'SELECT * FROM transfer_links WHERE id = ?', id);
@@ -2466,9 +2717,10 @@ export async function markAssessmentSeen(db: LedgerDb) {
 
 /** Accounts for the currency and use pickers, including ones with no recent sync. */
 export function allAccounts(db: LedgerDb) {
-  return db.all<{ account_id: string; name: string; mask: string | null; institution_name: string | null; default_use: AccountUse; type: string | null }>(
-    `SELECT a.account_id, a.name, a.mask, b.institution_name, a.default_use, a.type
-       FROM accounts a JOIN bank_items b ON b.item_id = a.item_id ORDER BY b.institution_name, a.name, a.mask`);
+  return db.all<{ account_id: string; name: string; mask: string | null; institution_name: string | null; default_use: AccountUse; type: string | null;
+    source: 'bank' | 'manual' }>(
+    `SELECT a.account_id, a.name, a.mask, b.institution_name, a.default_use, a.type, a.source
+       FROM accounts a JOIN bank_items b ON b.item_id = a.item_id ORDER BY a.source, b.institution_name, a.name, a.mask`);
 }
 
 /**
@@ -2478,6 +2730,7 @@ export function allAccounts(db: LedgerDb) {
  */
 export function removeBank(db: LedgerDb, api: Api, item_id: string): Promise<void> {
   return serialized(async () => {
+    if (item_id === MANUAL_ITEM) throw new Error('Manual accounts are not a bank.');
     try {
       await api.removeItem(item_id);
     } catch (e) {
