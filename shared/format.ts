@@ -233,3 +233,19 @@ export function referenceLine(p: Pnl): string | null {
 
 /** Where a transaction's Business or Personal came from. */
 export const USE_SOURCE_LABEL: Record<string, string> = { you: 'Set by you', account: 'Account default', legacy: 'From before 0.10', none: 'Not set' };
+
+/** Manual account kinds (1C). */
+export const MANUAL_KIND_LABEL: Record<'cash' | 'bank' | 'card', string> = { cash: 'Cash', bank: 'Bank', card: 'Card' };
+
+/** "12.34", "$1,234.5" or "-3" as cents; null when it isn't an amount. */
+export function parseCents(text: string): number | null {
+  const t = text.replace(/[$,\s]/g, '');
+  if (!/^-?\d+(\.\d{0,2})?$/.test(t)) return null;
+  const neg = t.startsWith('-');
+  const [whole, frac = ''] = t.replace('-', '').split('.');
+  const cents = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
+  return neg ? -cents : cents;
+}
+
+/** A fresh key for one entry form, so saving it twice adds one entry. */
+export const entryKey = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;

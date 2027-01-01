@@ -2,7 +2,10 @@
 import Database from 'better-sqlite3-multiple-ciphers';
 import { join } from 'node:path';
 import type { Migration } from '../src/main/safe-upgrade';
-import { MIGRATIONS } from '../src/main/migrations';
+import { MIGRATIONS, LEDGER_VERSION } from '../src/main/migrations';
+
+/** The version a test migration brings the ledger to: one past the real ones. */
+export const NEXT = LEDGER_VERSION + 1;
 import { readFileSync } from 'node:fs';
 
 /** Frozen copy of the 0.7.2 schema, independent of shared/ledger.ts and of the migrations. */
@@ -16,20 +19,20 @@ export const SCHEMA_OLD = SCHEMA_072
 
 export const KEY = 'test-key-0123456789abcdef';
 
-const addColumn: Migration = { to: 5, up: (db) => db.exec('ALTER TABLE transactions ADD COLUMN flow_type TEXT') };
+const addColumn: Migration = { to: NEXT, up: (db) => db.exec('ALTER TABLE transactions ADD COLUMN flow_type TEXT') };
 
 export const SETS: Record<string, Migration[]> = {
   real: MIGRATIONS,
   'v2-good': [...MIGRATIONS, addColumn],
   'v2-bad-check': [...MIGRATIONS, { ...addColumn, check: () => { throw new Error('check failed'); } }],
   'v2-bad-post': [...MIGRATIONS, { ...addColumn, verifyAfterCommit: () => { throw new Error('post-commit check failed'); } }],
-  'v2-deletes': [...MIGRATIONS, { to: 5, up: (db) => db.exec("DELETE FROM transactions WHERE transaction_id = 't2'") }],
+  'v2-deletes': [...MIGRATIONS, { to: NEXT, up: (db) => db.exec("DELETE FROM transactions WHERE transaction_id = 't2'") }],
 };
 
 /** Successive versions, for the snapshot-retention test. */
 export function chain(n: number): Migration[] {
   const out = [...MIGRATIONS];
-  for (let v = 5; v <= n; v++) out.push({ to: v, up: (db) => db.exec(`CREATE TABLE IF NOT EXISTS t${v} (x)`) });
+  for (let v = NEXT; v <= n; v++) out.push({ to: v, up: (db) => db.exec(`CREATE TABLE IF NOT EXISTS t${v} (x)`) });
   return out;
 }
 

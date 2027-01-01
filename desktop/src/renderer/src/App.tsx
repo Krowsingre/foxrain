@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness,
-  Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
+  ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
 } from '../../../../shared/ledger';
 import { autoSortText, freshnessText, provisionalText } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, openLines, provisionalLines, referenceLine } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -516,6 +516,7 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
   const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [fresh, setFresh] = useState<Freshness | null>(null);
   const bankCount = fresh?.total ?? null;
 
@@ -539,12 +540,17 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
         <>All accounts{fresh && <> · <button className="link" onClick={() => ctx.go('banks')}>{freshnessText(fresh)}</button></>}</>,
         <>
           {picker}
+          <button className="btn" disabled={!!ctx.busy} onClick={() => setAdding(true)}>
+            <Icon name="add" />
+            Add entry
+          </button>
           <button className="btn primary" disabled={!!ctx.busy} onClick={ctx.sync}>
             <Icon name="sync" />
             {ctx.busy === 'Syncing…' ? 'Syncing…' : 'Sync'}
           </button>
         </>,
       )}
+      {adding && <EntryDialog ctx={ctx} onClose={() => setAdding(false)} />}
       {!ctx.periodValid ? <InvalidRange /> : (
         <>
           <Summary ctx={ctx} pnl={pnl} days={days} />
@@ -582,6 +588,7 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
               <>
                 <p>No banks linked yet.</p>
                 <button className="btn primary" onClick={ctx.linkBank}>Link bank</button>
+                <button className="btn" onClick={() => ctx.go('banks')}>Add manual account</button>
               </>
             ) : 'No matching transactions'}
           />
@@ -611,11 +618,13 @@ function FiltersDialog({ ctx, scope, sort, onClose, onApply }: {
   onApply: (s: LedgerScope, sort: { by: TxnSort; descending: boolean }) => void;
 }) {
   const [banks, setBanks] = useState<BankRow[]>([]);
+  const [manual, setManual] = useState<ManualAccount[]>([]);
   const [account, setAccount] = useState(scope.accountId ?? (scope.itemId ? `bank:${scope.itemId}` : ''));
   const [category, setCategory] = useState(scope.category == null ? '' : String(scope.category));
   const [by, setBy] = useState<TxnSort>(sort.by);
   useEffect(() => {
     fx.banks().then(setBanks);
+    fx.manualAccounts().then(setManual);
   }, []);
   return (
     <Dialog title="Find transactions" onClose={onClose}>
@@ -628,6 +637,11 @@ function FiltersDialog({ ctx, scope, sort, onClose, onApply }: {
             {b.account_list.map((a) => <option key={a.account_id} value={a.account_id}>{a.mask ? `${a.name} · ${a.mask}` : a.name}</option>)}
           </optgroup>
         ))}
+        {manual.length > 0 && (
+          <optgroup label="Manual accounts">
+            {manual.map((a) => <option key={a.account_id} value={a.account_id}>{a.name}</option>)}
+          </optgroup>
+        )}
       </select>
       <label htmlFor="f-cat">Category</label>
       <select id="f-cat" value={category} onChange={(e) => setCategory(e.target.value)}>
@@ -709,6 +723,8 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   const [note, setNote] = useState(row.note ?? '');
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const name = merchantName(row);
   const dv = duplicateView(row);
   const dup = !!dv;
@@ -766,7 +782,29 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   };
 
   const detail = (r: TxnRow) =>
-    `${longDate(r.date)} · ${accountLabel(r)}${r.institution_name ? ` · ${r.institution_name}` : ''} · ${r.pending ? 'Pending' : 'Posted'}`;
+    `${longDate(r.date)} · ${accountLabel(r)}${r.institution_name ? ` · ${r.institution_name}` : ''} · ${r.origin === 'manual' ? 'Added by you' : r.pending ? 'Pending' : 'Posted'}`;
+
+  const remove = async () => {
+    try {
+      await fx.deleteManualEntry(row.transaction_id);
+      onClose();
+      await ctx.refresh();
+      ctx.toast('Entry deleted');
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+
+  if (editing) return <EntryEditDialog ctx={ctx} row={row} onClose={onClose} />;
+  if (deleting) {
+    return (
+      <Dialog title={`Delete ${name}?`} onClose={onClose}>
+        <p className="quiet">Deletes this entry, its category and note from this device. This can’t be undone.</p>
+        <button className="btn danger wide" onClick={remove}>Delete entry</button>
+        <button className="btn wide" onClick={() => setDeleting(false)}>Cancel</button>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog title={name} onClose={onClose} wide={dup}>
@@ -821,6 +859,12 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
           {dv?.actions.map((a) => (
             <button key={a.action} className="btn wide" onClick={() => decide(a.action, a.done)}>{a.label}</button>
           ))}
+          {row.origin === 'manual' && (
+            <>
+              <button className="btn wide" onClick={() => setEditing(true)}>Edit date, amount or description</button>
+              <button className="btn wide" onClick={() => setDeleting(true)}>Delete entry</button>
+            </>
+          )}
         </>
       )}
     </Dialog>
@@ -1340,10 +1384,14 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
   const [reviewing, setReviewing] = useState<{ account_id: string; label: string } | null>(null);
   const [fresh, setFresh] = useState<Freshness | null>(null);
   const [suggestions, setSuggestions] = useState<AccountSuggestion[]>([]);
+  const [manual, setManual] = useState<ManualAccount[] | null>(null);
+  const [editingAccount, setEditingAccount] = useState<ManualAccount | 'new' | null>(null);
+  const [removingManual, setRemovingManual] = useState<ManualAccount | null>(null);
   useEffect(() => {
     fx.banks().then(setBanks);
     fx.freshness().then(setFresh);
     fx.accountSuggestions().then(setSuggestions);
+    fx.manualAccounts().then(setManual);
   }, [ctx.version]);
   const stale = new Set(fresh?.needsAttention.map((b) => b.item_id));
   const answer = (s: AccountSuggestion, d: 'same' | 'different') => ctx.run('', async () => {
@@ -1370,6 +1418,10 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
               {ctx.busy === 'Syncing…' ? 'Syncing…' : banks.length > 1 ? 'Sync all banks' : 'Sync'}
             </button>
           )}
+          <button className="btn" disabled={!!ctx.busy} onClick={() => setEditingAccount('new')}>
+            <Icon name="add" />
+            Add manual account
+          </button>
           <button className="btn primary" disabled={!!ctx.busy} onClick={ctx.linkBank}>
             <Icon name="add" />
             Link bank
@@ -1434,7 +1486,60 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
           </div>
         </section>
       ))}
+      {manual && manual.length > 0 && (
+        <section className="box">
+          <h3>Manual accounts</h3>
+          {manual.map((a) => (
+            <div key={a.account_id} className="line">
+              <div>
+                <strong>{a.name}</strong>
+                <small>
+                  {MANUAL_KIND_LABEL[a.kind]}{a.currency_code !== 'USD' ? ` · ${a.currency_code}` : ''} · {a.transactions} transaction{a.transactions === 1 ? '' : 's'}
+                  {a.balance_cents != null ? ` · Balance ${money(a.balance_cents)}` : ''}
+                </small>
+                {a.opening_balance_cents != null && <small>Opening balance {money(a.opening_balance_cents)} on {longDate(a.opening_balance_date!)}</small>}
+                <small>Never synced</small>
+                <div className="account-use">
+                  <span>{a.name}</span>
+                  <label>
+                    New transactions
+                    <select aria-label={`New transactions on ${a.name}`} value={a.default_use} onChange={(e) => setDefault(a.account_id, e.target.value as AccountUse)}>
+                      {(['business', 'personal', 'ask'] as const).map((u) => <option key={u} value={u}>{ACCOUNT_USE_LABEL[u]}</option>)}
+                    </select>
+                  </label>
+                  <button className="link" onClick={() => setReviewing({ account_id: a.account_id, label: a.name })}>Review past transactions for this account</button>
+                </div>
+              </div>
+              <div className="actions">
+                <button className="btn" onClick={() => setEditingAccount(a)}>Edit</button>
+                <button className="btn" onClick={() => ctx.go('ledger', { accountId: a.account_id })}>View ledger</button>
+                {a.transactions === 0 && <button className="btn" onClick={() => setRemovingManual(a)}>Remove</button>}
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
       <p className="quiet sub">Each device keeps its own books. Changes made here don’t reach your iPhone.</p>
+      {editingAccount && <ManualAccountDialog ctx={ctx} account={editingAccount === 'new' ? null : editingAccount} onClose={() => setEditingAccount(null)} />}
+      {removingManual && (
+        <Dialog title={`Remove ${removingManual.name}?`} onClose={() => setRemovingManual(null)}>
+          <p className="quiet">This account has no transactions.</p>
+          <button
+            className="btn danger wide"
+            onClick={() => {
+              const a = removingManual;
+              setRemovingManual(null);
+              ctx.run('', async () => {
+                await fx.removeManualAccount(a.account_id);
+                ctx.toast(`Removed ${a.name}`);
+              });
+            }}
+          >
+            Remove
+          </button>
+          <button className="btn wide" onClick={() => setRemovingManual(null)}>Cancel</button>
+        </Dialog>
+      )}
       {reviewing && <UseReviewDialog ctx={ctx} account={reviewing} onClose={() => setReviewing(null)} />}
       {removing && (
         <Dialog title={`Remove ${removing.institution_name ?? 'bank'}?`} onClose={() => setRemoving(null)}>
@@ -1459,6 +1564,177 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
         </Dialog>
       )}
     </>
+  );
+}
+
+/** Add or edit an account you keep by hand (1C). It is never synced. */
+function ManualAccountDialog({ ctx, account, onClose }: { ctx: Ctx; account: ManualAccount | null; onClose: () => void }) {
+  const [name, setName] = useState(account?.name ?? '');
+  const [kind, setKind] = useState<ManualAccountKind>(account?.kind ?? 'cash');
+  const [currency, setCurrency] = useState(account?.currency_code ?? 'USD');
+  const [opening, setOpening] = useState(account?.opening_balance_cents != null ? (account.opening_balance_cents / 100).toFixed(2) : '');
+  const [openingDate, setOpeningDate] = useState(account?.opening_balance_date ?? isoDate(new Date()));
+  const [use, setUse] = useState<AccountUse>(account?.default_use ?? 'ask');
+  const save = async () => {
+    const cents = opening.trim() === '' ? null : parseCents(opening);
+    if (opening.trim() !== '' && cents == null) return ctx.toast('Opening balance is not an amount.');
+    const input = { name, kind, currency_code: currency, opening_balance_cents: cents, opening_balance_date: cents == null ? null : openingDate, default_use: use };
+    try {
+      if (account) await fx.updateManualAccount(account.account_id, input);
+      else await fx.addManualAccount(input);
+      onClose();
+      await ctx.refresh();
+      ctx.toast(account ? 'Changes saved' : `Added ${name.trim()}`);
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <Dialog title={account ? `Edit ${account.name}` : 'Add manual account'} onClose={onClose}>
+      <label htmlFor="m-name">Name</label>
+      <input id="m-name" value={name} onChange={(e) => setName(e.target.value)} />
+      <label htmlFor="m-kind">Type</label>
+      <select id="m-kind" value={kind} onChange={(e) => setKind(e.target.value as ManualAccountKind)}>
+        {(['cash', 'bank', 'card'] as const).map((k) => <option key={k} value={k}>{MANUAL_KIND_LABEL[k]}</option>)}
+      </select>
+      {!account && (
+        <>
+          <label htmlFor="m-cur">Currency</label>
+          <input id="m-cur" value={currency} maxLength={3} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
+        </>
+      )}
+      <label htmlFor="m-open">Opening balance</label>
+      <input id="m-open" inputMode="decimal" value={opening} placeholder="None" onChange={(e) => setOpening(e.target.value)} />
+      {opening.trim() !== '' && (
+        <>
+          <label htmlFor="m-odate">Opening balance date</label>
+          <input id="m-odate" type="date" value={openingDate} onChange={(e) => setOpeningDate(e.target.value)} />
+        </>
+      )}
+      <label htmlFor="m-use">New transactions</label>
+      <select id="m-use" value={use} onChange={(e) => setUse(e.target.value as AccountUse)}>
+        {(['business', 'personal', 'ask'] as const).map((u) => <option key={u} value={u}>{ACCOUNT_USE_LABEL[u]}</option>)}
+      </select>
+      <button className="btn primary wide" onClick={save}>{account ? 'Save changes' : 'Add account'}</button>
+    </Dialog>
+  );
+}
+
+/** Add an entry to a manual account (1C): income, a purchase, a deposit, a withdrawal or a transfer. */
+function EntryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
+  const [accounts, setAccounts] = useState<ManualAccount[] | null>(null);
+  const [key] = useState(entryKey);
+  const [account, setAccount] = useState('');
+  const [direction, setDirection] = useState<'out' | 'in'>('out');
+  const [date, setDate] = useState(isoDate(new Date()));
+  const [amount, setAmount] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<number | null>(null);
+  const [other, setOther] = useState('');
+  const [use, setUse] = useState<Use | ''>('');
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    fx.manualAccounts().then((a) => {
+      setAccounts(a);
+      if (a[0]) setAccount(a[0].account_id);
+    });
+  }, []);
+  if (accounts && accounts.length === 0) {
+    return (
+      <Dialog title="Add entry" onClose={onClose}>
+        <p className="quiet">No manual accounts yet.</p>
+        <button className="btn primary wide" onClick={() => { onClose(); ctx.go('banks'); }}>Add manual account</button>
+      </Dialog>
+    );
+  }
+  const save = async () => {
+    const cents = parseCents(amount);
+    if (cents == null || cents <= 0) return ctx.toast('Amount must be more than 0.');
+    try {
+      await fx.addManualEntry({
+        entry_key: key, account_id: account, date, amount_cents: cents, direction, description,
+        category_id: other ? null : category, use: use || undefined, note: note || null, transfer_account_id: other || null,
+      });
+      onClose();
+      await ctx.refresh();
+      ctx.toast('Entry added');
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <Dialog title="Add entry" onClose={onClose}>
+      <label htmlFor="e-acct">Account</label>
+      <select id="e-acct" value={account} onChange={(e) => setAccount(e.target.value)}>
+        {accounts?.map((a) => <option key={a.account_id} value={a.account_id}>{a.name}</option>)}
+      </select>
+      <div className="tabs" role="tablist">
+        {([['out', 'Money out'], ['in', 'Money in']] as const).map(([v, label]) => (
+          <button key={v} role="tab" aria-selected={direction === v} className={direction === v ? 'on' : ''} onClick={() => setDirection(v)}>{label}</button>
+        ))}
+      </div>
+      <label htmlFor="e-date">Date</label>
+      <input id="e-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+      <label htmlFor="e-amt">Amount</label>
+      <input id="e-amt" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+      <label htmlFor="e-desc">Description</label>
+      <input id="e-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
+      <label htmlFor="e-other">{direction === 'out' ? 'Transfer to' : 'Transfer from'}</label>
+      <select id="e-other" value={other} onChange={(e) => setOther(e.target.value)}>
+        <option value="">Not a transfer</option>
+        {accounts?.filter((a) => a.account_id !== account).map((a) => <option key={a.account_id} value={a.account_id}>{a.name}</option>)}
+      </select>
+      {!other && (
+        <>
+          <label htmlFor="e-cat">Category</label>
+          <CategorySelect id="e-cat" categories={ctx.categories} value={category} onChange={setCategory} />
+        </>
+      )}
+      <label htmlFor="e-use">Use</label>
+      <select id="e-use" value={use} onChange={(e) => setUse(e.target.value as Use | '')}>
+        <option value="">Account default</option>
+        {(['business', 'personal', 'undecided'] as const).map((u) => <option key={u} value={u}>{USE_LABEL[u]}</option>)}
+      </select>
+      <label htmlFor="e-note">Note</label>
+      <input id="e-note" value={note} onChange={(e) => setNote(e.target.value)} />
+      <button className="btn primary wide" onClick={save}>Add entry</button>
+    </Dialog>
+  );
+}
+
+/** Correct the date, amount or description of an entry you added. */
+function EntryEditDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () => void }) {
+  const [direction, setDirection] = useState<'out' | 'in'>(row.amount_cents > 0 ? 'out' : 'in');
+  const [date, setDate] = useState(row.date);
+  const [amount, setAmount] = useState((Math.abs(row.amount_cents) / 100).toFixed(2));
+  const [description, setDescription] = useState(row.description ?? '');
+  const save = async () => {
+    const cents = parseCents(amount);
+    if (cents == null || cents <= 0) return ctx.toast('Amount must be more than 0.');
+    try {
+      await fx.updateManualEntry(row.transaction_id, { date, amount_cents: cents, direction, description });
+      onClose();
+      await ctx.refresh();
+      ctx.toast('Changes saved');
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <Dialog title="Edit entry" onClose={onClose}>
+      <div className="tabs" role="tablist">
+        {([['out', 'Money out'], ['in', 'Money in']] as const).map(([v, label]) => (
+          <button key={v} role="tab" aria-selected={direction === v} className={direction === v ? 'on' : ''} onClick={() => setDirection(v)}>{label}</button>
+        ))}
+      </div>
+      <label htmlFor="x-date">Date</label>
+      <input id="x-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+      <label htmlFor="x-amt">Amount</label>
+      <input id="x-amt" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+      <label htmlFor="x-desc">Description</label>
+      <input id="x-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
+      <button className="btn primary wide" onClick={save}>Save changes</button>
+    </Dialog>
   );
 }
 

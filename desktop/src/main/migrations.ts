@@ -453,6 +453,35 @@ export const MIGRATIONS: Migration[] = [
       if (n('SELECT COALESCE(SUM(rows), 0) AS n FROM currency_assessment') !== rows) throw new Error('the currency summary misses rows');
     },
   },
+  {
+    // Version 5 (1C): accounts and entries you keep by hand. Manual accounts belong to
+    // the local item 'manual' (no token, never synced), written when the first one is
+    // added. New columns and an index only; every existing row stays as it was.
+    to: 5,
+    up: (db) => {
+      const addColumn = (table: string, column: string, type: string) => {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+        if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      };
+      addColumn('accounts', 'source', "TEXT NOT NULL DEFAULT 'bank' CHECK (source IN ('bank', 'manual'))");
+      addColumn('accounts', 'kind', 'TEXT');
+      addColumn('accounts', 'currency_code', 'TEXT');
+      addColumn('accounts', 'opening_balance_cents', 'INTEGER');
+      addColumn('accounts', 'opening_balance_date', 'TEXT');
+      addColumn('accounts', 'opening_balance_source', 'TEXT');
+      addColumn('accounts', 'created_at', 'TEXT');
+      addColumn('transactions', 'origin', "TEXT NOT NULL DEFAULT 'bank' CHECK (origin IN ('bank', 'manual'))");
+      addColumn('transactions', 'entry_key', 'TEXT');
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_entry_key ON transactions(entry_key) WHERE entry_key IS NOT NULL;
+      `);
+    },
+    check: (db) => {
+      const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+      if (n("SELECT COUNT(*) AS n FROM accounts WHERE source <> 'bank'") > 0) throw new Error('an existing account changed');
+      if (n("SELECT COUNT(*) AS n FROM transactions WHERE origin <> 'bank' OR entry_key IS NOT NULL") > 0) throw new Error('an existing row changed');
+    },
+  },
 ];
 
 export const LEDGER_VERSION = MIGRATIONS.reduce((v, m) => Math.max(v, m.to), 0);

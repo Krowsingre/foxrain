@@ -78,4 +78,12 @@ export const books = {
   confirmCurrency: async (r: ledger.CurrencyRequest & { code: string; token: string }) => ledger.confirmCurrency(await getDb(), r),
   currencyAssessment: async () => ledger.currencyAssessment(await getDb()),
   markAssessmentSeen: async () => ledger.markAssessmentSeen(await getDb()),
+  // 1C: accounts and entries you keep by hand. None of these use the server.
+  manualAccounts: async () => ledger.manualAccounts(await getDb()),
+  addManualAccount: async (a: ledger.ManualAccountInput) => ledger.addManualAccount(await getDb(), a),
+  updateManualAccount: async (id: string, a: ledger.ManualAccountInput) => ledger.updateManualAccount(await getDb(), id, a),
+  removeManualAccount: async (id: string) => ledger.removeManualAccount(await getDb(), id),
+  addManualEntry: async (e: ledger.ManualEntryInput) => ledger.addManualEntry(await getDb(), e),
+  updateManualEntry: async (id: string, e: Parameters<typeof ledger.updateManualEntry>[2]) => ledger.updateManualEntry(await getDb(), id, e),
+  deleteManualEntry: async (id: string) => ledger.deleteManualEntry(await getDb(), id),
 };
