@@ -93,7 +93,7 @@ In Master, internal transfers cancel. Across a profile boundary use Moved in or 
 
 ## 4. Proposed sequence and amendments
 
-This sequence changes scope and ordering for review. The existing plans still control release gates. Prototype the interface and run synthetic arithmetic cases in parallel with early engineering after approval. No live schema changes are needed to test navigation.
+This sequence was approved on 1 January 2027. The first useful milestone is internal testing only. The existing plans still control release gates. Prototype the interface and run synthetic arithmetic cases in parallel with early engineering after approval. No live schema changes are needed to test navigation.
 
 | Order | Deliverable | Exit condition |
 |---|---|---|
@@ -101,7 +101,7 @@ This sequence changes scope and ordering for review. The existing plans still co
 | R1 | **Start without a server.** The Windows app opens its local books with no server set, and asks for the server only when a bank action is used. Local rules and category matching run apart from the optional Plaid re-download, and each outcome is reported separately. No schema change. iPhone follows the driver proof. | Tested offline, with no token, with a cancelled link and with a failed refresh. An old install with bank settings keeps everything. |
 | R2 | **Shared Payday engine and fixtures.** Pure TypeScript functions, not wired to stored balances. | Every number in PAYDAY and in §5 below passes on Windows and iPhone test runs. |
 | R3 | Clickable prototype of the seven screens in the five-tab Foxrain design, with the June sample outside the app, including an unconfigured first launch. Runs alongside R2. | New users find the three amounts and the $985 gap, and know they move money themselves. |
-| **First useful milestone** | R1 plus an **estimate that isn't saved** from R2: take-home pay, cadence, next date and one bill give an estimate, the next due date and any missing information. Existing bill funds are an amount, an explicit $0, or Unknown. The screen says before entry that nothing is saved. Record payday is hidden. | Two minutes from a clean launch to an estimate; three minutes for one check and three bills. No setup wizard, bank, profile choice, goal or history needed. |
+| **First useful milestone** (internal testing only) | R1 plus an **estimate that isn't saved** from R2: take-home pay, cadence, next date and one bill give an estimate, the next due date and any missing information. Existing bill funds are an amount, an explicit $0, or Unknown. The screen says before entry that nothing is saved. Record payday is hidden. | Two minutes from a clean launch to an estimate; three minutes for one check and three bills. No setup wizard, bank, profile choice, goal or history needed. |
 | 1A | Account identity, duplicates, totals, reporting and freshness. Also: a possible-duplicate **deposit** stays visible as uncertain and can't fund an allocation. Manual entries are never auto-flagged as duplicates of each other; retries are caught by idempotency key instead, and similarities across sources are review candidates. Undoing a confirmed duplicate gives two labelled actions, **Back to Review** and **Keep both charges**, identical on both platforms. | Provisional totals can be explained. Reports, drill-down and CSV agree to the cent. |
 | 1B | Use classification, transfers, refunds and currency | Ambiguous evidence stays visible. Existing decisions survive. |
 | 1C | Manual accounts and entries (schema change through the safe-upgrade runner). A local account exists apart from any bank link. **Parity in every read path:** the list, count, detail, account and bank filters, Review, charts, both exports, pending replacement, duplicate logic and restore. Today several paths read transactions without the bank join: the profit and loss, daily totals, `reviewCounts`, `ledgerMonths` and `duplicateCount`. `markDuplicates` joins accounts without bank items. Every read path is checked one by one, rather than assumed. The re-download query never passes a missing provider ID to sync. | The $5 manual expense appears exactly once in the unfiltered list, business report, chart, detail and contributing CSV rows. A bank-only filter excludes cash. A bank refresh never changes a manual account's ownership. |
@@ -136,7 +136,7 @@ An earlier Master-only saved release was considered and not recommended. If the 
 - a restore policy;
 - an idempotent migration to profiles.
 
-### Changes to propose in companion documents
+### Changes to the companion documents (made 1 January 2027)
 
 - **Next-phase plan.** Amend the budget exclusion explicitly. Introduce 1C, register identity merge and reversal hooks, extend backup coverage, and coordinate iPhone safety. No tax filing, investment advice or automatic bank transfers are introduced.
 - **Profiles plan.** Add manual and cash account identity, schedules, protected spending preferences, snapshot rules, shared obligations, Home defaults and funding checks to F1 through P5. Apply profile context to every new path. Adopt a visible profile choice when connecting additional accounts.
@@ -193,9 +193,9 @@ These are future checks. The proposed feature does not yet exist. Use shared fix
 | DATA-01 | Backup, interrupted upgrade, invalid restore, disconnect and reconnect | Recover every receipt, decision and contribution. Never restore credentials from portable records. No unreviewed deletion or replay. |
 | DATA-02 | Same fixtures on Windows and iPhone, app offline on one device | Identical inputs yield identical cents and dates. Neither client claims changes have reached another device without sync. |
 
-## 6. Decisions still needed before building
+## 6. Decisions (approved 1 January 2027)
 
-These are still the owner's to approve. Each has the reviewers' recommendation.
+The owner approved all six recommendations below, after audit 5. This approves the plan, not building: each row of §4 still needs its own go-ahead to build, and every existing release gate stays in force.
 
 1. **Scope, five tabs and 03E:**
    - Recommended: approve.
@@ -203,9 +203,7 @@ These are still the owner's to approve. Each has the reviewers' recommendation.
    - Transactions shows Review's count.
 2. **Order:**
    - Recommended: the §4 order, with the first useful milestone (R1 and the estimate that isn't saved) before 1A, and saved paydays after 1C, F1 to F4, P1 to P5 and 2B.1.
-   - **Owner choice:** whether the estimate that isn't saved is public, or only tested internally.
-     - Audit 3 recommends internal testing, with the first public Payday able to pick up where you left off, so a household's bills never have to be typed twice.
-     - I agree.
+   - **Decided:** the estimate that isn't saved is for internal testing only. The first publicly available Payday must save and resume, so a household's bills never have to be typed twice. In §4 the first useful milestone is therefore an internal milestone, and the first public Payday is the saved-paydays row together with the Payday row.
    - Manual goal amounts as in G2 to G4.
    - Self-hosted bank linking is the only route for now.
 3. **Protected spending, carryover, partial deposits and catch-ups:**
@@ -224,7 +222,7 @@ These are still the owner's to approve. Each has the reviewers' recommendation.
 6. **Sample mode:**
    - Recommended: no sample inside the app. The June household stays in the external prototype.
 
-**Requested review output.** For each conflict, identify the exact plan section or code path, a reproducible example, the effect on users, the proposed correction and a release test. Separate changes to existing decisions from implementation details. Identify any current Foxrain or Payday capability without a destination. Keep the review independent of code changes.
+**Requested review output (earlier rounds).** For each conflict, identify the exact plan section or code path, a reproducible example, the effect on users, the proposed correction and a release test. Separate changes to existing decisions from implementation details. Identify any current Foxrain or Payday capability without a destination. Keep the review independent of code changes.
 
 ## 7. Revision 2 changes
 

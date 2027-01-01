@@ -1,8 +1,8 @@
 # Foxrain with Payday | Product and development handoff
 
-1 January 2027 · Krowsingre Publishing · Proposal revision 4 · **For review, documentation only**
+1 January 2027 · Krowsingre Publishing · Proposal revision 4 · **Plan approved 1 January 2027, not yet approved to build**
 
-> **Revision 2** applies [Claude's audit](https://github.com/Krowsingre/foxrain/blob/claude/payday-merger-audit/docs/audits/2027-01-01-payday-merger-audit.md) and [review 2](../../audits/2027-01-01-payday-merger-response.md), findings A1 to A7. **Revision 3** applies audit 3 and **revision 4** applies audit 4 (both reviews on PR #17). The changes are listed in [MERGER §7 to §9](MERGER.md#7-revision-2-changes). Nothing here is approved to build.
+> **Revision 2** applies [Claude's audit](https://github.com/Krowsingre/foxrain/blob/claude/payday-merger-audit/docs/audits/2027-01-01-payday-merger-audit.md) and [review 2](../../audits/2027-01-01-payday-merger-response.md), findings A1 to A7. **Revision 3** applies audit 3 and **revision 4** applies audit 4 (both reviews on PR #17). The changes are listed in [MERGER §7 to §9](MERGER.md#7-revision-2-changes). The owner approved the plan and its six decisions on 1 January 2027 ([MERGER §6](MERGER.md#6-decisions-approved-1-january-2027)). The paycheck estimate that isn't saved is internal only; the first public Payday saves and resumes. Nothing here is approved to build yet.
 
 > **Review 2** · [Independent audit of the revised sequence](../../audits/2027-01-01-payday-merger-response.md) evaluates [Claude’s recommendations](https://github.com/Krowsingre/foxrain/blob/5cbbece9e99e30c75c5db8d57f578c83fc5970ac/docs/audits/2027-01-01-payday-merger-audit.md) against this proposal. Read both before revising the release order or calculation rules.
 
@@ -20,7 +20,7 @@ The owner likes Payday’s iPhone design and wants a first-time Foxrain user to 
 4. Read the [merger and validation plan](MERGER.md) for the shared data model, delivery order, changes to existing plans, open decisions and acceptance criteria.
 5. Check the sources below against the current branch tips. Return an audit identifying conflicts, missing cases and proposed amendments by file and section. Preserve decisions already made by the owner. Flag any change that needs approval.
 
-The request is to document the merger for review. It grants no implementation, merge or release approval. The five tabs, new phases, numerical defaults and policies below are recommendations. Existing approved decisions and release gates continue to apply until explicitly amended.
+The owner approved this plan on 1 January 2027: the five tabs, the new phases, the numerical defaults and the policies below are decided. That approval grants no implementation, merge or release approval. Existing approved decisions and release gates still apply, as amended in the companion plans.
 
 ## Baseline and authority
 
