@@ -1150,12 +1150,12 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
   const [prefs, setPrefs] = useState<{ checkUpdatesOnLaunch: boolean } | null>(null);
   const [version, setVersion] = useState('');
   const [confirmed, setConfirmed] = useState<TxnRow[]>([]);
-  const [server, setServer] = useState('');
+  const [server, setServer] = useState<{ configured: boolean; serverUrl: string }>({ configured: true, serverUrl: '' });
   const load = useCallback(() => fx.confirmedDuplicates().then(setConfirmed), []);
   useEffect(() => {
     fx.prefs().then(setPrefs);
     fx.appVersion().then(setVersion);
-    fx.setupStatus().then((s) => setServer(s.serverUrl));
+    fx.setupStatus().then(setServer);
     load();
   }, [load]);
 
@@ -1207,9 +1207,9 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
         </>
       )}
       <h3 className="sub">Server</h3>
-      {server ? <small>{server}</small> : (
+      {server.configured ? <small>{server.serverUrl}</small> : (
         <div className="flex">
-          <button className="btn" onClick={() => ctx.needServer(() => fx.setupStatus().then((s) => setServer(s.serverUrl)))}>Set up server</button>
+          <button className="btn" onClick={() => ctx.needServer(() => fx.setupStatus().then(setServer))}>Set up server</button>
           <small>Not set up</small>
         </div>
       )}
