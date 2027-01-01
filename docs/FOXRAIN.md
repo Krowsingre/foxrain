@@ -85,8 +85,9 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - Possible duplicates are hidden from the ledger and wait in **Review**. There you can:
   - **Confirm duplicate:** it stays out of reports.
   - **Keep both charges:** it is never flagged again.
-  - **Restore** (on a confirmed duplicate in the transaction sheet): back to Review as a possible duplicate.
-  - In Preferences, each confirmed duplicate has a **Restore** button that keeps both charges.
+  - Undoing a confirmed duplicate does different things on the two apps, under similar labels:
+    - **Windows:** the transaction dialog's **Restore: keep both charges** and the **Restore** buttons in Preferences both keep both charges (`decideDuplicate(..., 'keep')`). The copy counts in reports.
+    - **iPhone:** **Restore** in the transaction sheet and in Preferences both send it back to Review as a possible duplicate (`'reopen'`). It stays out of reports until reviewed.
 
 ### Profit and loss
 - The report counts transactions that are all of these: business, posted (not pending), not a duplicate, and in an income or expense category. Transfers are left out.
@@ -141,7 +142,7 @@ The left menu holds Ledger, Review (with a count), Reports, Rules, Banks and Pre
 - **Preferences:**
   - Updates: **Update on launch** and **Check for updates**, showing "Current version".
   - Server settings.
-  - Confirmed duplicates, each with a Restore button.
+  - Confirmed duplicates, each with a Restore button (keeps both charges).
   - About.
 
 ### Updates
@@ -183,7 +184,7 @@ Code: `desktop/src/main/safe-upgrade.ts`, `migrations.ts`, `ledger-startup.ts`.
   - They cover the same ledger features: filters, transaction sheet, Auto sort, rules and categories, and link, sync and remove a bank.
   - Bank login uses Plaid's native Link SDK.
 - The Report CSV is shared through the iOS share sheet. There is no filtered-list CSV.
-- Preferences has the app token, Confirmed duplicates with Restore (keeps both charges), and About. There is no in-app updater.
+- Preferences has the app token, Confirmed duplicates with Restore (back to Review, unlike Windows), and About. There is no in-app updater.
 - **Not protected by Phase 0.** The iPhone still applies the schema and `prepareLedger` directly on every open. It stays that way until its encrypted driver passes the same checks.
 - `app/src/config.ts` holds a placeholder server address that must be set before building.
 
