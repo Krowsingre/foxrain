@@ -382,6 +382,20 @@ For a confirmed `transfer` pair (F1):
 
 ---
 
+## Payday amendments (approved 1 January 2027)
+
+The owner approved the [Payday merger plan](https://github.com/Krowsingre/foxrain/blob/claude/payday-revision/docs/plans/2027-01-01-payday/MERGER.md) and its six decisions on 1 January 2027. This section records what that plan adds here. It approves the plan, not building.
+
+- **Order:** profiles come after the next-phase plan's new 1C (manual accounts). Saved paydays need F1 to F4 and P1 to P5 **together**, plus backup 2B.1. No saved Payday release comes before profiles.
+- **Manual and cash accounts:** F1 to P5 treat an account from 1C like a linked one: stable internal ID, type, currency, and an opening balance with date and provenance. Coverage (F2) and balance evidence (F3) follow the same rules for manual and bank evidence. Current, available and unknown stay distinct.
+- **One protected-amount record (F4):** protected spending for necessities is one record that Payday and Goals both read (PAYDAY C2). It is asked once at setup. Payday checks it together with dated bills before savings.
+- **Shared obligations:** each bill or obligation has one funding source and one reservation ID, shared with Goals, so the same money is never promised twice. Outside funds are a named hold. A manual balance supports Planned spending, never Remaining spending.
+- **Schedules and snapshots:** income and obligation schedules belong to a profile's funding scope. A saved payday keeps a snapshot of the inputs it used, under the same rules as stored goal plans.
+- **Home:** each profile's Home shows its own paycheck plan by default.
+- **Funding checks:** switching profiles or overlapping membership can't leak or multiply funds. Master reconciles to the corrected prior reports.
+- **Profile context:** every new Payday path (Home, Bills, paydays, holds and exports) takes the required profile context from P3.
+- **Connecting accounts:** when another account is connected, the profile it joins is chosen visibly, not assumed.
+
 ## Changes to the next-phase plan
 
 Made in [PR #9](https://github.com/Krowsingre/foxrain/pull/9), in a new section, "Plans that build on this one". Revision 3's specifications aren't changed. The section records:
