@@ -5,6 +5,7 @@ import {
   ActivityIndicator, Alert, FlatList, Pressable, ScrollView, Share, Switch, Text, TextInput, View,
 } from 'react-native';
 import type { BankRow, Category, CategoryKind, DayTotals, Pnl, Rule, TxnFilter, TxnRow } from '../../shared/ledger';
+import { autoSortText } from '../../shared/ledger';
 import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, errorText, longDate, merchantName, money, monthLabel,
   shortDate, signed, syncedAt, type Period,
@@ -309,8 +310,7 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
         />
       </View>
       <Btn label="Auto sort" onPress={() => ctx.run('Sorting', async () => {
-        const n = await books.autoSort();
-        ctx.toast(n ? `Auto sort categorized ${n}` : 'Auto sort found nothing new to categorize');
+        ctx.toast(autoSortText(await books.autoSort()));
       })} style={{ marginBottom: 12 }} />
     </>
   );
@@ -385,8 +385,7 @@ export function RulesPage({ ctx }: { ctx: Ctx }) {
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
         <Btn kind="primary" icon="add" label="New rule" onPress={() => setNewRule(true)} style={{ flex: 1 }} />
         <Btn label="Auto sort" style={{ flex: 1 }} onPress={() => ctx.run('Sorting', async () => {
-          const n = await books.autoSort();
-          ctx.toast(n ? `Auto sort categorized ${n}` : 'Auto sort found nothing new to categorize');
+          ctx.toast(autoSortText(await books.autoSort()));
         })} />
       </View>
       <View style={s.box}>

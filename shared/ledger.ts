@@ -751,19 +751,57 @@ export async function applyPlaidCategories(db: LedgerDb): Promise<number> {
  * The Auto sort button: your rules first, then Plaid's guess. A bank synced before
  * Foxrain kept Plaid's categories is re-downloaded once to get them.
  */
-export async function autoSort(db: LedgerDb, api: Api): Promise<number> {
+/** What Auto sort did. Local sorting and the bank re-download are reported separately. */
+export type AutoSortResult = {
+  /** Blank categories filled by your rules and by the bank's categories. */
+  sorted: number;
+  /**
+   * The bank category re-download, needed for banks with no bank categories yet:
+   * not-needed, done, no-server (none set up) or failed (see error).
+   */
+  refresh: 'not-needed' | 'done' | 'no-server' | 'failed';
+  error?: string;
+};
+
+/**
+ * Fills blank categories. Banks with no bank categories yet are re-downloaded first
+ * when a server is set (api not null); that step can fail without stopping the local
+ * rules and category matching, which always run.
+ */
+export async function autoSort(db: LedgerDb, api: Api | null): Promise<AutoSortResult> {
   const before = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
   const stale = await db.all<{ item_id: string }>(
     `SELECT a.item_id FROM transactions t JOIN accounts a ON a.account_id = t.account_id
       GROUP BY a.item_id HAVING COUNT(t.plaid_detailed) = 0`,
   );
-  for (const { item_id } of stale) await syncItem(db, api, item_id, true);
+  let refresh: AutoSortResult['refresh'] = 'not-needed';
+  let error: string | undefined;
+  if (stale.length && !api) refresh = 'no-server';
+  else if (stale.length && api) {
+    refresh = 'done';
+    for (const { item_id } of stale) {
+      try {
+        await syncItem(db, api, item_id, true);
+      } catch (e) {
+        refresh = 'failed';
+        error ??= e instanceof Error ? e.message : String(e);
+      }
+    }
+  }
   await serialized(async () => {
     await applyRules(db);
     await applyPlaidCategories(db);
   });
   const after = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE category_id IS NULL');
-  return (before?.n ?? 0) - (after?.n ?? 0);
+  return { sorted: (before?.n ?? 0) - (after?.n ?? 0), refresh, ...(error ? { error } : {}) };
+}
+
+/** The message both apps show after Auto sort. */
+export function autoSortText(r: AutoSortResult): string {
+  const sorted = r.sorted ? `${r.sorted} transaction${r.sorted === 1 ? '' : 's'} sorted` : 'Nothing new to sort';
+  if (r.refresh === 'no-server') return `${sorted}. Bank categories need a server.`;
+  if (r.refresh === 'failed') return `${sorted}. Bank categories couldn’t be downloaded: ${r.error ?? 'unknown error'}.`;
+  return sorted;
 }
 
 // ---- reports -------------------------------------------------------------------
