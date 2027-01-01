@@ -105,16 +105,20 @@ They reconcile over the cycle to the cent, but not month by month. Never subtrac
   - Rounding each bill cumulatively and adding gives **40, 41, 41, 41, 40**.
   - The first check has no tie, so a tie-break can't reconcile the two.
 - **Rule (revision 4).** This replaces revision 3's greedy rule, which audit 4 showed can reach a check with no valid allocation.
-  - Each check's total comes from the cumulative rounding of all bills together.
+  - The **cumulative target** through each check comes from the cumulative rounding of all bills together. The check's own contribution is that target minus the previous one, and it can be zero, as in PAY-17's second check.
   - **Hard constraints:**
     - each bill's running total never decreases;
     - it never exceeds the bill;
-    - the running totals add up to the check total;
+    - the bills' running totals add up to the cumulative target through that check, so their increments add up to that check's contribution;
     - at the last check, each bill ends at its amount.
   - **Band:** prefer keeping each bill's running total within its exact share rounded down or up.
   - **Future feasibility comes first.** A choice is allowed only if the rest of the schedule can still meet the hard constraints and the band. This is checked over the remaining checks, for example as a bounded integer flow.
   - **Then preferences:** among the allowed choices, bills get the extra cent by largest fractional remainder, then stable bill ID.
-  - If no choice keeps the band everywhere, the hard constraints alone decide, with the smallest deviation from the exact shares. The hard constraints can always be met.
+  - If no choice keeps the band everywhere, the hard constraints alone decide.
+    - Deviation is measured as the largest absolute gap, in cents, between any bill's running total and its exact share, summed over this and later checks.
+    - The smallest deviation wins. Ties go to the fewest bills outside the band, then stable bill ID.
+    - The hard constraints can always be met.
+    - This branch gets its own test, built by forcing it in a fixture, because no natural case has needed it so far.
   - Confirmed allocations are frozen. An edit is rebased on each bill's remaining need over the remaining checks. A confirmed cent is never silently taken back.
 - **Audit 4 counterexample:** bills A, B, C of $1.01, $1.04 and $5.00, with deposits of $333, $1 and $666.
   - Revision 3's rule gives 34, 35, 166 at the first check, and the second check then can't balance.
