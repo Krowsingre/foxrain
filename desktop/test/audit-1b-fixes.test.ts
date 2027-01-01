@@ -154,3 +154,19 @@ test('Reference line names the months it covers (embre, 1 January 2027)', () => 
   assert.match(two!, /^Before the currency check \(saved 2027-01-01\), November 2026 to December 2026: /);
   assert.equal(referenceLine({ reference: null } as never), null);
 });
+
+test('Codex #24: a sync landing while the currency preview is read cannot widen what Confirm changes', async (t) => {
+  const { db, sync } = await setup(t);
+  await sync([entry('one', 10, { iso_currency_code: null })]);
+  const req = { account_id: 'a', from: range.from, to: range.to };
+  let inject = true;
+  const racing: L.LedgerDb = { ...db, all: async (q, ...p) => {
+    const out = await db.all(q, ...p);
+    if (inject) { inject = false; await sync([entry('two', 30, { iso_currency_code: null })]); }
+    return out as never;
+  } };
+  const preview = await L.currencyPreview(racing, req);
+  assert.equal(preview.will_change, 1, 'the preview shows the one row it read');
+  await assert.rejects(L.confirmCurrency(db, { ...req, code: 'USD', token: preview.token }), { message: L.PREVIEW_CHANGED });
+  assert.equal((await L.transactionById(db, 'one'))?.currency_state, 'unknown', 'nothing changed');
+});

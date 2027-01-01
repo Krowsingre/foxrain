@@ -2540,22 +2540,34 @@ export type CurrencyGroup = { state: CurrencyState; code: string | null; count: 
 const CURRENCY_CHANGES = "currency_state IN ('unknown', 'backfill_pending', 'backfill_failed')";
 
 /** "Confirm currency": counts and amounts by current state for an account and date range. Changes nothing. */
-async function currencyToken(db: LedgerDb, r: CurrencyRequest) {
-  const rows = await db.all<{ k: string }>(
-    `SELECT transaction_id || '|' || currency_state || '|' || COALESCE(currency_code, '') || '|' || amount_cents AS k
+type CurrencyRow = { transaction_id: string; state: CurrencyState; code: string | null; amount_cents: number; changes: number };
+
+/** One read of the range: the preview's groups and its token both come from these rows (Codex review on #24). */
+async function currencyRows(db: LedgerDb, r: CurrencyRequest) {
+  return db.all<CurrencyRow>(
+    `SELECT transaction_id, currency_state AS state, currency_code AS code, amount_cents,
+            CASE WHEN ${CURRENCY_CHANGES} THEN 1 ELSE 0 END AS changes
        FROM transactions WHERE account_id = ? AND date >= ? AND date <= ? ORDER BY transaction_id`, r.account_id, r.from, r.to);
-  return fingerprint([`${r.account_id}|${r.from}|${r.to}`, ...rows.map((x) => x.k)]);
+}
+
+function currencyToken(r: CurrencyRequest, rows: CurrencyRow[]) {
+  return fingerprint([`${r.account_id}|${r.from}|${r.to}`, ...rows.map((x) => `${x.transaction_id}|${x.state}|${x.code ?? ''}|${x.amount_cents}`)]);
 }
 
 export async function currencyPreview(db: LedgerDb, r: CurrencyRequest): Promise<{ groups: CurrencyGroup[]; will_change: number; token: string }> {
-  const groups = await db.all<CurrencyGroup>(
-    `SELECT currency_state AS state, currency_code AS code, COUNT(*) AS count,
-            SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END) AS money_in_cents,
-            SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END) AS money_out_cents,
-            SUM(CASE WHEN ${CURRENCY_CHANGES} THEN 1 ELSE 0 END) AS will_change
-       FROM transactions WHERE account_id = ? AND date >= ? AND date <= ?
-      GROUP BY currency_state, currency_code ORDER BY currency_state, currency_code`, r.account_id, r.from, r.to);
-  return { groups, will_change: groups.reduce((a, g) => a + g.will_change, 0), token: await currencyToken(db, r) };
+  const rows = await currencyRows(db, r);
+  const map = new Map<string, CurrencyGroup>();
+  for (const x of rows) {
+    const k = `${x.state}|${x.code ?? ''}`;
+    const g: CurrencyGroup = map.get(k) ?? { state: x.state, code: x.code, count: 0, money_in_cents: 0, money_out_cents: 0, will_change: 0 };
+    g.count++;
+    if (x.amount_cents < 0) g.money_in_cents -= x.amount_cents;
+    else g.money_out_cents += x.amount_cents;
+    g.will_change += x.changes;
+    map.set(k, g);
+  }
+  const groups = [...map.values()].sort((a, b) => String(a.state).localeCompare(String(b.state)) || (a.code ?? '').localeCompare(b.code ?? ''));
+  return { groups, will_change: groups.reduce((a, g) => a + g.will_change, 0), token: currencyToken(r, rows) };
 }
 
 /** Confirms the unverified rows in the range as USD or another currency, recorded as yours with the time. */
@@ -2565,7 +2577,7 @@ export function confirmCurrency(db: LedgerDb, r: CurrencyRequest & { code: strin
   return serialized(async () => {
     let n = 0;
     await db.transaction(async () => {
-      if (!r.token || (await currencyToken(db, r)) !== r.token) throw new Error(PREVIEW_CHANGED);
+      if (!r.token || currencyToken(r, await currencyRows(db, r)) !== r.token) throw new Error(PREVIEW_CHANGED);
       const c = await db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM transactions WHERE account_id = ? AND date >= ? AND date <= ? AND ${CURRENCY_CHANGES}`,
         r.account_id, r.from, r.to);
       n = c?.n ?? 0;
