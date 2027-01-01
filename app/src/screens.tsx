@@ -446,12 +446,12 @@ function RefundList({ ctx }: { ctx: Ctx }) {
           <P small>
             {shortDate(l.refund.date)} · {accountLabel(l.refund)}{l.reason ? ` · ${REFUND_REASON[l.reason]}` : ''}{l.later_month ? ` · Reduces ${monthLabel(l.later_month)}` : ''}
           </P>
-          {l.purchase && (
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <Btn label="Refund" style={{ flex: 1 }} onPress={() => decide(l.id, 'confirm')} />
-              <Btn label="Not a refund" style={{ flex: 1 }} onPress={() => decide(l.id, 'reject')} />
-            </View>
-          )}
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {l.purchase
+              ? <Btn label="Refund" style={{ flex: 1 }} onPress={() => decide(l.id, 'confirm')} />
+              : <Btn label="Open" style={{ flex: 1 }} onPress={() => ctx.open(l.refund)} />}
+            <Btn label="Not a refund" style={{ flex: 1 }} onPress={() => decide(l.id, 'reject')} />
+          </View>
         </View>
       ))}
     </View>

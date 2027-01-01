@@ -1021,12 +1021,12 @@ function RefundList({ ctx }: { ctx: Ctx }) {
               {l.later_month ? ` · Reduces ${monthLabel(l.later_month)}` : ''}
             </small>
           </div>
-          {l.purchase && (
-            <span className="actions">
-              <button className="btn" onClick={() => decide(l.id, 'confirm')}>Refund</button>
-              <button className="btn" onClick={() => decide(l.id, 'reject')}>Not a refund</button>
-            </span>
-          )}
+          <span className="actions">
+            {l.purchase
+              ? <button className="btn" onClick={() => decide(l.id, 'confirm')}>Refund</button>
+              : <button className="btn" onClick={() => ctx.open(l.refund)}>Open</button>}
+            <button className="btn" onClick={() => decide(l.id, 'reject')}>Not a refund</button>
+          </span>
         </div>
       ))}
     </div>

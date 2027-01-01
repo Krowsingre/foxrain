@@ -2208,6 +2208,8 @@ export function decideTransfer(db: LedgerDb, id: number, action: 'confirm' | 're
       'SELECT * FROM transfer_links WHERE id = ?', id);
     if (!l) throw new Error('Transfer not found.');
     const was = l.status;
+    // Repeating an answer changes nothing (a second click must not overwrite the saved categories).
+    if ((action === 'confirm' && was === 'confirmed') || (action === 'reject' && was === 'rejected')) return;
     if (action === 'confirm') {
       const cat = await db.get<{ id: number }>('SELECT id FROM categories WHERE name = ?', TRANSFER_CATEGORY);
       if (!cat) throw new Error(`The category "${TRANSFER_CATEGORY}" is missing.`);
@@ -2268,7 +2270,7 @@ async function recheckLinks(db: LedgerDb) {
         OR -r.amount_cents <> l.amount_cents OR p.amount_cents <> l.purchase_amount_cents)`);
   for (const l of refunds) {
     await db.run("UPDATE transactions SET category_id = ?, category_source = ? WHERE transaction_id = ? AND category_source = 'refund'",
-      l.prev_category_id, l.prev_category_source, l.refund_id);
+      l.prev_category_id, l.prev_category_source === 'none' ? null : l.prev_category_source, l.refund_id);
     await db.run("UPDATE refund_links SET status = 'needs_review', reason = 'changed' WHERE id = ?", l.id);
   }
 }
@@ -2362,6 +2364,7 @@ export function decideRefund(db: LedgerDb, id: number, action: 'confirm' | 'reje
     const l = await db.get<{ id: number; status: string; refund_id: string; purchase_id: string; amount_cents: number;
       prev_category_id: number | null; prev_category_source: string | null }>('SELECT * FROM refund_links WHERE id = ?', id);
     if (!l) throw new Error('Refund not found.');
+    if ((action === 'confirm' && l.status === 'confirmed') || (action === 'reject' && l.status === 'rejected')) return;
     if (action === 'confirm') {
       if (!l.purchase_id) throw new Error('There is no purchase to link this refund to.');
       const p = await db.get<{ amount_cents: number; category_id: number | null }>('SELECT amount_cents, category_id FROM transactions WHERE transaction_id = ?', l.purchase_id);
@@ -2498,6 +2501,7 @@ export function removeBank(db: LedgerDb, api: Api, item_id: string): Promise<voi
       await db.run('DELETE FROM accounts WHERE item_id = ?', item_id);
       await db.run('DELETE FROM bank_items WHERE item_id = ?', item_id);
       await markDuplicates(db); // a copy kept by the removed bank hands over to the survivor
+      await recheckLinks(db); // a transfer or refund that lost one side goes back to Review
     });
   });
 }

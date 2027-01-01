@@ -556,3 +556,59 @@ test('1B done-when: a month with a refund, a card payment, an equal-amount non-t
   assert.equal(sum('expense_contribution'), 65000);
   close();
 });
+
+// ---- Codex review on PR 22 ---------------------------------------------------------------------
+
+test('PR 22 review: confirming a transfer twice keeps the original categories for a later reject', async () => {
+  const { db, close } = await books();
+  const accounts = await threeAccounts(db);
+  await L.syncAll(db, bank({ i1: { accounts: accounts.i1, added: [
+    tx('o1', { amount: 75, name: 'Transfer to Savings 2222' }), tx('i1x', { account_id: 'sav', amount: -75, name: 'Transfer from Checking' }),
+  ] } }));
+  const other = await catId(db, 'Other expense');
+  await db.run("UPDATE transactions SET category_id = ?, category_source = 'rule' WHERE transaction_id = 'o1'", other);
+  const [l] = await L.transferLinks(db);
+  await L.decideTransfer(db, l.id, 'confirm');
+  await L.decideTransfer(db, l.id, 'confirm');
+  await L.decideTransfer(db, l.id, 'reject');
+  assert.deepEqual(await row(db, 'o1').then((r) => [r!.category_id, r!.category_source]), [other, 'rule']);
+  close();
+});
+
+test('PR 22 review: confirming a refund twice keeps its earlier category for a later reject; a bank change restores no source', async () => {
+  const { db, close } = await books();
+  await shop(db, [shopTx('buy', 20), shopTx('ref', -20, '2026-12-15')]);
+  const [r] = await refunds(db);
+  await L.decideRefund(db, r.id, 'confirm');
+  await L.decideRefund(db, r.id, 'confirm');
+  await L.decideRefund(db, r.id, 'reject');
+  assert.deepEqual(await row(db, 'ref').then((x) => [x!.category_id, x!.category_source]), [null, null]);
+  // Confirm again, then the bank changes the refund: it goes back blank, not with a source of "none".
+  await db.run("UPDATE refund_links SET status = 'suggested' WHERE id = ?", r.id);
+  await L.decideRefund(db, r.id, 'confirm');
+  await L.syncAll(db, bank({ i1: { accounts: [acct('chk')], modified: [shopTx('ref', -19, '2026-12-15')] } }));
+  assert.deepEqual(await row(db, 'ref').then((x) => [x!.category_id, x!.category_source]), [null, null]);
+  assert.equal((await refunds(db))[0].status, 'needs_review');
+  close();
+});
+
+test('PR 22 review: removing one bank of a confirmed transfer sends the other side back to Review', async () => {
+  const { db, close } = await books();
+  const accounts = await threeAccounts(db);
+  await L.setAccountDefaultUse(db, 'card', 'business');
+  await L.syncAll(db, bank({
+    i1: { accounts: accounts.i1, added: [tx('cp', { amount: 300, name: 'CARD AUTOPAY', personal_finance_category: { primary: 'LOAN_PAYMENTS', detailed: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' } })] },
+    i2: { accounts: accounts.i2, added: [tx('cr', { account_id: 'card', amount: -300, name: 'PAYMENT THANK YOU', date: '2026-12-11' })] },
+  }));
+  const [l] = await L.transferLinks(db);
+  await L.decideTransfer(db, l.id, 'confirm');
+  const before = await db.get<{ c: number | null; s: string | null }>(
+    "SELECT out_prev_category_id AS c, out_prev_category_source AS s FROM transfer_links WHERE id = ?", l.id);
+  await L.removeBank(db, bank({}), 'i2');
+  // Put back to what it was before the pair was confirmed.
+  assert.deepEqual(await row(db, 'cp').then((r) => ({ c: r!.category_id, s: r!.category_source })), before);
+  assert.notEqual((await row(db, 'cp'))!.category_source, 'transfer');
+  assert.equal((await links(db))[0].status, 'needs_review');
+  assert.equal((await pnl(db)).provisional_reasons.changed_links, 1);
+  close();
+});
