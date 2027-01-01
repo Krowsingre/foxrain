@@ -44,8 +44,14 @@ No page errors in any run. Screens were not walked on iPhone (see gaps).
 
 - **Measured:** 20,000 transactions on two links of the same card, encrypted file database: sync 648 ms, Same account re-match 97 ms, full-year P&L 39 ms, report CSV 134 ms, rule preview 19 ms, Review duplicates list 13 ms.
 - **Reproduced:** opening the books still changes nothing in `transactions` (startup test from Phase 0 passes against ledger version 3). The version 3 migration adds tables and columns only; it doesn't recompute the matcher's suggestions on open. They are recomputed at the next sync or decision.
-- **Reproduced:** full suite 90 passing, 0 failing; desktop and iPhone typecheck clean.
+- **Reproduced:** full suite 93 passing, 0 failing; desktop and iPhone typecheck clean.
 - **Inferred:** the iPhone app upgrades through `PRAGMA user_version < 3` in `prepareLedger`, the same steps as the Windows migration; the test runs it twice and checks it runs once.
+
+### Found by the Codex review on PR 20, fixed
+
+- **Reproduced, fixed:** three links to one card, Same account for (a, c) then (b, c) left a split off, so three identical rows gave one possible duplicate instead of two. Same account now joins the two whole groups and records which accounts moved, so a reversal moves exactly those back.
+- **Reproduced, fixed:** a `persistent_account_id` that arrives on a later sync (including every account after the upgrade) didn't join accounts that already had identities. It now does.
+- **Reproduced, fixed:** re-confirming a duplicate that changed left it in "Check again?". A decision now keeps a snapshot of both rows when you decide, and asks again only if either row changes after that. This also makes the iPhone upgrade give the same result as Windows for a legacy confirmed copy.
 
 ## 3. Differences from the plan, for embre
 

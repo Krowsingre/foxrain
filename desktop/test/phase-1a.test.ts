@@ -153,6 +153,44 @@ test('1A.1: a merge runs the registered hooks inside the same transaction', asyn
   close();
 });
 
+test('1A.1 (Codex): three links to one card; Same account for (a, c) then (b, c) keeps all three together', async () => {
+  const { db, close } = await books();
+  for (const id of ['i1', 'i2', 'i3']) await L.saveLinkedItem(db, id, 'Blue Bank', 'ins_blue');
+  await L.syncAll(db, api({
+    i1: { added: [tx('x1')] },
+    i2: { accounts: [acct('a2')], added: [tx('x2', { account_id: 'a2' })] },
+    i3: { accounts: [acct('a3')], added: [tx('x3', { account_id: 'a3' })] },
+  }));
+  await L.decideAccounts(db, 'a1', 'a3', 'same');
+  await L.decideAccounts(db, 'a2', 'a3', 'same');
+  const ids = await db.all<{ id: number }>('SELECT DISTINCT ledger_account_id AS id FROM accounts');
+  assert.equal(ids.length, 1);
+  assert.equal(await L.duplicateCount(db), 2, 'three identical rows: one kept, two possible duplicates');
+  assert.deepEqual(await L.accountSuggestions(db), []);
+  // Reversing the second answer moves back exactly what it moved.
+  await L.decideAccounts(db, 'a2', 'a3', 'different');
+  const by = Object.fromEntries((await db.all<{ account_id: string; id: number }>('SELECT account_id, ledger_account_id AS id FROM accounts')).map((r) => [r.account_id, r.id]));
+  assert.notEqual(by.a2, by.a1);
+  assert.equal(by.a1, by.a3, 'the first answer still holds');
+  assert.equal(await L.duplicateCount(db), 1);
+  close();
+});
+
+test('1A.1 (Codex): a persistent id that arrives on a later sync joins accounts that already have identities', async () => {
+  const { db, close } = await books();
+  await L.saveLinkedItem(db, 'i1', 'Blue Bank', 'ins_blue');
+  await L.saveLinkedItem(db, 'i2', 'Green Bank', 'ins_green');
+  await L.syncAll(db, api({ i1: { added: [tx('x1')] }, i2: { accounts: [acct('a2')], added: [tx('x2', { account_id: 'a2' })] } }));
+  assert.equal(await L.duplicateCount(db), 0);
+  await L.syncAll(db, api({
+    i1: { accounts: [acct('a1', { persistent_account_id: 'p-9' })] },
+    i2: { accounts: [acct('a2', { persistent_account_id: 'p-9' })] },
+  }));
+  assert.equal((await db.all('SELECT DISTINCT ledger_account_id FROM accounts')).length, 1);
+  assert.equal(await L.duplicateCount(db), 1);
+  close();
+});
+
 // ---- 1A.2 and 1A.2a one policy, every path ------------------------------------------------
 
 /**
@@ -278,6 +316,25 @@ test('1A.3 (first audit): a confirmed copy whose description the bank changes ke
   close();
 });
 
+test('1A.3 (Codex): re-confirming a changed duplicate clears Check again and Provisional', async () => {
+  const { db, close } = await books();
+  await L.saveLinkedItem(db, 'i1', 'Blue');
+  await L.syncItem(db, api({ i1: { added: [tx('a'), tx('b')] } }), 'i1');
+  await L.setCategory(db, 'a', await catId(db, 'Meals'));
+  await L.decideDuplicate(db, 'b', 'confirm');
+  await L.syncItem(db, api({ i1: { modified: [tx('b', { name: 'Cafe #2' })] } }), 'i1');
+  assert.equal((await active(db, 'b'))!.state, 'needs_review');
+  await L.decideDuplicate(db, 'b', 'confirm');
+  assert.equal((await active(db, 'b'))!.state, 'active');
+  await L.syncItem(db, api({ i1: {} }), 'i1');
+  assert.equal((await active(db, 'b'))!.state, 'active', 'stays settled through another sync');
+  assert.equal((await pnl(db)).provisional_reasons.changed_decisions, 0);
+  // A change to the kept side also asks again.
+  await L.syncItem(db, api({ i1: { modified: [tx('a', { amount: 6 })] } }), 'i1');
+  assert.equal((await active(db, 'b'))!.state, 'needs_review');
+  close();
+});
+
 test('1A.3 (re-audit F03): a pre-0.9 Keep both becomes a legacy decision with no invented counterpart (Windows upgrade)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'foxrain-1a-up-'));
   makeLedger(dir, { version: 2 });
@@ -318,7 +375,7 @@ test('1A.3: the iPhone upgrade carries the same legacy decisions', async () => {
   await L.prepareLedger(db);
   await L.prepareLedger(db);
   assert.deepEqual(await active(db, 't4'), { verdict: 'both_real', state: 'active', source: 'legacy', other_transaction_id: null });
-  assert.deepEqual(await active(db, 't3'), { verdict: 'copy', state: 'needs_review', source: 'legacy', other_transaction_id: 't2' });
+  assert.deepEqual(await active(db, 't3'), { verdict: 'copy', state: 'active', source: 'legacy', other_transaction_id: 't2' }, 'same result as the Windows upgrade');
   assert.equal((await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM duplicate_decisions'))!.n, 2, 'runs once');
   raw.close();
   rmSync(dir, { recursive: true, force: true });

@@ -120,6 +120,8 @@ CREATE TABLE IF NOT EXISTS account_identity_decisions (
   decision                TEXT NOT NULL CHECK (decision IN ('same', 'different')),
   decided_at              TEXT NOT NULL DEFAULT (datetime('now')),
   prev_ledger_account_id  INTEGER,
+  -- JSON list of the Plaid accounts moved by a 'same' answer, so a reversal moves exactly those back.
+  moved_accounts          TEXT,
   PRIMARY KEY (plaid_account_a, plaid_account_b)
 );
 
@@ -184,6 +186,9 @@ CREATE TABLE IF NOT EXISTS duplicate_decisions (
   decided_at            TEXT,
   decided_amount_cents  INTEGER,
   decided_description   TEXT,
+  -- The other row as it was when you decided; a change to either side asks again.
+  decided_other_amount_cents  INTEGER,
+  decided_other_description   TEXT,
   source                TEXT NOT NULL CHECK (source IN ('you', 'legacy')),
   superseded_at         TEXT
 );
@@ -423,10 +428,29 @@ export async function saveLinkedItem(db: LedgerDb, item_id: string, institution:
  * Gives a Plaid account its permanent ledger account: the same one as another
  * Plaid account with the same persistent_account_id, else a new one (1A.1).
  */
+/** Every Plaid account on permanent account `from` moves to `to`; hooks run in the same transaction. Returns who moved. */
+async function moveLedgerGroup(db: LedgerDb, from: number, to: number, reversed = false): Promise<string[]> {
+  if (from === to) return [];
+  const moved = (await db.all<{ account_id: string }>('SELECT account_id FROM accounts WHERE ledger_account_id = ?', from)).map((r) => r.account_id);
+  await db.run('UPDATE accounts SET ledger_account_id = ? WHERE ledger_account_id = ?', to, from);
+  for (const h of accountMergeHooks) await h(db, { from_ledger_account_id: from, to_ledger_account_id: to, reversed });
+  return moved;
+}
+
 async function assignLedgerAccount(db: LedgerDb, account_id: string) {
   const row = await db.get<{ ledger_account_id: number | null; persistent_account_id: string | null; name: string }>(
     'SELECT ledger_account_id, persistent_account_id, name FROM accounts WHERE account_id = ?', account_id);
-  if (!row || row.ledger_account_id != null) return;
+  if (!row) return;
+  if (row.ledger_account_id != null) {
+    // Plaid may send a persistent id later (or only after an upgrade): join the groups it names.
+    if (row.persistent_account_id) {
+      const ids = (await db.all<{ id: number }>(
+        'SELECT DISTINCT ledger_account_id AS id FROM accounts WHERE persistent_account_id = ? AND ledger_account_id IS NOT NULL ORDER BY 1',
+        row.persistent_account_id)).map((r) => r.id);
+      for (const from of ids.slice(1)) await moveLedgerGroup(db, from, ids[0]);
+    }
+    return;
+  }
   const same = row.persistent_account_id
     ? await db.get<{ id: number }>(
         'SELECT ledger_account_id AS id FROM accounts WHERE persistent_account_id = ? AND account_id <> ? AND ledger_account_id IS NOT NULL LIMIT 1',
@@ -678,6 +702,11 @@ async function upgradeToVersion3(db: LedgerDb) {
        SELECT transaction_id, duplicate_of, 'copy', 'active', NULL, amount_cents, description, 'legacy'
          FROM transactions t WHERE duplicate_confirmed = 1 AND duplicate_of IS NOT NULL AND not_duplicate = 0
           AND NOT EXISTS (SELECT 1 FROM duplicate_decisions d WHERE d.transaction_id = t.transaction_id AND d.superseded_at IS NULL)`);
+    await db.run(
+      `UPDATE duplicate_decisions SET
+         decided_other_amount_cents = (SELECT amount_cents FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id),
+         decided_other_description = (SELECT description FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id)
+        WHERE other_transaction_id IS NOT NULL AND decided_other_amount_cents IS NULL`);
     await db.exec('PRAGMA user_version = 3');
   });
 }
@@ -887,12 +916,13 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
   await db.run(
     `UPDATE duplicate_decisions SET state = 'needs_review'
       WHERE superseded_at IS NULL AND verdict = 'copy' AND state = 'active' AND other_transaction_id IS NOT NULL
-        AND EXISTS (SELECT 1 FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id)
         AND EXISTS (
-          SELECT 1 FROM transactions t WHERE t.transaction_id = duplicate_decisions.transaction_id
-             AND (t.duplicate_of IS NOT duplicate_decisions.other_transaction_id
-                  OR t.amount_cents IS NOT duplicate_decisions.decided_amount_cents
-                  OR COALESCE(t.description, '') <> COALESCE(duplicate_decisions.decided_description, '')))`,
+          SELECT 1 FROM transactions t JOIN transactions o ON o.transaction_id = duplicate_decisions.other_transaction_id
+           WHERE t.transaction_id = duplicate_decisions.transaction_id
+             AND (t.amount_cents IS NOT duplicate_decisions.decided_amount_cents
+                  OR COALESCE(t.description, '') <> COALESCE(duplicate_decisions.decided_description, '')
+                  OR o.amount_cents IS NOT duplicate_decisions.decided_other_amount_cents
+                  OR COALESCE(o.description, '') <> COALESCE(duplicate_decisions.decided_other_description, '')))`,
   );
   const r = await db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM transactions t ${DUP_JOIN} WHERE ${POSSIBLE}`);
   return r?.n ?? 0;
@@ -936,9 +966,11 @@ export function decideDuplicate(db: LedgerDb, transaction_id: string, action: Du
       const other = action === 'exclude' ? null : t.duplicate_of ?? prev?.other_transaction_id ?? null;
       if (action === 'confirm' && !other) throw new Error('This row isn’t a possible duplicate.');
       await db.run(
-        `INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description, source)
-         VALUES (?, ?, ?, 'active', datetime('now'), ?, ?, 'you')`,
-        transaction_id, other, action === 'keep' ? 'both_real' : 'copy', t.amount_cents, t.description);
+        `INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description,
+                                          decided_other_amount_cents, decided_other_description, source)
+         VALUES (?, ?, ?, 'active', datetime('now'), ?, ?,
+                 (SELECT amount_cents FROM transactions WHERE transaction_id = ?), (SELECT description FROM transactions WHERE transaction_id = ?), 'you')`,
+        transaction_id, other, action === 'keep' ? 'both_real' : 'copy', t.amount_cents, t.description, other, other);
     }
     await markDuplicates(db);
   }));
@@ -989,9 +1021,11 @@ export function confirmLegacyDecision(db: LedgerDb, transaction_id: string, othe
     if (!d || !t) return;
     await db.run("UPDATE duplicate_decisions SET superseded_at = datetime('now') WHERE transaction_id = ? AND superseded_at IS NULL", transaction_id);
     await db.run(
-      `INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description, source)
-       VALUES (?, ?, ?, 'active', datetime('now'), ?, ?, 'you')`,
-      transaction_id, other_transaction_id, d.verdict, t.amount_cents, t.description);
+      `INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description,
+                                        decided_other_amount_cents, decided_other_description, source)
+       VALUES (?, ?, ?, 'active', datetime('now'), ?, ?,
+               (SELECT amount_cents FROM transactions WHERE transaction_id = ?), (SELECT description FROM transactions WHERE transaction_id = ?), 'you')`,
+      transaction_id, other_transaction_id, d.verdict, t.amount_cents, t.description, other_transaction_id, other_transaction_id);
     await markDuplicates(db);
   }));
 }
@@ -1448,22 +1482,29 @@ export function decideAccounts(db: LedgerDb, accountA: string, accountB: string,
     const la = await db.get<{ id: number }>('SELECT ledger_account_id AS id FROM accounts WHERE account_id = ?', a);
     const lb = await db.get<{ id: number }>('SELECT ledger_account_id AS id FROM accounts WHERE account_id = ?', b);
     if (!la || !lb) throw new Error('Account not found.');
-    const prev = await db.get<{ decision: string; prev_ledger_account_id: number | null }>(
-      'SELECT decision, prev_ledger_account_id FROM account_identity_decisions WHERE plaid_account_a = ? AND plaid_account_b = ?', a, b);
+    const prev = await db.get<{ decision: string; prev_ledger_account_id: number | null; moved_accounts: string | null }>(
+      'SELECT decision, prev_ledger_account_id, moved_accounts FROM account_identity_decisions WHERE plaid_account_a = ? AND plaid_account_b = ?', a, b);
+    let prevId = prev?.prev_ledger_account_id ?? null;
+    let moved: string[] = prev?.moved_accounts ? JSON.parse(prev.moved_accounts) : [];
     if (decision === 'same' && prev?.decision !== 'same') {
-      await db.run('UPDATE accounts SET ledger_account_id = ? WHERE account_id = ?', la.id, b);
-      for (const h of accountMergeHooks) await h(db, { from_ledger_account_id: lb.id, to_ledger_account_id: la.id, reversed: false });
+      // b's whole group joins a's, so earlier answers about either group still hold.
+      prevId = lb.id;
+      moved = await moveLedgerGroup(db, lb.id, la.id);
     }
-    if (decision === 'different' && prev?.decision === 'same' && prev.prev_ledger_account_id != null) {
-      await db.run('UPDATE accounts SET ledger_account_id = ? WHERE account_id = ?', prev.prev_ledger_account_id, b);
-      for (const h of accountMergeHooks) await h(db, { from_ledger_account_id: la.id, to_ledger_account_id: prev.prev_ledger_account_id, reversed: true });
+    if (decision === 'different' && prev?.decision === 'same' && prevId != null && moved.length) {
+      // Move exactly the accounts this answer moved back to their own permanent account.
+      const now = await db.get<{ id: number }>('SELECT ledger_account_id AS id FROM accounts WHERE account_id = ?', moved[0]);
+      await db.run(
+        `UPDATE accounts SET ledger_account_id = ? WHERE account_id IN (SELECT value FROM json_each(?))`, prevId, JSON.stringify(moved));
+      for (const h of accountMergeHooks) await h(db, { from_ledger_account_id: now?.id ?? la.id, to_ledger_account_id: prevId, reversed: true });
+      moved = [];
     }
     await db.run(
-      `INSERT INTO account_identity_decisions (plaid_account_a, plaid_account_b, decision, prev_ledger_account_id)
-       VALUES (?, ?, ?, ?)
+      `INSERT INTO account_identity_decisions (plaid_account_a, plaid_account_b, decision, prev_ledger_account_id, moved_accounts)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(plaid_account_a, plaid_account_b) DO UPDATE SET decision = excluded.decision, decided_at = datetime('now'),
-         prev_ledger_account_id = COALESCE(account_identity_decisions.prev_ledger_account_id, excluded.prev_ledger_account_id)`,
-      a, b, decision, decision === 'same' ? lb.id : prev?.prev_ledger_account_id ?? null);
+         prev_ledger_account_id = excluded.prev_ledger_account_id, moved_accounts = excluded.moved_accounts`,
+      a, b, decision, prevId, JSON.stringify(moved));
     await markDuplicates(db);
   }));
 }

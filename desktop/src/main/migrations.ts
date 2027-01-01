@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS account_identity_decisions (
   decision                TEXT NOT NULL CHECK (decision IN ('same', 'different')),
   decided_at              TEXT NOT NULL DEFAULT (datetime('now')),
   prev_ledger_account_id  INTEGER,
+  -- JSON list of the Plaid accounts moved by a 'same' answer, so a reversal moves exactly those back.
+  moved_accounts          TEXT,
   PRIMARY KEY (plaid_account_a, plaid_account_b)
 );
 CREATE TABLE IF NOT EXISTS duplicate_decisions (
@@ -105,6 +107,9 @@ CREATE TABLE IF NOT EXISTS duplicate_decisions (
   decided_at            TEXT,
   decided_amount_cents  INTEGER,
   decided_description   TEXT,
+  -- The other row as it was when you decided; a change to either side asks again.
+  decided_other_amount_cents  INTEGER,
+  decided_other_description   TEXT,
   source                TEXT NOT NULL CHECK (source IN ('you', 'legacy')),
   superseded_at         TEXT
 );
@@ -207,6 +212,10 @@ export const MIGRATIONS: Migration[] = [
         INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description, source)
           SELECT transaction_id, duplicate_of, 'copy', 'active', NULL, amount_cents, description, 'legacy'
             FROM transactions WHERE duplicate_confirmed = 1 AND duplicate_of IS NOT NULL AND not_duplicate = 0;
+        UPDATE duplicate_decisions SET
+          decided_other_amount_cents = (SELECT amount_cents FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id),
+          decided_other_description = (SELECT description FROM transactions o WHERE o.transaction_id = duplicate_decisions.other_transaction_id)
+         WHERE other_transaction_id IS NOT NULL;
       `);
 
       // Every decision from before 0.9 is carried over (counted before duplicate_of is recomputed).
