@@ -39,7 +39,7 @@ These describe independent properties. A user can record an unverified reserve, 
 
 ## 2. Remove setup barriers at the source
 
-1. **Local startup.** Split local unlock, database readiness and optional bank configuration. Preserve Apple device authentication, Keychain protection, Windows DPAPI, encrypted storage, recovery and read-only failure behavior. Never discard existing books or credentials to enter local mode.
+1. **Local startup** (release R1 in §4, no schema change). Split local unlock, database readiness and optional bank configuration. Preserve Apple device authentication, Keychain protection, Windows DPAPI, encrypted storage, recovery and read-only failure behavior. Never discard existing books or credentials to enter local mode.
 2. **Manual accounting.** Allow cash, bank and card accounts, opening balances, income, purchases, deposits, withdrawals, transfers and corrections. Preserve existing manual choices and ask about ambiguous use. An opening balance affects the starting position without creating income. Avoid creating a ledger transaction for merely dividing a paycheck.
 3. **Optional imports.** Local rules and categorization can run with an absent server. Attempt bank backfill only for eligible linked accounts when available. Keep historical bank connections working. Never sync a manual account as if it had a bank token.
 4. **Later connection.** On linking a previously manual account, preview account identity, statement coverage, proposed matches and balance differences. Let the user link the sources or keep distinct accounts. Do not add the imported starting balance to the existing one. Preserve the source IDs needed to undo a merge.
@@ -58,6 +58,11 @@ A scheduled $1,200 insurance bill can generate a usual $100 monthly provision wi
 4. When the bank entry arrives, propose a match using account, amount, due date, payee, currency and prior decisions. Confirmation attaches evidence to the existing event. Never silently replace a user classification. Similar amounts and dates alone do not establish identity.
 5. A bank correction or removal reopens the link for review. Preserve manual decisions and historical receipts. Keep questionable progress out of verified totals until reconciled.
 
+**Duplicates.**
+- Two identical real paychecks on one day and account currently collapse into one. This was reproduced: $1,800 of income instead of $3,600.
+- Under duplicate policy A, the second deposit must stay visible as uncertain. It doesn't fund an allocation until it's reviewed.
+- Manual entries carry their own IDs and are never auto-flagged against each other.
+
 Track applied cents. A $60 payment on a $100 occurrence leaves $40. Two bills may be covered by one payment only through explicit allocations totaling no more than that payment. Preserve the Goals rule that one transfer funds one goal. The planned ledger split feature and payday allocations have distinct purposes.
 
 ### Credit cards, refunds and transfers
@@ -72,6 +77,7 @@ In Master, internal transfers cancel. Across a profile boundary use Moved in or 
 - Preserve the approved use of current membership across all report dates. Preserve the original membership and inputs on each confirmed payday or goal record. After a membership change, explain the difference and require review of affected future plans. Historical receipts remain reproducible.
 - Carry profile ID, membership version, account filters and a request generation through lists, forecasts, confirmations, bulk actions, exports and drill-downs. Discard stale responses and repeat previews when inputs change. Keep global categories and rules visibly global.
 - Allow profiles to own display settings, income views and targets. Give a shared obligation one responsible funding source and reference it in other relevant views. A single deposit cannot fund two payday receipts because two profiles display it.
+- **One reservation ID per hold.** Payday and Goals reference the same holding source and the same reservation. With $1,000 of eligible cash and $600 held for Bills, goal set-asides can't exceed $400 before other holds. Linking previously declared outside funds reconciles against that same $1,000. A payment, the release of its reserve and the updated account balance share one cutoff, so none is applied twice. Stale evidence blocks fresh verification.
 - Extend the exact funding pool restriction in Goals G3.3 to payday commitments. When sources overlap, route commitments through one common eligible pool or require disjoint sources. Enforce limits across profiles and holding accounts. Declared outside funds need an identity and reconciliation when subsequently linked.
 - Use Profiles F2 and F3 for coverage, source dates, currency and eligibility. Preserve nulls. A user-confirmed bills amount is sufficient for a clearly labeled manual projection. Only verified available funds under the appropriate freshness rules support bank-backed claims. Stale or incomplete data triggers review without blocking unrelated tasks.
 
@@ -91,20 +97,41 @@ This sequence changes scope and ordering for review. The existing plans still co
 
 | Order | Deliverable | Exit condition |
 |---|---|---|
-| 0 | Preserve desktop 0.8.1 safe upgrades. Establish equivalent iPhone upgrade and recovery safety before changing its live schema. | Tested interruption and recovery for each affected driver. Unknown versions remain protected. |
-| 1A | Account identity, duplicates, totals, reporting and freshness | Provisional totals are explainable. Reports, drill-down and CSV agree to cents. |
-| 1B | Use classification, transfers, refunds and currency | Ambiguous evidence remains visible. Existing user decisions survive. |
-| Proposed 1C | Local startup, manual accounts and basic entries | Both clients start with no server. Entry, classification, local rules and reporting work offline. Existing connections survive upgrade. |
-| F1 to F4 | Shared flow classification, history coverage, balance evidence and categories | Manual and bank evidence follow documented coverage rules. Current, available and unknown remain distinct. |
-| P1 to P5 | Profiles and all profile-aware paths together | Master reconciles to corrected prior reports. Switching and overlapping membership cannot leak or multiply funds. |
-| 2B | Portable encrypted backup and verified restore | Prove restore on another device first. Declare backup policies for every new table as it is introduced. Keep secrets and live bank cursors out. |
-| Shared schedules | Income, obligations, exceptions, holds, commitments, evidence links and corrections | A single obligation supplies each view. Replays, overrides and reversals remain consistent. |
-| Unified interface | Five tabs, profile-aware Home, first-use shortcuts and Windows navigation | Both a planner and a bookkeeper complete their first task without configuring the other features. |
-| Payday | Dated forecasts, reviews, history, protected spending and shortfalls | Both platforms pass the reference cases. Basic matching and duplicate prevention must exist before combining imported and manual activity. |
-| G2 to G4 | Historical capacity, goal plans, progress and linked payday contributions | No overlap, unsupported funding, double provisions or hidden reductions. Persistent goal tables are covered by 2B. |
-| 2A | Non-destructive disconnect, archive, reconnect and overlap handling | Preserve receipts, profiles and historical evidence. Keep Remove unavailable while profiles exist until this is safe. |
-| 3.1 to 3.5 | Statement reconciliation, transaction splits, receipts, full exports, CSV and OFX import | Retain each independent specification and regression gate. Keep filtered list and business report exports distinct. |
-| 2C | Separately specified cross-device synchronization | Research first. Require conflict history, idempotent replay, device recovery and randomized failure testing before promising synchronization. |
+| 0 | Keep desktop 0.8.1's safe upgrades. Start the iPhone encrypted-driver proof and a device development build **now, in parallel**. TestFlight distribution is a separate, later step that needs the owner's Apple account. | Tested interruption and recovery for each affected driver. Unknown versions stay protected. |
+| R1 | **Start without a server.** The Windows app opens its local books with no server set, and asks for the server only when a bank action is used. Local rules and category matching run apart from the optional Plaid re-download, and each outcome is reported separately. No schema change. iPhone follows the driver proof. | Tested offline, with no token, with a cancelled link and with a failed refresh. An old install with bank settings keeps everything. |
+| R2 | **Shared Payday engine and fixtures.** Pure TypeScript functions, not wired to stored balances. | Every number in PAYDAY and in §5 below passes on Windows and iPhone test runs. |
+| R3 | Clickable prototype of the seven screens in the five-tab Foxrain design, with the June sample outside the app, including an unconfigured first launch. Runs alongside R2. | New users find the three amounts and the $985 gap, and know they move money themselves. |
+| **First useful milestone** | R1 plus an **estimate that isn't saved** from R2: take-home pay, cadence, next date and one bill give an estimate, the next due date and any missing information. Existing bill funds are an amount, an explicit $0, or Unknown. The screen says before entry that nothing is saved. Record payday is hidden. | Two minutes from a clean launch to an estimate; three minutes for one check and three bills. No setup wizard, bank, profile choice, goal or history needed. |
+| 1A | Account identity, duplicates, totals, reporting and freshness. Also: a possible-duplicate **deposit** stays visible as uncertain and can't fund an allocation. Manual entries are never auto-flagged as duplicates of each other; retries are caught by idempotency key instead, and similarities across sources are review candidates. Undoing a confirmed duplicate gives two labelled actions, **Back to Review** and **Keep both charges**, identical on both platforms. | Provisional totals can be explained. Reports, drill-down and CSV agree to the cent. |
+| 1B | Use classification, transfers, refunds and currency | Ambiguous evidence stays visible. Existing decisions survive. |
+| 1C | Manual accounts and entries (schema change through the safe-upgrade runner). A local account exists apart from any bank link. **Parity in every read path:** the list, count, detail, account and bank filters, Review, charts, both exports, pending replacement, duplicate logic and restore. Today only the profit and loss and the daily totals skip the bank join. The re-download query never passes a missing provider ID to sync. | The $5 manual expense appears exactly once in the unfiltered list, business report, chart, detail and contributing CSV rows. A bank-only filter excludes cash. A bank refresh never changes a manual account's ownership. |
+| F1 to F4 | Shared flow classification, history coverage, balance evidence and categories (including the one protected-amount record, PAYDAY C2) | Manual and bank evidence follow the coverage rules. Current, available and unknown stay distinct. |
+| P1 to P5 | Profiles and every profile-aware path together | Master reconciles to the corrected prior reports. Switching and overlapping membership can't leak or multiply funds. |
+| 2B proof | Portable restore proven on another device, in parallel with the rows above | As in the next-phase plan. |
+| Shared schedules and **saved paydays** | Income, obligations, exceptions, holds, reserves, commitments, evidence links, corrections and receipts. This is the first release that stores Payday records. It needs 1C (manual identity), F3 (balance evidence), F4 (protected amounts), P1 (membership) and a backup policy for every new table. | See the A1 pass condition below. One obligation supplies every view. |
+| Unified interface | Five tabs, profile-aware Home, first-use shortcuts and Windows navigation | A planner and a bookkeeper each finish a first task without setting up the other's features. |
+| Payday | Dated forecasts, reviews, history, protected spending and shortfalls, with Planned spending only | Both platforms pass the reference cases. Basic matching and duplicate prevention exist before imported and manual activity mix. |
+| G2 to G4 | Historical capacity, goal plans, progress and linked payday contributions. Manual goal amounts ("Based on your entries") work from day one of this release. | No overlap, unsupported funding, double provisions or hidden reductions. Stored goal tables are covered by 2B. |
+| 2A | Non-destructive disconnect, archive, reconnect and overlap handling | Keep receipts, profiles and historical evidence. Remove stays unavailable while profiles exist until this is safe. |
+| 3.1 to 3.5 | Statement reconciliation, transaction splits, receipts, full exports, CSV and OFX import | Each keeps its own specification and regression gate. |
+| 2C | Separately specified cross-device sync | Research first. |
+
+**A1 pass condition for saved paydays:**
+1. Record one check and a partial bill payment.
+2. Reopen, upgrade to profiles, link the same account, restore, and retry the deposit.
+3. Check the result:
+   - the check, the reserve and the payment each occur once;
+   - the original receipts keep their context;
+   - Master agrees with the corrected ledger;
+   - a failed restore leaves existing books intact.
+
+An earlier Master-only saved release was considered and not recommended. If the owner chooses it anyway, it needs all of the following before it accepts real records:
+- a real, stable plan ID;
+- named manual holding sources;
+- allocation IDs and a reserve ledger;
+- protected amounts;
+- a restore policy;
+- an idempotent migration to profiles.
 
 ### Changes to propose in companion documents
 
@@ -126,7 +153,8 @@ These are future checks. The proposed feature does not yet exist. Use shared fix
 | ID | Scenario | Required result |
 |---|---|---|
 | UX-01 | Clean install offline, canceled linking, old install with bank settings | Local tasks work without a server. Cancel loses no data. Upgrade preserves books, credentials and preferences. |
-| UX-02 | Start each shortcut, leave and return, exit demo | Draft resumes. All tabs remain accessible. Sample records never appear in actual books. |
+| UX-02 | Start each shortcut, leave and return | Draft resumes. All tabs remain accessible. The app has no sample mode, because the sample lives in the external prototype. |
+| UX-04 | First useful milestone, clean install offline | An estimate appears with no server, bank, profile or history. The screen says it isn't saved. Record payday isn't shown. An Unknown bills balance gives "coverage unknown", not $0. |
 | UX-03 | Large text, screen reader, keyboard, dark mode, private amounts, denied reminders | Main actions remain accessible. No warning depends only on color. Test the timing goals in the handoff. |
 | PAY-01 | June standard, empty reserve and $200 protected cases | Match [the reference household](PAYDAY.md#reference-household-for-both-platforms), including $115 closing reserve, $8,255 upcoming total, $985 required top-up and $85 unresolved gap. |
 | PAY-02 | $100 over three equal checks | $33.33, $33.34, $33.33. Every confirmed split sums to the deposit, including after edits and rounding. |
@@ -142,15 +170,65 @@ These are future checks. The proposed feature does not yet exist. Use shared fix
 | FIN-04 | $1,200 yearly bill, $300 toward $500 goal, weak source funding, protected necessities | Count the obligation once, leave $200 on the same goal, limit support to source capacity and preserve the spending floor. |
 | FIN-05 | Zero, two and three qualifying months, stale available balance | User targets and declared forecasts work immediately. Historical suggestions require the threshold and remaining evidence tests. Stale funds cannot verify new progress. |
 | FIN-06 | Spending carryover, refund, incomplete tracking, reset allowance | Preserve real cash. No duplicated credit. Hide unsupported remaining amounts. |
+| PAY-09 | $100 cleared, second deposit delayed, $120 of bills before the next usable deposit, $50 protected | A $70 gap is shown with savings paused. The floor is kept. Money received can be recorded without confirming the split. |
+| PAY-10 | $636 a year, 53 Friday checks in 2027; two one-cent bills over two checks | Monthly provision $53, per check $12, January planned $60, February $48. Annual cents reconcile. One cent on each check. |
+| PAY-11 | One-off $1,200 bill right after the first of 12 monthly checks | The $100 share plus a $1,100 advance pays it. The remaining 11 checks collect nothing for it unless a reserve was chosen. |
+| PAY-12 | Empty-start June household into year two | $0 at the end of June, $985 at the end of May, $3,485 next June covers June exactly. A delayed June deposit triggers a new timing check. |
+| PAY-13 | $400 of monthly groceries protected, $100 covered by a scheduled bill, two equal checks | $300 is protected once across the month, about $150 per check if timing allows. Never $300 per check, never $0. |
+| FIN-07 | $800 allowance, $650 of complete activity, carryover declined; then move to a goal | $150 stays unassigned, and moving it needs a confirmation. With incomplete activity it shows as unknown. |
+| FIN-08 | $1,000 eligible cash, $600 held for Bills, in two profiles and after a relink | Goal set-asides are capped at $400. One reservation ID everywhere. A bank match adds evidence without reposting. |
+| FIN-09 | Manual cash account with a $5 business Travel expense, alongside a linked account | The list, report, chart, detail and CSV each show the $5 exactly once. A bank-only filter excludes it. |
+| FIN-10 | Confirmed duplicate, then each undo action, on both platforms | Back to Review: $1,800 included and 1 possible duplicate. Keep both charges: $3,600 included and 0 possible duplicates. The same labels and results on Windows and iPhone. |
 | DATA-01 | Backup, interrupted upgrade, invalid restore, disconnect and reconnect | Recover every receipt, decision and contribution. Never restore credentials from portable records. No unreviewed deletion or replay. |
 | DATA-02 | Same fixtures on Windows and iPhone, app offline on one device | Identical inputs yield identical cents and dates. Neither client claims changes have reached another device without sync. |
 
 ## 6. Decisions still needed before building
 
-1. Approve the revised product scope, five-tab navigation and visual integration with 03E. Keep the Payday hierarchy even if brand colors change.
-2. Confirm 1C, the addition of manual targets, backup ordering and when to expose bank-linked planning. Clarify whether self-hosted linking is the only initial offering.
-3. Decide the protected spending prompt, default carryover treatment, allocation of partial deposits and default timing of later catch-up installments. Preview outcomes before committing.
-4. Confirm how pooled plans reference jointly visible obligations, how to attribute outside funds and when a manual balance is sufficient to display remaining spending.
-5. Approve an explicit policy for weeks and one-offs in the Goals monthly provision, the forecasting horizon beyond a year and rounding across monthly and payday views. Test them with a 53-payday year and a paid-ahead bill.
+These are still the owner's to approve. Each has the reviewers' recommendation.
+
+1. **Scope, five tabs and 03E:**
+   - Recommended: approve.
+   - Keep the Payday hierarchy (dark amount panel, three rows) in 03E's colours.
+   - Transactions shows Review's count.
+2. **Order:**
+   - Recommended: the §4 order, with the first useful milestone (R1 and the estimate that isn't saved) before 1A, and saved paydays after 1C, F1 to F4 and P1.
+   - Manual goal amounts as in G2 to G4.
+   - Self-hosted bank linking is the only route for now.
+3. **Protected spending, carryover, partial deposits and catch-ups:**
+   - Recommended: protected necessities are checked with bills before savings (PAYDAY C2), and asked once at setup.
+   - Carryover is off by default and leaves money unassigned, never erased.
+   - A partial deposit goes to the combined dated need.
+   - Each catch-up is either an advance or a continuing reserve, and later ones are spread over the checks before the deadline. All are previewed.
+4. **Pooled obligations and outside funds:**
+   - Recommended: one funding source per obligation, and one reservation ID shared with Goals.
+   - Outside funds are a named hold.
+   - A manual balance supports Planned spending, never Remaining spending.
+5. **Calendar and rounding:**
+   - Recommended: Goals uses Payday's calendar.
+   - The horizon is 12 months from review plus the next payday.
+   - Cumulative half-up rounding, with the two labelled monthly measures (PAYDAY B).
+6. **Sample mode:**
+   - Recommended: no sample inside the app. The June household stays in the external prototype.
 
 **Requested review output.** For each conflict, identify the exact plan section or code path, a reproducible example, the effect on users, the proposed correction and a release test. Separate changes to existing decisions from implementation details. Identify any current Foxrain or Payday capability without a destination. Keep the review independent of code changes.
+
+## 7. Revision 2 changes
+
+| Source | Change | Where |
+|---|---|---|
+| Claude C1 | Tagline removed | README First launch |
+| Claude C2, review 2 | Sample mode removed from the app and kept in the prototype | README First launch, UX-02, §6.6 |
+| Claude F1, F4, review 2 | R1 start without a server, and local sorting split from the re-download | §2.1, §4 |
+| Review 2 A1 | The estimate isn't saved at first; saved paydays come after 1C, F3, F4 and P1; the Master-only saved release isn't recommended | README, §4 |
+| Review 2 A2 | 1C read-path parity; the earlier "every report joins bank items" claim corrected | §4 1C, FIN-09 |
+| Review 2 A3 | Restore split into two labelled actions on both platforms | README Transactions, §4 1A, FIN-10 |
+| Claude F3 | Identical paychecks stay visible as uncertain, and manual entries aren't auto-flagged | §3, §4 1A |
+| Review 2 A4, Claude C5 | Protected necessities checked with bills, floor derived from F4, one shared record | PAYDAY C2, PAY-09, PAY-13 |
+| Review 2 A5 | Monthly provision vs Planned this month, and tie pennies | PAYDAY B, PAY-10 |
+| Review 2 A6 | Advance vs continuing reserve, and year two of the empty start | PAYDAY B, reference household, PAY-11, PAY-12 |
+| Review 2 A7, Claude C6 | Unassigned money after carryover, and one reservation ID | PAYDAY 5, §3, FIN-07, FIN-08 |
+| Claude M1, review 2 | Tax reserves and planned versus actual defined and moved to the backlog | README |
+| Claude M3 | Planned spending only at first | PAYDAY 5 |
+| Review 2 F6 | iPhone driver proof and device build in parallel, separate from TestFlight | §4 row 0 |
+
+Not changed: the owner's approved decisions on profiles, duplicate policy A, profiles before goals, and 2B before stored goals.

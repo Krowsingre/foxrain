@@ -1,6 +1,8 @@
 # Foxrain with Payday | Product and development handoff
 
-1 January 2027 · Krowsingre Publishing · Proposal 1 · **For review, documentation only**
+1 January 2027 · Krowsingre Publishing · Proposal revision 2 · **For review, documentation only**
+
+> **Revision 2** applies [Claude's audit](https://github.com/Krowsingre/foxrain/blob/claude/payday-merger-audit/docs/audits/2027-01-01-payday-merger-audit.md) and [review 2](../../audits/2027-01-01-payday-merger-response.md), findings A1 to A7. The changes are listed in [MERGER §7](MERGER.md#7-revision-2-changes). Nothing here is approved to build.
 
 > **Review 2** · [Independent audit of the revised sequence](../../audits/2027-01-01-payday-merger-response.md) evaluates [Claude’s recommendations](https://github.com/Krowsingre/foxrain/blob/5cbbece9e99e30c75c5db8d57f578c83fc5970ac/docs/audits/2027-01-01-payday-merger-audit.md) against this proposal. Read both before revising the release order or calculation rules.
 
@@ -51,15 +53,16 @@ Automatic tracking depends on entered or imported evidence. History-based recomm
 
 ## First launch
 
-After local device protection, show **Welcome to Foxrain**, followed by “Plan your money, track your spending and save for what matters.” Ask “What would you like to do first?” Present a short list with no prerequisite questionnaire.
+After local device protection, show **Welcome to Foxrain** and “What would you like to do first?” with no tagline (the owner's rule: plain labels, no flavour text). Present a short list with no prerequisite questionnaire.
 
 | Starting action | First useful result |
 |---|---|
-| Plan my next paycheck | Take-home pay, next date, cadence and one bill produce an immediate estimate. Prompt for existing bill funds before confirming coverage. |
+| Plan my next paycheck | Take-home pay, next date, cadence and one bill produce an immediate estimate. Existing bill funds: an amount, an explicit $0, or Unknown (the estimate then says coverage is unknown). Until saved paydays ship (MERGER §4), this is an **estimate that isn't saved**: the screen says so before any entry, and Record payday isn't shown. |
 | Track my transactions | Name an account, choose its type and enter an opening balance or mark it unknown. Record the first transaction immediately. |
 | Set a savings goal | Enter a name, amount, optional date and starting amount. Show what the target requires using declared inputs. |
 | Connect my bank | Explain the optional provider, then start the available connection flow. A canceled or failed link returns to a working local app. |
-| Explore an example | Open an isolated sample using the June case. Exit in one action. Keep it out of personal records, exports, backups, reminders and sync. |
+
+The June sample household stays in the external clickable prototype only. The approved design handoff bars shipping the prototype's fictional data, so the app has no sample mode unless the owner decides otherwise.
 
 These are shortcuts. All other tasks remain available. Create Master automatically with no extra profiles. With one profile, avoid an unnecessary selection step. Do not require registration, bank setup, server secrets, a business decision, prior history, custom rules, a budget, a goal, daily logging, notification permission or cloud setup. Persist drafts. Existing users retain their records and preferences and can skip first-run guidance.
 
@@ -72,10 +75,10 @@ Once delivered, manual users can maintain accounts, opening balances, cash, tran
 | iPhone tab | Primary content | Where existing capabilities go |
 |---|---|---|
 | **Home** | Profile overview, next meaningful action, upcoming bills, warnings | Review payday, payday history, Income and schedules, spending allowance, recent activity, links to unresolved items |
-| **Transactions** | Ledger, period, search, account and use filters, sorting, notes and detail | Review with count, duplicate decisions and undo, Auto sort, Rules and Categories, filtered exports where supported. Future splits and receipts in detail. |
+| **Transactions** | Ledger, period, search, account and use filters, sorting, notes and detail. The tab shows Review's count. | Review with count, duplicate decisions and undo, confirmed duplicates (also linked from Settings), Auto sort, Rules and Categories, filtered exports where supported. Future splits and receipts in detail. Undoing a confirmed duplicate offers two labelled actions on both platforms: **Back to Review** and **Keep both charges** (today Windows does the second and iPhone the first under the same name Restore). |
 | **Bills** | Upcoming, By frequency, calendar, paid history and overdue items | Expense schedules, next due, annual costs, estimates, manual payments, matching, buffer and coverage |
 | **Goals** | Target, deadline, starting funds, progress, contributions and savings preferences | Funding source, three suggested plans when eligible, protected amounts, commitments and re-planning |
-| **Reports** | Business profit and loss, personal cash flow and planned versus actual | Drill-down, omissions, provisional status, reconciliation differences and report CSV |
+| **Reports** | Business profit and loss and personal cash flow. Later: planned versus actual (see below). | Drill-down, omissions, provisional status, reconciliation differences and report CSV |
 
 **Header.** Show the current profile name with the switcher. A visible account control opens Accounts for balances, manual accounts, bank links, sync, errors, retries and statement reconciliation. Settings holds preferences, privacy, update controls, optional server configuration, reminders, backup, restore and eventual device synchronization. Keep existing deep links working. Prioritize labeled actions and accessible menus on compact displays.
 
@@ -87,13 +90,17 @@ Once delivered, manual users can maintain accounts, opening balances, cash, tran
 |---|---|---|
 | Planned or remaining spending | Net profit for the period | Combined cash flow |
 | Next payday and allocation | Revenue and expenses | Eligible account balances |
-| Upcoming bills and coverage | Tax reserves and obligations | Upcoming obligations counted once |
+| Upcoming bills and coverage | Obligations, and later tax reserves (see below) | Upcoming obligations counted once |
 | Savings progress | Transactions awaiting review | Savings progress and coverage |
 | Recent transactions | Recent transactions | Financial activity |
 
 Personal and Business are optional templates. Household, Vacation or Emergency Fund are examples of names a user might choose. A household profile belongs to one user. Shared access by other people remains separate scope. With Master alone, show the task the user started with. A user can choose a landing tab and reorder relevant Home information per profile. Keep important funding gaps visible.
 
 **Personal Home example.** Show $800 planned spending, $2,500 for bills, $300 savings and July 1 as the next payday after the June 1 check. The first upcoming payments are rent $1,500 on June 2, truck $425 on June 3 and electricity $160 on June 5. Show **Review payday** before confirmation, then **View record**. Show remaining spending only when activity supports it. Do not repeat the $800 as if it were still available after untracked purchases.
+
+**Backlog, not in the first releases:**
+- **Tax reserves:** a hold you choose by hand, using the same reserve record as Bills and Goals. Foxrain calculates no tax.
+- **Planned versus actual:** compares a frozen plan version, period and profile with matched events. It lists unmatched items and later corrections. A later plan edit never erases a past difference.
 
 ## Design and usability
 

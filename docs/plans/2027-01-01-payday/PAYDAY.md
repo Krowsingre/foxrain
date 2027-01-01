@@ -61,9 +61,11 @@ Show an approximate share as the user types. For example, $1,100 yearly is about
 
 ### 5. Between checks
 
+The first release shows **Planned spending** only. Remaining spending waits until the conditions below can be met. Completing 1A and 1B isn't enough on its own.
+
 Show **Planned spending** when based on a split alone. Show **Remaining spending** only for an identified period and funding scope with sufficient recorded activity. Compute it from recorded allowance, explicitly carried funds, eligible purchases and linked refunds. Keep transfers and separately funded bill payments out of that deduction. Show overspending as a gap. If the evidence is incomplete, label the figure as an estimate or ask for review. Always keep actual bank balances distinct.
 
-At period end offer carryover, assignment to savings, or starting a new allowance. Preserve any unassigned cash and any shortfall. Resetting the display must never erase money or create a transfer. New savings assignments follow the same confirmation and funding checks as other contributions.
+At period end offer carryover, assignment to savings, or starting a new allowance. Carryover is off by default. Turning it off resets the next allowance shown. It doesn't erase the money or make it available twice. Example: an $800 allowance with $650 of complete eligible activity leaves $150 **unassigned**. Moving it to a goal needs a confirmation. With incomplete activity the remainder is **unknown**, not $150. Preserve any unassigned cash and any shortfall. Resetting the display must never erase money or create a transfer. New savings assignments follow the same confirmation and funding checks as other contributions.
 
 ## Proposed calculation contract
 
@@ -91,7 +93,19 @@ for each deposit in stable date and ID order
     previous = cumulativeBills
 ```
 
-Initialize cumulativePay to zero. If P is zero or unknown, ask for income and show obligations without dividing. On a missed check, revised bill or adjusted split, freeze confirmed entries. Reprice the remaining ordinary bill need over the remaining expected deposits. Keep top-ups and buffers distinct from ordinary shares. Preserve surplus as a reserve, show its effect, and require confirmation before releasing it. If revised ordinary need is negative, schedule zero additional ordinary funding and surface the excess for review.
+**Two monthly measures, one obligation.** The same obligation and calendar feed both, under different labels:
+- **Monthly provision** is the Goals normalisation: annual cost ÷ 12, with the goals plan's remainder policy. It's used for historical capacity.
+- **Planned this month** is the sum of that month's dated check shares, from the algorithm above. It's used for paydays.
+
+They reconcile over the cycle to the cent, but not month by month. Never subtract both from capacity. Example: $636 a year with 53 equal Friday checks in 2027 gives a $53 monthly provision and $12 per check. January (five checks) plans $60, and February (four checks) plans $48.
+
+When allocating by bill as well as by check, settle tie pennies in one fixed order (bill ID). Two one-cent bills split across two checks put one cent on each check, not two cents on the first.
+
+Initialize cumulativePay to zero. If P is zero or unknown, ask for income and show obligations without dividing. On a missed check, revised bill or adjusted split, freeze confirmed entries. Reprice the remaining ordinary bill need over the remaining expected deposits. Keep top-ups and buffers distinct from ordinary shares. Every catch-up is one of two kinds, chosen and shown before confirming:
+- An **advance** for a named obligation is credited once against that obligation's remaining need. Later ordinary shares for it stop when it's paid.
+- A **continuing reserve** is kept only for later obligations or a target the user chose.
+
+Example: a one-off $1,200 bill is due right after the first of 12 monthly checks. It's paid by the usual $100 plus a $1,100 advance. The 11 remaining checks then collect nothing for it, unless the user keeps a reserve on purpose. Preserve surplus as a reserve, show its effect, and require confirmation before releasing it. If revised ordinary need is negative, schedule zero additional ordinary funding and surface the excess for review.
 
 Group same-day checks for display. Charge a fixed savings target and fixed buffer once per funding pool and payday date. For partial arrivals, deduct amounts already recorded for that date and recompute only the outstanding portion. Never assume that the second check cleared. Flag a shortfall if it is delayed.
 
@@ -103,6 +117,22 @@ Group same-day checks for display. Charge a fixed savings target and fixed buffe
 4. Report the first negative date, the gap on that date and the deepest cumulative deficit before the next available paycheck. Use that deepest deficit as the immediate top-up need. For a later gap, offer installments across eligible checks before the deadline. Simulate again after each change. Never sum multiple cumulative deficits for the same missing money.
 5. A one-time top-up builds or restores a reserve. Show its projected year-end balance. Do not quietly charge it again at rollover. Carry forward actual funds, outstanding obligations and existing commitments.
 6. Test each check separately. A positive annual average cannot justify an unaffordable individual payday. Reject double commitments across sources and retain any uncovered deficit.
+
+### C2. Protected necessities in dated coverage
+
+Check dated bills and protected necessities **together**, before any discretionary savings. They're one need for the interval up to the next usable deposit:
+
+- Need = bills due before the next usable deposit + protected necessities for that interval.
+- Example: a $100 deposit clears and the second is delayed. Bills due before the next usable deposit total $120, and protected living costs for that interval are $50. The need is $170, so the gap shown is **$70**, even with savings paused. Reserving the whole $100 for bills would show only $20 missing and hide the other $50.
+- Never spend an uncleared paycheck. The user can record money actually received without confirming a split that can't balance.
+
+**Where the floor comes from.** Profiles F4 stores protected amounts per category per month.
+- Convert them into a dated schedule.
+- Take away what a scheduled bill already covers. For example, $400 of monthly groceries with $100 covered by a scheduled bill leaves $300 to protect, once across the month.
+- Spread the $300 over that month's eligible checks, earlier needs first. Two equal checks could protect $150 each if timing allows.
+- Never add $300 to each check, and never drop the whole category because one bill exists.
+
+There is one protected-amount record, shared with Goals. Goals sees it per category per month, and Payday sees it per check.
 
 ### D. Close the split
 
@@ -133,6 +163,12 @@ Illustrative monthly pay of $3,600 on the first, $300 desired savings and no ext
 **With $0 already reserved.** After the first three bills, $415 remains. Insurance produces a $685 shortfall June 10. Childcare increases it to $985 June 15. Only when the protected spending floor is explicitly zero and the user approves, the original mockup’s one-time split of $3,485 / $115 / $0 works. Restore the normal target in July.
 
 **With $200 protected for necessities and $0 reserved.** Even with savings reduced to zero by agreement, only $3,400 can go to Bills. Show a remaining $85 gap. Preserve the $200 and offer a review. The original shortfall mockup needs this additional branch.
+
+**Year two of the empty-start case:**
+- June ends at $0 after the $985 catch-up.
+- July to May add 11 × $115, less October's $280, which leaves $985 at the end of May.
+- Next June's $2,500 brings the total to $3,485, which covers June exactly.
+- The $985 alone can't pay the $1,100 premium. A delayed June deposit needs a fresh timing check.
 
 ## How to adapt the seven reference screens
 
