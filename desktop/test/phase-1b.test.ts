@@ -195,7 +195,7 @@ test('1B.2: A matches B and C: both listed as ambiguous; reject A–B and A–C 
   assert.deepEqual(l.map((x) => `${x.out_id}-${x.in_id}:${x.status}`), ['A-B:suggested', 'A-C:suggested']);
   const open = await L.transferLinks(db);
   assert.ok(open.every((x) => x.ambiguous), 'two candidates: never treated as a pair');
-  assert.equal((await L.reviewCounts(db, ...DEC)).transfers, 3);
+  assert.equal((await L.reviewCounts(db, ...DEC)).transfers, 2, 'counts pairs, as the list shows them');
   const ab = l.find((x) => x.in_id === 'B')!.id;
   const ac = l.find((x) => x.in_id === 'C')!.id;
   await L.decideTransfer(db, ab, 'reject');
@@ -276,7 +276,7 @@ test('1B.2: a bank change to a confirmed pair sends it back to Review and puts t
   await L.syncAll(db, bank({ i1: { accounts: accounts.i1, modified: [tx('i1x', { account_id: 'sav', amount: -70, name: 'Transfer from Checking' })] } }));
   assert.equal((await links(db))[0].status, 'needs_review');
   assert.deepEqual(await row(db, 'o1').then((r) => [r!.category_id, r!.category_source]), [null, null]);
-  assert.equal((await L.reviewCounts(db, ...DEC)).transfers, 2);
+  assert.equal((await L.reviewCounts(db, ...DEC)).transfers, 1, 'one pair');
   assert.equal((await pnl(db)).provisional_reasons.changed_links, 2);
   // Not a transfer: remembered, not suggested again.
   await L.decideTransfer(db, l.id, 'reject');

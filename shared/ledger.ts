@@ -570,7 +570,7 @@ export async function transactionCount(db: LedgerDb, f: TxnFilter = {}): Promise
   return r?.n ?? 0;
 }
 
-/** Items waiting in Review for a period. total counts each row once, even when it has several questions. */
+/** Items waiting in Review for a period. Transfers and Refunds count pairs; total counts each row once, even when it has several questions. */
 export async function reviewCounts(db: LedgerDb, from: string, to: string) {
   const r = await db.get<Record<string, number | null>>(
     `SELECT SUM(CASE WHEN ${NEEDS_CATEGORY} THEN 1 ELSE 0 END) AS uncategorized,
@@ -584,10 +584,17 @@ export async function reviewCounts(db: LedgerDb, from: string, to: string) {
     from,
     to,
   );
+  // Transfers and Refunds count pairs, exactly as their lists show them (embre, 1 January 2027).
+  const pairs = await db.get<{ transfers: number; refunds: number }>(
+    `SELECT (SELECT COUNT(*) FROM transfer_links l WHERE l.status IN ('suggested', 'needs_review')
+               AND EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id IN (l.out_id, l.in_id) AND t.date >= ? AND t.date <= ?)) AS transfers,
+            (SELECT COUNT(*) FROM refund_links l WHERE l.status IN ('suggested', 'needs_review')
+               AND EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = l.refund_id AND t.date >= ? AND t.date <= ?)) AS refunds`,
+    from, to, from, to);
   const v = (k: string) => r?.[k] ?? 0;
   return {
     uncategorized: v('uncategorized'), duplicates: v('duplicates'), decision: v('decision'),
-    transfers: v('transfers'), refunds: v('refunds'), currency: v('currency'), total: v('total'),
+    transfers: pairs?.transfers ?? 0, refunds: pairs?.refunds ?? 0, currency: v('currency'), total: v('total'),
   };
 }
 

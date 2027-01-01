@@ -75,7 +75,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 ### Transfers (Phase 1B)
 - Foxrain suggests pairs between two of your accounts: money out and the same amount in, to the cent, within 5 days, both posted, neither categorized by you. It also needs at least one piece of evidence: Plaid's transfer or credit card payment codes on either row; either row's description naming the other account (its last four digits or its name); or money into a credit card from a non-card account with "payment", "autopay" or "pymt" in a description. Equal amounts alone are never enough. Nothing is paired until you choose **Transfer** or **Not a transfer** in Review's Transfers tab.
 - A row with more than one possible match is marked "More than one match" and never treated as a pair. A row can be in one confirmed pair only. A rejected pair isn't suggested again.
-- Confirming files both rows under Transfer between accounts (source `transfer`), so neither counts as income or expense. If the bank changes or removes either row, the pair goes back to Review and the earlier categories are put back.
+- Confirming files both rows under Transfer between accounts (source `transfer`), so neither counts as income or expense. If the bank changes or removes either row, or you recategorize one side, the pair goes back to Review and the earlier categories are put back. Confirming rechecks the pair first (opposite equal amounts, both posted, within 5 days, same checked currency, different accounts); a pair that no longer matches stays in Review. A row can't be both a confirmed transfer and a confirmed refund.
 
 ### Refunds (Phase 1B)
 - Money in whose description or merchant contains "refund", "reversal", "reversed" or "chargeback", or whose Plaid code says refund, is suggested as a refund of the latest earlier expense from the same merchant that still has room for it. **Refund** gives it the purchase's category (source `refund`), so it reduces that category's expenses; **Not a refund** is remembered.
@@ -86,7 +86,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - Each transaction stores Plaid's currency code and a state: confirmed USD, confirmed other currency, unknown, waiting for the check, or check failed. Only confirmed USD counts. Other currencies are left out and listed. Unknown or unchecked ones are left out of the headline and shown as open items, and the period is Provisional. An unknown currency is never assumed to be USD.
 - The upgrade to 0.10 marks every existing row as waiting. The first sync of each linked bank downloads its full history once, only to read currencies (it adds no rows, deletes none and doesn't move the sync position). Rows the bank no longer returns become unknown. If that download fails they're marked check failed and it runs again on the next sync.
 - **Confirm currency** (Review › Currency) confirms an account's transactions for a date range as USD or another three-letter code, after showing counts and amounts by current state. Rows already confirmed are left alone. It records that you confirmed it and when. This is how a bank that can't sync any more is resolved.
-- The upgrade saves the totals the earlier version reported for each month and year. While a period still has unchecked rows, Reports shows them as "Before the currency check".
+- The upgrade saves the totals the earlier version reported for each month and year. While a period still has unchecked rows, Reports shows them as "Before the currency check", with the date they were saved and the months they cover.
 - On the first open after the upgrade, a **Currency check** window lists, by year and bank, the transactions waiting for the check with their income and expenses, and whether each bank is still linked.
 
 ### Rules
@@ -165,7 +165,7 @@ The left menu holds Ledger, Review (with a count), Reports, Rules, Banks and Pre
   - Columns you can sort by: Date, Description, Category, Account, Amount.
   - Period picker (months or a custom range), Sync all, Export CSV.
 - **Transaction dialog:** category, Use (Business, Personal or Needs a decision), note, the currency when it isn't confirmed USD, and the duplicate actions. Then **Save changes**.
-- **Review:** tabs for All, Uncategorized, Duplicates, Needs a decision, Transfers, Refunds and Currency, with search and Auto sort. Transfers and Refunds list the suggested pairs with their two buttons. Currency has **Confirm currency**.
+- **Review:** tabs for All, Uncategorized, Duplicates, Needs a decision, Transfers, Refunds and Currency, with search and Auto sort. Transfers and Refunds list the suggested pairs for the chosen period with their two buttons, and their tab counts count pairs. Currency has **Confirm currency**.
 - **Reports:** profit and loss summary and lines, the Provisional box with open items, Export CSV, and a link to unresolved Review items.
 - **Rules:** your rules and categories, plus **New rule** (with its preview count) and **New category**.
 - **Banks:**

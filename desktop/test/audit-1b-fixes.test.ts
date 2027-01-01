@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3-multiple-ciphers';
 import * as L from '../../shared/ledger';
-import { openLines } from '../../shared/format';
+import { openLines, referenceLine } from '../../shared/format';
 
 const range = { account_id: 'a', from: '2026-12-01', to: '2026-12-31' };
 type T = L.PlaidTransaction;
@@ -144,4 +144,13 @@ test('Review period: a November pair is not listed in December, matching the cou
   assert.equal((await L.reviewCounts(db, range.from, range.to)).transfers, 0);
   assert.deepEqual(await L.transferLinks(db, undefined, { from: range.from, to: range.to }), []);
   assert.equal((await L.transferLinks(db, undefined, { from: '2026-11-01', to: '2026-11-30' })).length, 1);
+});
+
+test('Reference line names the months it covers (embre, 1 January 2027)', () => {
+  const base = { income_cents: 100000, expense_cents: 2500, net_cents: 97500, app_version: '0.8.2', captured_at: '2027-01-01T20:00:00Z' };
+  const one = referenceLine({ reference: { ...base, months: ['2026-12'] } } as never);
+  assert.equal(one, 'Before the currency check (saved 2027-01-01), December 2026: $1,000.00 income · $25.00 expenses · $975.00 net');
+  const two = referenceLine({ reference: { ...base, months: ['2026-11', '2026-12'] } } as never);
+  assert.match(two!, /^Before the currency check \(saved 2027-01-01\), November 2026 to December 2026: /);
+  assert.equal(referenceLine({ reference: null } as never), null);
 });

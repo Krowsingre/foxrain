@@ -15,9 +15,37 @@ All six findings were **reproduced** with the auditor's test file on the project
 
 **Additional checks.**
 
-- *Review period mismatch*: fixed. The Transfers and Refunds lists now follow the chosen period, like their counts. A pair is listed when either side is in the period. The counts still count transactions, not pairs; changing that is a wording and behavior change outside the approved plan, so it is left for embre to decide.
-- *Partial-period reference*: not changed. The reference only covers whole months, and the line doesn't name them. Naming the months would change wording embre approved, so it is left for embre to decide.
+- *Review period mismatch*: fixed. The Transfers and Refunds lists now follow the chosen period, like their counts. A transfer pair is listed when either side is in the period; a refund when its credit is.
+- *Counts*: after first leaving it out as outside the plan, embre approved it (1 January 2027). The Transfers and Refunds tab counts now count pairs, with exactly the same predicate as their lists, so a count always equals the rows listed. The Review total still counts each transaction once.
+- *Partial-period reference*: embre approved naming the months (1 January 2027). The line now reads "Before the currency check (saved 2027-01-01), November 2026 to December 2026: …" (one month: just that month). Saved figures still exist only for whole months, so a period shorter than a month still shows no reference; that is unchanged and stated here so it isn't mistaken for a gap.
 
 **What changed for the person using Foxrain.** "Currency not checked" no longer shows a dollar amount for rows whose currency isn't known; it shows how many there are. A confirmed transfer whose amounts no longer match can't be confirmed again until they do (Not a transfer still works). No data migration; ledger version is unchanged.
 
 **Not verified here.** Installed Windows app, iPhone, a live bank, and a real ledger copy. The Windows screens were walked in a browser build over the real ledger code (Review, Transfers, Refunds, Confirm currency, Reports, Banks, past review and Undo) with no page errors.
+
+## Decisions and why
+
+These are the choices made while fixing, so they can be audited on their own.
+
+1. **A1: snapshot, not a lock.** A download that started before a newer sync could be held off with a lock, but the bank call can take many seconds and would block normal use. Instead each history download records every row's amount, date, pending state, currency fields and bank category when it starts, and skips any row that differs when it finishes. Rows that appeared since are untouched, because they weren't in the snapshot. The sync position is never moved by this path, as before.
+2. **A1: currency only where still unverified.** The download writes a currency only when the row's currency is `backfill_pending`, `backfill_failed` or `unknown` and wasn't set by you. A checked currency is never overwritten by an older page.
+3. **A2/A3: recheck at confirm time, refuse rather than repair.** Suggestions can go stale between showing and clicking. Confirming now repeats every matching condition in the same transaction and, if one fails, refuses with the reason and leaves the item in Review. It never silently edits the pair to make it fit. **Not a transfer** and **Not a refund** are always allowed, because rejecting is safe.
+4. **A2: recategorizing one side reopens the pair.** The plan says a changed side sends a confirmed pair back to Review. Your own category edit is a change too, so it is treated the same way: the pair goes to needs review, the other side's earlier category is restored, and the period is Provisional. Other open suggestions for the edited row are dropped so it isn't asked twice.
+5. **A2/A3: transfer and refund are exclusive.** Confirming either removes open questions of the other kind for the same credit, and candidates for one exclude rows already confirmed as the other. One dollar can't be removed from income twice.
+6. **A4: never add across currencies.** Matching (duplicates, transfers, refunds) needs both rows in the same checked currency. Open amounts add only US-dollar rows; others are counted and shown as "N in another or unchecked currency, not added". Showing a count without a dollar figure was chosen over converting, because no exchange rates exist in the plan.
+7. **A5: a token instead of a second preview.** Applying a past-transaction review or a currency confirmation needs a token computed from exactly the rows previewed and their values. If anything differs, nothing changes and the app previews again. This keeps "nothing changes until you confirm what you saw" literal. Both apps also ignore a preview that arrives after the choices changed.
+8. **A6: follow the posted row.** When a pending row posts under a new id, its review-history rows and a currency you set move with it, so Undo works once and your decision isn't lost. If the bank sends a different currency for the posted row, it goes back to unknown and asks, instead of keeping a decision that may no longer apply.
+9. **Scope.** The two extra suggestions were left out until embre approved them, in line with embre's rule that changes to the plan need their OK. Nothing else beyond the findings was added.
+
+## Code changes by file
+
+| File | Change |
+| --- | --- |
+| `shared/ledger.ts` | A1 `historySnapshot`/`applyHistory` and rematch after download; A2 `decideTransfer` recheck, reopen on recategorize; A3 `findRefunds` cleanup and `decideRefund` recheck; A4 `SAME_CURRENCY` in duplicates, transfers, refunds; USD-only open amounts with `not_usd`; A5 `useToken`, `currencyToken`, `PREVIEW_CHANGED`; A6 `carryOver` moves review rows and your currency; period argument on `transferLinks`/`refundLinks`; `reviewCounts` counts pairs |
+| `shared/format.ts` | open lines show other-currency counts; `referenceLine` names months |
+| `desktop/src/main/index.ts`, `desktop/src/preload/index.ts`, `app/src/bank.ts` | token and period arguments |
+| `desktop/src/renderer/src/App.tsx`, `app/src/screens.tsx` | pass tokens, drop late previews, preview again after a refusal, lists follow the period |
+| `desktop/test/foxrain-1b-audit.test.ts` | the auditor's tests (token passed in A5/A6, two controls added) |
+| `desktop/test/audit-1b-fixes.test.ts` | our tests: other orders, probes, partial refunds, posting, period, counts, reference months |
+| `desktop/test/phase-1b.test.ts` | tokens, `not_usd`, CSV lines, pair counts |
+| `docs/FOXRAIN.md` | the behavior above |

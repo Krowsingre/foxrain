@@ -225,7 +225,10 @@ export function openLines(p: Pnl): string[] {
 export function referenceLine(p: Pnl): string | null {
   const r = p.reference;
   if (!r) return null;
-  return `Before the currency check (saved ${r.captured_at.slice(0, 10)}): ${money(r.income_cents)} income · ${money(r.expense_cents)} expenses · ${money(r.net_cents)} net`;
+  const first = monthLabel(r.months[0]);
+  const last = monthLabel(r.months[r.months.length - 1]);
+  const span = r.months.length === 1 ? first : `${first} to ${last}`;
+  return `Before the currency check (saved ${r.captured_at.slice(0, 10)}), ${span}: ${money(r.income_cents)} income · ${money(r.expense_cents)} expenses · ${money(r.net_cents)} net`;
 }
 
 /** Where a transaction's Business or Personal came from. */
