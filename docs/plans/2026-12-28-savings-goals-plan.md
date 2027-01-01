@@ -93,7 +93,7 @@ Designating a stream is your decision (source `you`), with its planned amount. L
 
 The provision is worked out **per Irregular category**, and within it **per known bill**, then added up. Taking the larger of two totals could miss a bill, so it's not used.
 
-- **Known bills:** each has an amount, a frequency and a next due date, and is entered in Categories. Foxrain matches each to its observed payments (same category, amount within 10%, date within 15 days of the expected due date). A matched payment counts toward that bill, never twice.
+- **Known bills:** each has an amount, a frequency and a next due date, and is entered in Bills, with a link from Categories (Payday amendments). The frequency uses Payday's calendar rule: weeks, months, years or a one-off. Foxrain matches each to its observed payments (same category, amount within 10%, date within 15 days of the expected due date). A matched payment counts toward that bill, never twice.
   - **Provision per known bill:** its amount × 12 ÷ months between payments, ÷ 12. This applies even if the bill hasn't appeared in history yet, which covers upcoming commitments.
 - **Observed spending not matched to a known bill**, per category:
   - With 12 or more qualifying months in the last 12, the unmatched total ÷ 12.
@@ -379,6 +379,20 @@ On every fixture, the tiers, the Deadline plan, finish dates, the suggested targ
   - The interface does no calculation.
 
 ---
+
+## Payday amendments (approved 1 January 2027)
+
+The owner approved the [Payday merger plan](https://github.com/Krowsingre/foxrain/blob/claude/payday-revision/docs/plans/2027-01-01-payday/MERGER.md) and its six decisions on 1 January 2027. This section records what that plan changes here. It approves the plan, not building.
+
+- **Order:** G2 to G4 come after saved paydays and the Payday screens in the Payday plan's §4.
+- **Known bills live in Bills:** the month-only interval is replaced by Payday's calendar rule (weeks, months, years and one-offs). Bills are edited in Bills, with a link from Categories. One obligation supplies every view.
+- **One provision calculation:** per-obligation provisions and their rounding are worked out once, shared with Payday, using cumulative half-up rounding and the two labelled monthly measures (PAYDAY B: Monthly provision and Planned this month).
+- **No double deduction:** G2's matched and unmatched handling stays. Money that Payday has already reserved for a bill is not deducted again from capacity.
+- **Shared calendar:** Goals uses Payday's calendar. The horizon is 12 months from review plus the next payday.
+- **One reservation ID:** goal contributions and Payday holds share one reservation ID per obligation, so the same money can't fund both.
+- **Manual goal amounts from day one:** a goal can be set from the user's own entries at once, labelled "Based on your entries", while the G2 and G3 evidence gates still apply before any figure is shown as based on history.
+- **Linked payday contributions:** a saved payday's Savings amount can be linked to a goal as a contribution (G4).
+- **Backup:** stored goal tables are covered by 2B before they ship.
 
 ## Fifth audit response (revision 8)
 
