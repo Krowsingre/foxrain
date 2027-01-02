@@ -120,3 +120,20 @@ test('C6: the default date is the local calendar day', () => {
   const late = new Date(2026, 11, 31, 20, 30); // 8:30 p.m. local on 31 December
   assert.equal(isoDate(late), '2026-12-31');
 });
+
+// 0.12.1 follow-up (PR 29): wording and unchecked currencies.
+import { moneyChecked, transferNote, balanceLine } from '../../shared/format';
+test('0.12.1 follow-up: a missing transfer side is said plainly, and a manual edit isn’t blamed on the bank', () => {
+  assert.equal(transferNote({ status: 'needs_review', evidence: 'entered', in: null, ambiguous: false }), 'The other side is no longer in your books. Only this side is left.');
+  assert.equal(transferNote({ status: 'needs_review', evidence: 'entered', in: {}, ambiguous: false }), 'Changed since you entered it');
+  assert.equal(transferNote({ status: 'needs_review', evidence: 'bank_says_transfer', in: {}, ambiguous: false }), 'Changed by the bank');
+  assert.equal(transferNote({ status: 'suggested', evidence: null, in: {}, ambiguous: false }), '');
+});
+test('0.12.1 follow-up: dollars only for confirmed US dollars', () => {
+  assert.equal(moneyChecked(500, 'USD', 'confirmed_usd'), '$5.00');
+  assert.equal(moneyChecked(500, 'EUR', 'confirmed_foreign'), '5.00 EUR');
+  assert.equal(moneyChecked(500, 'USD', 'unknown'), '5.00 USD (currency not checked)');
+  assert.equal(moneyChecked(500, null, 'unknown'), '5.00 (currency not checked)');
+  assert.equal(balanceLine({ current_cents: 50000, available_cents: 45000, currency_code: 'USD', observed_at: '', source: 'transactions_sync', source_as_of: null }),
+    'Balance $500.00 · Available $450.00 · Bank didn’t say how current this is');
+});
