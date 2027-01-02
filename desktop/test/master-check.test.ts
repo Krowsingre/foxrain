@@ -81,19 +81,28 @@ test('P4: a crash after the step to 7 but before the check runs the check on the
   const dir = dirOf();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   makeLedger(dir, { version: 6 });
-  // Work out the figures as the checked open would, then upgrade without checking (the crash).
-  const a = openBooks({ dir, key: KEY, migrations: MIGRATIONS.filter((m) => m.to <= PROFILES_VERSION - 1) });
-  const now = new Date().toISOString();
-  const figures = await L.masterFigures(wrapSqlite(a.db!), L.WHOLE_LEDGER, new Date(now));
-  a.db!.close();
-  writeFileSync(join(dir, 'master-check.json'), JSON.stringify({ from: PROFILES_VERSION - 1, now, figures }));
-  const b = openBooks({ dir, key: KEY, migrations: MIGRATIONS.filter((m) => m.to <= PROFILES_VERSION) });
+  // The step to 7 as the checked open runs it (the flag gets the verified copy), then the crash.
+  writeFileSync(join(dir, 'master-check.json'), JSON.stringify({ from: PROFILES_VERSION - 1 }));
+  const b = openBooks({ dir, key: KEY, migrations: MIGRATIONS.filter((m) => m.to <= PROFILES_VERSION),
+    onVerified: (m) => writeFileSync(join(dir, 'master-check.json'), JSON.stringify({ from: m.from, snapshot: m.snapshot.split(/[\\/]/).pop(), sha256: m.snapshotSha256 })) });
   assert.equal(version(b.db!), PROFILES_VERSION);
   b.db!.close();
   const books = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
   assert.equal(books.state, 'ready');
   assert.equal(existsSync(join(dir, 'master-check.json')), false);
   books.db!.close();
+});
+
+test('P4: a pending check whose copy is unknown (say, from an older flag) keeps the books read-only', async (t) => {
+  const dir = dirOf();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeLedger(dir, { version: PROFILES_VERSION });
+  writeFileSync(join(dir, 'master-check.json'), JSON.stringify({ from: PROFILES_VERSION - 1 }));
+  const books = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
+  assert.equal(books.state, 'read-only');
+  assert.equal(books.message, MESSAGES.unconfirmed);
+  books.db?.close();
+  assert.ok(existsSync(join(dir, 'master-check.json')));
 });
 
 test('P4: books already past the profiles upgrade, and new books, skip the check', async (t) => {
@@ -169,4 +178,94 @@ test('P4 review: a damaged check file still means the check runs, and no figures
   }
   assert.ok(seen.length >= 1, 'the flag is there after the crash');
   for (const text of seen) assert.doesNotMatch(text, /Sales|100000|income|2026/);
+});
+
+// ---- Review of 0.13.1 (PR 33 comment): only the exact verified copy is ever used -----------
+
+/** The review's setup: a failed attempt leaves an older v6 copy (t1 -100000), then a newer edit (-125000), then a retry killed after it was verified. */
+async function retryAfterOlderCopy(dir: string) {
+  makeLedger(dir, { version: PROFILES_VERSION - 1 });
+  counted(dir);
+  const first = await openBooksChecked({ dir, key: KEY, migrations: faulty() });
+  assert.equal(first.state, 'read-only');
+  first.db!.close();
+  const older = readdirSync(join(dir, 'snapshots')).filter((f) => f.endsWith('.db')).map((f) => join(dir, 'snapshots', f));
+  const live = new Database(join(dir, 'foxrain.db'));
+  live.pragma(`key='${KEY}'`);
+  live.exec("UPDATE transactions SET amount_cents = -125000 WHERE transaction_id = 't1'");
+  live.close();
+  const c = child('checked-child.ts', { DIR: dir, FOXRAIN_TEST_CRASH_AT: 'after-verified' });
+  assert.equal(c.status === 0 && !c.signal, false, 'child was not killed');
+  const marker = JSON.parse(readFileSync(join(dir, 'foxrain-upgrade.json'), 'utf8')) as { snapshot: string };
+  return { older, current: marker.snapshot };
+}
+const liveT1 = () => (dir: string) => {
+  const s = new Database(join(dir, 'foxrain.db'), { readonly: true });
+  s.pragma(`key='${KEY}'`);
+  try { return [version(s), t1(s)]; } finally { s.close(); }
+};
+
+test("P4 review 2: with this attempt's copy gone, an older copy is never put back", async (t) => {
+  const dir = dirOf();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { current } = await retryAfterOlderCopy(dir);
+  rmSync(current, { force: true });
+  for (let i = 0; i < 2; i++) {
+    const books = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
+    assert.equal(books.state, 'read-only');
+    assert.equal(books.message, MESSAGES.unconfirmed);
+    books.db?.close();
+    assert.deepEqual(liveT1()(dir), [PROFILES_VERSION, -125000], `open ${i + 1}`);
+    assert.ok(existsSync(join(dir, 'master-check.json')), 'the check stays pending');
+  }
+});
+
+test("P4 review 2: an older copy that sorts last (clock change) is not used; the check passes on this attempt's copy", async (t) => {
+  const dir = dirOf();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { older } = await retryAfterOlderCopy(dir);
+  for (const f of older) writeFileSync(join(dir, 'snapshots', 'zzzz-' + f.split(/[\\/]/).pop()!), readFileSync(f));
+  const books = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
+  assert.equal(books.state, 'ready');
+  books.db!.close();
+  assert.deepEqual(liveT1()(dir), [Math.max(...MIGRATIONS.map((m) => m.to)), -125000]);
+  assert.equal(existsSync(join(dir, 'master-check.json')), false);
+  const again = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
+  again.db!.close();
+  assert.deepEqual(liveT1()(dir), [Math.max(...MIGRATIONS.map((m) => m.to)), -125000]);
+});
+
+test('P4 review 2: a copy changed after it was verified is neither compared nor put back', async (t) => {
+  const dir = dirOf();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { current } = await retryAfterOlderCopy(dir);
+  const s = new Database(current);
+  s.pragma(`key='${KEY}'`);
+  s.exec("UPDATE transactions SET amount_cents = -85000 WHERE transaction_id = 't1'");
+  s.close();
+  for (let i = 0; i < 2; i++) {
+    const books = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
+    assert.equal(books.state, 'read-only');
+    books.db?.close();
+    assert.deepEqual(liveT1()(dir), [PROFILES_VERSION, -125000], `open ${i + 1}`);
+  }
+});
+
+test('P4 review 2: the flag names the verified copy and its digest, and that copy is kept while pending', async (t) => {
+  const dir = dirOf();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeLedger(dir, { version: PROFILES_VERSION - 1 });
+  const c = child('checked-child.ts', { DIR: dir, FOXRAIN_TEST_CRASH_AT: 'after-verified' });
+  assert.equal(c.status === 0 && !c.signal, false);
+  // Recovery (which deletes the runner's marker) must hand the copy over first.
+  const b = openBooks({ dir, key: KEY, migrations: MIGRATIONS.filter((m) => m.to <= PROFILES_VERSION),
+    onVerified: (m) => writeFileSync(join(dir, 'master-check.json'), JSON.stringify({ from: m.from, snapshot: m.snapshot.split(/[\\/]/).pop(), sha256: m.snapshotSha256 })) });
+  b.db!.close();
+  const flag = JSON.parse(readFileSync(join(dir, 'master-check.json'), 'utf8'));
+  assert.match(flag.sha256, /^[0-9a-f]{64}$/);
+  assert.ok(existsSync(join(dir, 'snapshots', flag.snapshot)));
+  const books = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
+  assert.equal(books.state, 'ready');
+  books.db!.close();
+  assert.doesNotMatch(readFileSync(join(__dirname, '..', 'src', 'main', 'ledger-startup.ts'), 'utf8'), /baselineSnapshot|reverse\(\)/);
 });
