@@ -10,7 +10,15 @@ export type PlaidAccount = {
   mask: string | null;
   type: string;
   subtype: string | null;
-  balances: { current: number | null };
+  balances: {
+    current: number | null;
+    /** F3: either may be missing; a missing value stays null, never $0. */
+    available?: number | null;
+    iso_currency_code?: string | null;
+    unofficial_currency_code?: string | null;
+    /** When the bank last updated it, if it said. */
+    last_updated_datetime?: string | null;
+  };
   /** Stable across re-links where Plaid provides it (not every bank or account type). */
   persistent_account_id?: string | null;
 };
@@ -40,6 +48,8 @@ export type SyncResult = {
   added: PlaidTransaction[];
   modified: PlaidTransaction[];
   removed: { transaction_id: string }[];
+  /** F2: Plaid's NOT_READY, INITIAL_UPDATE_COMPLETE or HISTORICAL_UPDATE_COMPLETE. Missing from servers before 0.12. */
+  transactions_update_status?: string | null;
 };
 
 export type Platform = 'ios' | 'desktop';
@@ -80,6 +90,47 @@ export interface LedgerDb {
 }
 
 export type SqlValue = string | number | null;
+
+/** Tables added in ledger version 6 (F2, F3). Windows creates them in desktop/src/main/migrations.ts (frozen copy). */
+export const SCHEMA_V6_TABLES = `
+-- F2: every sync attempt, the evidence coverage is worked out from. Never edited.
+CREATE TABLE IF NOT EXISTS sync_log (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id         TEXT NOT NULL,
+  started_at      TEXT NOT NULL,
+  finished_at     TEXT,
+  result          TEXT NOT NULL CHECK (result IN ('ok', 'error')),
+  cursor_before   TEXT,
+  cursor_after    TEXT,
+  history_status  TEXT,
+  error           TEXT
+);
+-- F2: each account's history as intervals with the evidence behind them. Superseded, never deleted.
+CREATE TABLE IF NOT EXISTS coverage_intervals (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  ledger_account_id  INTEGER NOT NULL,
+  from_date          TEXT NOT NULL,
+  to_date            TEXT NOT NULL,
+  state              TEXT NOT NULL CHECK (state IN ('provider_limited', 'unknown_start', 'opened', 'provider_complete',
+                                                    'gap', 'gap_closed', 'confirmed', 'invalidated')),
+  evidence           TEXT,
+  source             TEXT NOT NULL CHECK (source IN ('sync', 'you', 'statement')),
+  recorded_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  superseded_at      TEXT
+);
+-- F3: each balance received, with where it came from and how current the bank said it was.
+CREATE TABLE IF NOT EXISTS account_balances (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  ledger_account_id  INTEGER,
+  account_id         TEXT NOT NULL,
+  current_cents      INTEGER,
+  available_cents    INTEGER,
+  currency_code      TEXT,
+  observed_at        TEXT NOT NULL,
+  source             TEXT NOT NULL CHECK (source IN ('transactions_sync', 'balance_get')),
+  source_as_of       TEXT
+);
+`;
 
 /** Tables added in ledger version 4 (1B). Windows creates them in desktop/src/main/migrations.ts (frozen copy). */
 export const SCHEMA_V4_TABLES = `
@@ -236,11 +287,18 @@ CREATE TABLE IF NOT EXISTS account_identity_decisions (
   PRIMARY KEY (plaid_account_a, plaid_account_b)
 );
 
+-- F4: business and personal categories are separate; a name is unique within its scope.
+-- Transfer categories (kind 'transfer') fit transfers whatever the row's use.
 CREATE TABLE IF NOT EXISTS categories (
-  id        INTEGER PRIMARY KEY AUTOINCREMENT,
-  name      TEXT NOT NULL UNIQUE,
-  kind      TEXT NOT NULL CHECK (kind IN ('income', 'expense', 'transfer')),
-  tax_line  TEXT
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  name                TEXT NOT NULL,
+  kind                TEXT NOT NULL CHECK (kind IN ('income', 'expense', 'transfer')),
+  tax_line            TEXT,
+  scope               TEXT NOT NULL DEFAULT 'business' CHECK (scope IN ('business', 'personal')),
+  archived            INTEGER NOT NULL DEFAULT 0,
+  flexibility         TEXT CHECK (flexibility IN ('fixed', 'needed', 'optional', 'irregular')),
+  flexibility_source  TEXT CHECK (flexibility_source IN ('default', 'you')),
+  protected_cents     INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS transactions (
@@ -272,7 +330,13 @@ CREATE TABLE IF NOT EXISTS transactions (
   currency_confirmed_at TEXT,
   -- 1C: 'bank' or 'manual'. A manual entry's entry_key makes a repeated save a no-op.
   origin           TEXT NOT NULL DEFAULT 'bank' CHECK (origin IN ('bank', 'manual')),
-  entry_key        TEXT
+  entry_key        TEXT,
+  -- F1: a flow type you chose ('you') or kept from before F1 ('legacy'). Otherwise it is worked out (FLOW_TYPE).
+  flow_type        TEXT CHECK (flow_type IN ('earned_income', 'refund', 'spending', 'interest_fees', 'debt_principal',
+                                             'financing_in', 'transfer', 'owner_draw', 'undetermined')),
+  flow_type_source TEXT,
+  flow_type_decided_at TEXT,
+  flow_type_confidence TEXT CHECK (flow_type_confidence IN ('consistent', 'uncertain'))
 );
 CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(date);
 
@@ -327,7 +391,8 @@ CREATE TABLE IF NOT EXISTS ledger_meta (
   key    TEXT PRIMARY KEY,
   value  TEXT
 );
-${SCHEMA_V4_TABLES}`;
+${SCHEMA_V4_TABLES}
+${SCHEMA_V6_TABLES}`;
 
 /** The item that manual accounts belong to. It is never synced, listed as a bank, or removed. */
 export const MANUAL_ITEM = 'manual';
@@ -335,6 +400,9 @@ export const MANUAL_ITEM = 'manual';
 export const toCents = (amount: number) => Math.round(amount * 100);
 
 export type DuplicateStatus = 'none' | 'possible' | 'confirmed_copy' | 'both_real' | 'legacy_both_real' | 'orphaned';
+
+export const FLOW_TYPES = ['earned_income', 'refund', 'spending', 'interest_fees', 'debt_principal', 'financing_in', 'transfer', 'owner_draw', 'undetermined'] as const;
+export type FlowType = (typeof FLOW_TYPES)[number];
 
 export type TxnRow = {
   transaction_id: string;
@@ -362,6 +430,18 @@ export type TxnRow = {
   /** 1 when your active decision says this row is a copy (counted out). */
   duplicate_confirmed: number;
   duplicate_status: DuplicateStatus;
+  /** F1: the row's flow type as every report uses it, and where it came from. */
+  flow_type: FlowType;
+  flow_type_source: 'you' | 'pairing' | 'legacy' | 'plaid' | 'rule' | null;
+  flow_type_confidence: 'consistent' | 'uncertain' | null;
+  /** 1 while Review asks you to confirm the type. */
+  type_question: number;
+  category_kind: CategoryKind | null;
+  category_scope: CategoryScope | null;
+  /** 1 when the category is of the other use (F4): Review lists it with a suggestion. */
+  scope_question: number;
+  /** 1 when the row is one side of a confirmed transfer pair. */
+  in_transfer_pair: number;
   /** Your decision's state, when there is one: active, needs_review or orphaned. */
   decision_state: string | null;
   decision_source: string | null;
@@ -428,10 +508,49 @@ const POSSIBLE_TRANSFER = `(EXISTS (SELECT 1 FROM transfer_links k WHERE k.statu
 const REFUND_QUESTION = `EXISTS (SELECT 1 FROM refund_links r WHERE r.refund_id = t.transaction_id AND r.status IN ('suggested', 'needs_review'))
   AND NOT EXISTS (SELECT 1 FROM refund_links r WHERE r.refund_id = t.transaction_id AND r.status = 'confirmed')`;
 
+/** Plaid's stored code points away from the category's type (loan, transfer, card payment, cash advance). */
+const plaidDisagrees = (p: string) => `(${p}plaid_primary IN ('TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS')
+  OR COALESCE(${p}plaid_detailed, '') LIKE '%CASH_ADVANCE%' OR COALESCE(${p}plaid_detailed, '') LIKE '%LOAN%' OR COALESCE(${p}plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%')`;
+/**
+ * F1: a row's flow type, decided once and used by every report. In order: one you chose;
+ * a confirmed transfer pair or refund; one kept from before F1 (legacy); then worked out
+ * from the category and Plaid's code. A transfer category without a confirmed pair, or
+ * no category, is undetermined.
+ */
+const FLOW_TYPE = `(CASE
+    WHEN t.flow_type_source = 'you' THEN t.flow_type
+    WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) THEN 'transfer'
+    WHEN EXISTS (SELECT 1 FROM refund_links r WHERE r.status = 'confirmed' AND r.refund_id = t.transaction_id) THEN 'refund'
+    WHEN t.flow_type_source = 'legacy' THEN t.flow_type
+    WHEN c.kind IS NULL OR c.kind = 'transfer' THEN 'undetermined'
+    WHEN c.kind = 'income' THEN 'earned_income'
+    ELSE 'spending' END)`;
+/** Where FLOW_TYPE came from: you, pairing, legacy or rule (from the category). Plaid's code only suggests (F1), so it never sets a type. */
+const FLOW_SOURCE = `(CASE
+    WHEN t.flow_type_source = 'you' THEN 'you'
+    WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) THEN 'pairing'
+    WHEN EXISTS (SELECT 1 FROM refund_links r WHERE r.status = 'confirmed' AND r.refund_id = t.transaction_id) THEN 'pairing'
+    WHEN t.flow_type_source = 'legacy' THEN 'legacy'
+    WHEN c.kind IS NULL OR c.kind = 'transfer' THEN NULL
+    ELSE 'rule' END)`;
+/** Flow types the business P&L counts (F1 table). Debt principal, financing, transfers and draws never are. */
+const PNL_FLOW = `${FLOW_TYPE} IN ('earned_income', 'refund', 'spending', 'interest_fees')`;
+/**
+ * A type worked out from the category that Plaid's code doesn't back up: counted as before in the P&L,
+ * shown as "type not confirmed", with "Confirm type" in Review. Legacy rows carry it from the upgrade;
+ * newer rows get it whenever Plaid's code points elsewhere.
+ */
+const TYPE_UNCONFIRMED = `((${FLOW_SOURCE} = 'legacy' AND t.flow_type_confidence = 'uncertain')
+    OR (${FLOW_SOURCE} = 'rule' AND ${plaidDisagrees('t.')}))`;
+/** F4: a row whose category is of the other use (kept from before 0.12, or kept when you changed its use). Listed, never changed for you. */
+const SCOPE_QUESTION = `${REAL} AND c.kind IN ('income', 'expense') AND t.use <> 'undecided' AND c.scope <> t.use`;
+/** Waiting for "Confirm type" in Review: an uncertain legacy type, or a transfer category with no confirmed pair. */
+const TYPE_QUESTION = `${REAL} AND t.pending = 0 AND (${TYPE_UNCONFIRMED} OR (c.kind = 'transfer' AND ${FLOW_TYPE} = 'undetermined'))`;
+
 /** Counted in the headline: posted, business, real, confirmed USD, in an income or expense category. */
-const INCLUDED = `t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND c.kind IN ('income', 'expense')`;
+const INCLUDED = `t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND c.kind IN ('income', 'expense') AND ${PNL_FLOW}`;
 /** Would count if a duplicate question went the other way: shown on the at-risk lines. */
-const AT_RISK = `t.use = 'business' AND t.pending = 0 AND ((${POSSIBLE}) OR (${ORPHANED}) OR (${CHANGED_COPY})) AND ${USD} AND c.kind IN ('income', 'expense')`;
+const AT_RISK = `t.use = 'business' AND t.pending = 0 AND ((${POSSIBLE}) OR (${ORPHANED}) OR (${CHANGED_COPY})) AND ${USD} AND c.kind IN ('income', 'expense') AND ${PNL_FLOW}`;
 /** Waiting for a category in Review. A blank you chose yourself isn't waiting. */
 const NEEDS_CATEGORY = `t.use = 'business' AND t.category_id IS NULL AND ${REAL} AND NOT (${MANUAL_BLANK})`;
 /** Waiting for Business or Personal in Review (1B.1). */
@@ -442,7 +561,7 @@ const DUPLICATE_QUESTION = `${POSSIBLE} OR COALESCE(d.state, '') IN ('needs_revi
 /** Waiting for a currency check (business rows only; personal ones never count). */
 const CURRENCY_QUESTION = `t.use <> 'personal' AND ${REAL} AND ${CURRENCY_UNVERIFIED}`;
 /** Anything waiting in Review. */
-const ANY_QUESTION = `((${NEEDS_CATEGORY}) OR (${DUPLICATE_QUESTION}) OR (${NEEDS_DECISION}) OR (${POSSIBLE_TRANSFER}) OR (${REFUND_QUESTION}) OR (${CURRENCY_QUESTION}))`;
+const ANY_QUESTION = `((${NEEDS_CATEGORY}) OR (${DUPLICATE_QUESTION}) OR (${NEEDS_DECISION}) OR (${POSSIBLE_TRANSFER}) OR (${REFUND_QUESTION}) OR (${CURRENCY_QUESTION}) OR (${TYPE_QUESTION}) OR (${SCOPE_QUESTION}))`;
 
 /**
  * Each posted row that could change the headline gets one open reason, the first
@@ -455,6 +574,7 @@ const OPEN_REASON = `CASE
     WHEN ${NEEDS_DECISION} THEN 'needs_decision'
     WHEN ${NEEDS_CATEGORY} THEN 'uncategorized'
     WHEN t.use = 'business' AND ${REAL} AND ${USD} AND c.kind IN ('income', 'expense') AND ${POSSIBLE_TRANSFER} THEN 'possible_transfer'
+    WHEN ${REAL} AND c.kind = 'transfer' AND ${FLOW_TYPE} = 'undetermined' THEN 'undetermined'
     ELSE NULL END`;
 /** Signed cents an open row could add: by its category when it has one, else by direction. */
 /** Only US-dollar rows add to these amounts; rows in another or unchecked currency are counted apart (audit A4). */
@@ -478,6 +598,7 @@ const EXCLUSION_REASON = `CASE
     WHEN ${CURRENCY_UNVERIFIED} THEN 'currency_unverified'
     WHEN c.kind = 'transfer' THEN 'transfer'
     WHEN c.kind IS NULL THEN 'uncategorized'
+    WHEN NOT ${PNL_FLOW} THEN 'flow_type'
     ELSE '' END`;
 
 export type TxnFilter = {
@@ -491,7 +612,7 @@ export type TxnFilter = {
   /** Only rows counted in profit and loss. */
   reportOnly?: boolean;
   /** Review lists instead of the ledger. */
-  review?: 'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | null;
+  review?: 'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | 'scope' | null;
   /** Ledger only: include rows marked as duplicates. */
   showDuplicates?: boolean;
   sort?: TxnSort;
@@ -532,6 +653,8 @@ function filterSql(f: TxnFilter) {
   else if (f.review === 'transfers') where.push(POSSIBLE_TRANSFER);
   else if (f.review === 'refunds') where.push(`(${REFUND_QUESTION})`);
   else if (f.review === 'currency') where.push(CURRENCY_QUESTION);
+  else if (f.review === 'type') where.push(`(${TYPE_QUESTION})`);
+  else if (f.review === 'scope') where.push(`(${SCOPE_QUESTION})`);
   else if (f.review === 'all') where.push(ANY_QUESTION);
   else if (!f.showDuplicates && !f.reportOnly) where.push(`NOT (${HIDDEN_IN_LEDGER})`);
   if (f.from) {
@@ -556,7 +679,11 @@ const TXN_COLUMNS = `t.transaction_id, t.date, t.amount_cents, t.merchant, t.des
             t.category_id, t.category_source, t.is_business, t.use, t.use_source, t.currency_code, t.currency_state,
             t.note, t.duplicate_of,
             CASE WHEN ${CONFIRMED_COPY} THEN 1 ELSE 0 END AS duplicate_confirmed,
-            ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source, d.other_transaction_id AS decision_other, t.origin`;
+            ${DUP_STATUS} AS duplicate_status, d.state AS decision_state, d.source AS decision_source, d.other_transaction_id AS decision_other, t.origin,
+            ${FLOW_TYPE} AS flow_type, ${FLOW_SOURCE} AS flow_type_source, t.flow_type_confidence,
+            CASE WHEN ${TYPE_QUESTION} THEN 1 ELSE 0 END AS type_question, c.kind AS category_kind, c.scope AS category_scope,
+            CASE WHEN ${SCOPE_QUESTION} THEN 1 ELSE 0 END AS scope_question,
+            CASE WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) THEN 1 ELSE 0 END AS in_transfer_pair`;
 
 export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]> {
   const { sql, params } = filterSql(f);
@@ -595,6 +722,8 @@ export async function reviewCounts(db: LedgerDb, from: string, to: string) {
             SUM(CASE WHEN ${POSSIBLE_TRANSFER} THEN 1 ELSE 0 END) AS transfers,
             SUM(CASE WHEN ${REFUND_QUESTION} THEN 1 ELSE 0 END) AS refunds,
             SUM(CASE WHEN ${CURRENCY_QUESTION} THEN 1 ELSE 0 END) AS currency,
+            SUM(CASE WHEN ${TYPE_QUESTION} THEN 1 ELSE 0 END) AS type,
+            SUM(CASE WHEN ${SCOPE_QUESTION} THEN 1 ELSE 0 END) AS scope,
             SUM(CASE WHEN ${ANY_QUESTION} THEN 1 ELSE 0 END) AS total
        ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?`,
     from,
@@ -610,7 +739,7 @@ export async function reviewCounts(db: LedgerDb, from: string, to: string) {
   const v = (k: string) => r?.[k] ?? 0;
   return {
     uncategorized: v('uncategorized'), duplicates: v('duplicates'), decision: v('decision'),
-    transfers: pairs?.transfers ?? 0, refunds: pairs?.refunds ?? 0, currency: v('currency'), total: v('total'),
+    transfers: pairs?.transfers ?? 0, refunds: pairs?.refunds ?? 0, currency: v('currency'), type: v('type'), scope: v('scope'), total: v('total'),
   };
 }
 
@@ -724,7 +853,9 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
       'SELECT sync_cursor FROM bank_items WHERE item_id = ?',
       item_id,
     );
-    const { pages, cursor } = await fetchUpdate(api, item_id, fromStart ? null : row?.sync_cursor ?? null);
+    const started_at = new Date().toISOString();
+    const cursorBefore = fromStart ? null : row?.sync_cursor ?? null;
+    const { pages, cursor } = await fetchUpdate(api, item_id, cursorBefore);
     let changes = 0;
 
     await db.transaction(async () => {
@@ -746,6 +877,10 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
           await assignLedgerAccount(db, a.account_id);
         }
       }
+      // F3: the last balance each account was sent this sync, with its source and the bank's own time.
+      const latest = new Map<string, PlaidAccount>();
+      for (const r of pages) for (const a of r.accounts) latest.set(a.account_id, a);
+      for (const a of latest.values()) await recordBalance(db, a, 'transactions_sync');
       const defaults = new Map((await db.all<{ account_id: string; default_use: AccountUse }>(
         'SELECT account_id, default_use FROM accounts WHERE item_id = ?', item_id)).map((a) => [a.account_id, a.default_use]));
       for (const t of upserts) {
@@ -797,6 +932,8 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
       await applyPlaidCategories(db);
       await findTransfers(db);
       await findRefunds(db);
+      await logSync(db, { item_id, started_at, result: 'ok', cursor_before: cursorBefore, cursor_after: cursor,
+        history_status: pages[pages.length - 1]?.transactions_update_status ?? null });
     });
     return changes;
   });
@@ -809,9 +946,11 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
 async function carryOver(db: LedgerDb, fromId: string, toId: string) {
   const old = await db.get<{ category_id: number | null; category_source: string | null; is_business: number; note: string | null;
     use: Use; use_source: string | null; use_decided_at: string | null;
-    currency_code: string | null; currency_state: CurrencyState; currency_source: string | null; currency_confirmed_at: string | null }>(
+    currency_code: string | null; currency_state: CurrencyState; currency_source: string | null; currency_confirmed_at: string | null;
+    flow_type: FlowType | null; flow_type_source: string | null; flow_type_decided_at: string | null }>(
     `SELECT category_id, category_source, is_business, note, use, use_source, use_decided_at,
-            currency_code, currency_state, currency_source, currency_confirmed_at FROM transactions WHERE transaction_id = ?`,
+            currency_code, currency_state, currency_source, currency_confirmed_at,
+            flow_type, flow_type_source, flow_type_decided_at FROM transactions WHERE transaction_id = ?`,
     fromId,
   );
   if (!old || fromId === toId) return;
@@ -829,6 +968,11 @@ async function carryOver(db: LedgerDb, fromId: string, toId: string) {
     old.category_source, old.category_id, old.category_source,
     toId,
   );
+  // A type you set follows the row (F1), like the category you chose.
+  if (old.flow_type_source === 'you') {
+    await db.run("UPDATE transactions SET flow_type = ?, flow_type_source = 'you', flow_type_decided_at = ?, flow_type_confidence = NULL WHERE transaction_id = ?",
+      old.flow_type, old.flow_type_decided_at, toId);
+  }
   // A decision follows the row, unless the posted row already has its own.
   await db.run(
     `UPDATE duplicate_decisions SET transaction_id = ? WHERE transaction_id = ?
@@ -877,16 +1021,21 @@ export type SyncSummary = {
 export async function syncBank(db: LedgerDb, api: Api, item_id: string): Promise<number> {
   if (item_id === MANUAL_ITEM) throw new Error('Manual accounts are never synced.');
   await db.run("UPDATE bank_items SET last_attempt_at = datetime('now') WHERE item_id = ?", item_id);
+  const started_at = new Date().toISOString();
   let n: number;
   try {
     n = await syncItem(db, api, item_id);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     await db.run('UPDATE bank_items SET last_error = ? WHERE item_id = ?', message.slice(0, 300), item_id);
+    const cur = await db.get<{ sync_cursor: string | null }>('SELECT sync_cursor FROM bank_items WHERE item_id = ?', item_id);
+    await logSync(db, { item_id, started_at, result: 'error', cursor_before: cur?.sync_cursor ?? null, cursor_after: null, history_status: null, error: message });
     if (await backfillDue(db, item_id)) await failCurrencyBackfill(db, item_id);
+    await serialized(() => refreshCoverage(db));
     throw e;
   }
   await checkCurrency(db, api, item_id);
+  await serialized(() => refreshCoverage(db));
   return n;
 }
 
@@ -939,10 +1088,28 @@ export async function syncAll(db: LedgerDb, api: Api): Promise<SyncSummary> {
 // ---- categories ----------------------------------------------------------------
 
 export type CategoryKind = 'income' | 'expense' | 'transfer';
-export type Category = { id: number; name: string; kind: CategoryKind; tax_line: string | null };
+export type CategoryScope = 'business' | 'personal';
+export type Flexibility = 'fixed' | 'needed' | 'optional' | 'irregular';
+export type Category = {
+  id: number; name: string; kind: CategoryKind; tax_line: string | null;
+  /** F4: business and personal categories are separate; transfer categories fit either. */
+  scope: CategoryScope;
+  /** 1 when retired: hidden from pickers and automatic sorting, kept on every row that has it. */
+  archived: number;
+  /** Personal expense categories only (used by goals). */
+  flexibility: Flexibility | null;
+  flexibility_source: 'default' | 'you' | null;
+  protected_cents: number | null;
+};
+
+/** F4: a row takes a category of its own use. Transfer categories fit any row; a row awaiting Business or Personal takes either. */
+export function categoryFits(use: Use, c: Pick<Category, 'scope' | 'kind'>): boolean {
+  if (c.kind === 'transfer' || use === 'undecided') return true;
+  return c.scope === use;
+}
 
 /** Starter chart of accounts, mapped to IRS Schedule C lines where one fits. */
-export const DEFAULT_CATEGORIES: Omit<Category, 'id'>[] = [
+export const DEFAULT_CATEGORIES: Pick<Category, 'name' | 'kind' | 'tax_line'>[] = [
   { name: 'Sales / revenue', kind: 'income', tax_line: 'Line 1' },
   { name: 'Other income', kind: 'income', tax_line: 'Line 6' },
   { name: 'Advertising', kind: 'expense', tax_line: 'Line 8' },
@@ -1005,6 +1172,10 @@ export const LEGACY_COLUMNS: [table: string, column: string, type: string][] = [
   ['accounts', 'created_at', 'TEXT'],
   ['transactions', 'origin', "TEXT NOT NULL DEFAULT 'bank' CHECK (origin IN ('bank', 'manual'))"],
   ['transactions', 'entry_key', 'TEXT'],
+  ['transactions', 'flow_type', "TEXT CHECK (flow_type IN ('earned_income', 'refund', 'spending', 'interest_fees', 'debt_principal', 'financing_in', 'transfer', 'owner_draw', 'undetermined'))"],
+  ['transactions', 'flow_type_source', 'TEXT'],
+  ['transactions', 'flow_type_decided_at', 'TEXT'],
+  ['transactions', 'flow_type_confidence', "TEXT CHECK (flow_type_confidence IN ('consistent', 'uncertain'))"],
 ];
 
 /**
@@ -1097,6 +1268,78 @@ async function upgradeToVersion5(db: LedgerDb) {
   await db.exec('PRAGMA user_version = 5');
 }
 
+/** F4: the personal set, added in ledger version 6. Unreviewed, each is treated as Needed but flexible with its whole baseline protected. */
+export const PERSONAL_CATEGORIES: { name: string; kind: 'income' | 'expense' }[] = [
+  { name: 'Housing', kind: 'expense' }, { name: 'Home utilities', kind: 'expense' }, { name: 'Groceries', kind: 'expense' },
+  { name: 'Household essentials', kind: 'expense' }, { name: 'Dining out', kind: 'expense' }, { name: 'Transport', kind: 'expense' },
+  { name: 'Personal insurance', kind: 'expense' }, { name: 'Health', kind: 'expense' }, { name: 'Education and childcare', kind: 'expense' },
+  { name: 'Subscriptions', kind: 'expense' }, { name: 'Shopping', kind: 'expense' }, { name: 'Entertainment', kind: 'expense' },
+  { name: 'Personal care', kind: 'expense' }, { name: 'Gifts and giving', kind: 'expense' }, { name: 'Debt payments (principal)', kind: 'expense' },
+  { name: 'Interest and fees', kind: 'expense' }, { name: 'Taxes and reserves', kind: 'expense' }, { name: 'Irregular and annual expenses', kind: 'expense' },
+  { name: 'Other personal', kind: 'expense' }, { name: 'Personal income', kind: 'income' },
+];
+
+/** A legacy row's type is uncertain when Plaid disagrees, or a bank row has no saved code (before 0.4.0). A manual entry is yours. */
+export const LEGACY_UNCERTAIN = `((plaid_primary IS NULL AND origin = 'bank') OR ${plaidDisagrees('')})`;
+
+/** Ledger version 6 (F1 to F4) on existing rows: keeps every P&L result and claims nothing more. Shared by the iPhone upgrade; Windows has a frozen copy. */
+export const FOUNDATIONS_V6_SQL = [
+  `UPDATE transactions SET flow_type = 'transfer', flow_type_source = 'legacy'
+     WHERE category_id IN (SELECT id FROM categories WHERE kind = 'transfer')
+       AND EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND transactions.transaction_id IN (k.out_id, k.in_id))`,
+  `UPDATE transactions SET flow_type = CASE (SELECT kind FROM categories c WHERE c.id = transactions.category_id) WHEN 'income' THEN 'earned_income' ELSE 'spending' END,
+       flow_type_source = 'legacy', flow_type_confidence = CASE WHEN ${LEGACY_UNCERTAIN} THEN 'uncertain' ELSE 'consistent' END
+     WHERE category_id IN (SELECT id FROM categories WHERE kind IN ('income', 'expense'))`,
+  `UPDATE transactions SET category_source = 'legacy'
+     WHERE use = 'personal' AND category_id IN (SELECT id FROM categories WHERE scope = 'business' AND kind IN ('income', 'expense'))`,
+];
+
+export const CATEGORIES_V6_REBUILD = `
+CREATE TABLE categories_v6 (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  name                TEXT NOT NULL,
+  kind                TEXT NOT NULL CHECK (kind IN ('income', 'expense', 'transfer')),
+  tax_line            TEXT,
+  scope               TEXT NOT NULL DEFAULT 'business' CHECK (scope IN ('business', 'personal')),
+  archived            INTEGER NOT NULL DEFAULT 0,
+  flexibility         TEXT CHECK (flexibility IN ('fixed', 'needed', 'optional', 'irregular')),
+  flexibility_source  TEXT CHECK (flexibility_source IN ('default', 'you')),
+  protected_cents     INTEGER
+);
+INSERT INTO categories_v6 (id, name, kind, tax_line) SELECT id, name, kind, tax_line FROM categories;
+DROP TABLE categories;
+ALTER TABLE categories_v6 RENAME TO categories;`;
+
+export const CATEGORY_INDEXES = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_category_scope_name ON categories(scope, name);`;
+
+/** iPhone only: version 6 (F1 to F4). The categories table is rebuilt once to move uniqueness to (scope, name). */
+async function upgradeToVersion6(db: LedgerDb) {
+  const v = await db.get<{ user_version: number }>('PRAGMA user_version');
+  if ((v?.user_version ?? 0) >= 6) {
+    await db.exec(CATEGORY_INDEXES);
+    return;
+  }
+  // SQLite's table rebuild: foreign keys off around the transaction, foreign_key_check inside it.
+  await db.exec('PRAGMA foreign_keys = OFF');
+  try {
+  await db.transaction(async () => {
+    const cols = await db.all<{ name: string }>('PRAGMA table_info(categories)');
+    if (!cols.some((c) => c.name === 'scope')) await db.exec(CATEGORIES_V6_REBUILD);
+    const broken = await db.all('PRAGMA foreign_key_check');
+    if (broken.length) throw new Error(`The category upgrade left ${broken.length} broken references.`);
+    await db.exec(CATEGORY_INDEXES);
+    for (const c of PERSONAL_CATEGORIES)
+      await db.run("INSERT OR IGNORE INTO categories (name, kind, scope, flexibility, flexibility_source) VALUES (?, ?, 'personal', ?, ?)",
+        c.name, c.kind, c.kind === 'expense' ? 'needed' : null, c.kind === 'expense' ? 'default' : null);
+    for (const q of FOUNDATIONS_V6_SQL) await db.run(q);
+    await db.exec('PRAGMA user_version = 6');
+  });
+  } finally {
+    await db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
 export const MANUAL_INDEXES = `
 CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_entry_key ON transactions(entry_key) WHERE entry_key IS NOT NULL;`;
 
@@ -1108,6 +1351,7 @@ export async function prepareLedger(db: LedgerDb) {
   await upgradeToVersion3(db);
   await upgradeToVersion4(db);
   await upgradeToVersion5(db);
+  await upgradeToVersion6(db);
   await markDuplicates(db);
   await findTransfers(db);
   await findRefunds(db);
@@ -1135,7 +1379,7 @@ export function rebuildSuggestions(db: LedgerDb): Promise<boolean> {
 }
 
 export async function seedCategories(db: LedgerDb) {
-  const row = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM categories');
+  const row = await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM categories WHERE scope = 'business'");
   if (row && row.n > 0) return;
   for (const c of DEFAULT_CATEGORIES) {
     await db.run('INSERT INTO categories (name, kind, tax_line) VALUES (?, ?, ?)', c.name, c.kind, c.tax_line);
@@ -1144,19 +1388,93 @@ export async function seedCategories(db: LedgerDb) {
 
 export function categories(db: LedgerDb): Promise<Category[]> {
   return db.all<Category>(
-    "SELECT id, name, kind, tax_line FROM categories ORDER BY CASE kind WHEN 'income' THEN 0 WHEN 'expense' THEN 1 ELSE 2 END, name",
+    `SELECT id, name, kind, tax_line, scope, archived, flexibility, flexibility_source, protected_cents FROM categories
+      ORDER BY CASE scope WHEN 'business' THEN 0 ELSE 1 END, CASE kind WHEN 'income' THEN 0 WHEN 'expense' THEN 1 ELSE 2 END, name`,
   );
 }
 
-export async function addCategory(db: LedgerDb, name: string, kind: CategoryKind) {
+async function checkCategoryName(db: LedgerDb, name: string, scope: CategoryScope, except: number | null) {
   const clean = name.trim();
   if (!clean) throw new Error('Category name is empty.');
-  await db.run('INSERT INTO categories (name, kind) VALUES (?, ?)', clean, kind);
+  const same = await db.get<{ id: number }>('SELECT id FROM categories WHERE scope = ? AND name = ? AND id IS NOT ?', scope, clean, except);
+  if (same) throw new Error(`There’s already a ${scope} category called ${clean}.`);
+  return clean;
 }
+
+export async function addCategory(db: LedgerDb, name: string, kind: CategoryKind, scope: CategoryScope = 'business') {
+  const clean = await checkCategoryName(db, name, scope, null);
+  // A new personal expense category starts on the cautious default (F4).
+  const flex = scope === 'personal' && kind === 'expense';
+  await db.run('INSERT INTO categories (name, kind, scope, flexibility, flexibility_source) VALUES (?, ?, ?, ?, ?)',
+    clean, kind, scope, flex ? 'needed' : null, flex ? 'default' : null);
+}
+
+/** F4: renaming keeps the id, so every row, rule and plan keeps it. */
+/** Foxrain files confirmed transfers under this category by name, so it can't be renamed or archived. */
+const FIXED_CATEGORY_TEXT = 'Foxrain uses this category for transfers, so it can’t be renamed or archived.';
+export async function renameCategory(db: LedgerDb, id: number, name: string) {
+  const c = await db.get<{ scope: CategoryScope; name: string }>('SELECT scope, name FROM categories WHERE id = ?', id);
+  if (!c) throw new Error('That category is gone.');
+  if (c.name === TRANSFER_CATEGORY && name.trim() !== c.name) throw new Error(FIXED_CATEGORY_TEXT);
+  await db.run('UPDATE categories SET name = ? WHERE id = ?', await checkCategoryName(db, name, c.scope, id), id);
+}
+
+/** F4: a used category is archived: hidden from pickers and automatic sorting, kept on its rows. */
+export async function setCategoryArchived(db: LedgerDb, id: number, archived: boolean) {
+  const c = await db.get<{ name: string }>('SELECT name FROM categories WHERE id = ?', id);
+  if (archived && c?.name === TRANSFER_CATEGORY) throw new Error(FIXED_CATEGORY_TEXT);
+  await db.run('UPDATE categories SET archived = ? WHERE id = ?', archived ? 1 : 0, id);
+}
+
+/** How many rows, rules and splits use a category. */
+export async function categoryUse(db: LedgerDb, id: number): Promise<number> {
+  const r = await db.get<{ n: number }>(
+    `SELECT (SELECT COUNT(*) FROM transactions WHERE category_id = ?) + (SELECT COUNT(*) FROM rules WHERE category_id = ?)
+          + (SELECT COUNT(*) FROM transaction_splits WHERE category_id = ?)
+          + (SELECT COUNT(*) FROM transfer_links WHERE out_prev_category_id = ? OR in_prev_category_id = ?)
+          + (SELECT COUNT(*) FROM refund_links WHERE prev_category_id = ?) AS n`, id, id, id, id, id, id);
+  return r?.n ?? 0;
+}
+
+/** Deletes a category nothing uses. One that's used can only be archived (F4). */
+export async function deleteCategory(db: LedgerDb, id: number) {
+  if ((await categoryUse(db, id)) > 0) throw new Error('This category is in use. Archive it instead.');
+  await db.run('DELETE FROM categories WHERE id = ?', id);
+}
+
+/** F4: your flexibility for a personal expense category, and the amount a month never suggested for cutting. */
+export async function setCategoryFlexibility(db: LedgerDb, id: number, flexibility: Flexibility, protected_cents: number) {
+  const c = await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', id);
+  if (!c || c.scope !== 'personal' || c.kind !== 'expense') throw new Error('Flexibility is for personal spending categories.');
+  if (!['fixed', 'needed', 'optional', 'irregular'].includes(flexibility)) throw new Error('Unknown flexibility.');
+  if (!Number.isInteger(protected_cents) || protected_cents < 0) throw new Error('Enter the protected amount in dollars and cents.');
+  await db.run("UPDATE categories SET flexibility = ?, flexibility_source = 'you', protected_cents = ? WHERE id = ?", flexibility, protected_cents, id);
+}
+
+/**
+ * F4 for goals: what may be suggested for cutting from a month's spending in a category.
+ * Until you confirm it, a category is Needed but flexible with its whole baseline protected, so nothing.
+ * Fixed spending is never cut; otherwise only what's above the protected amount.
+ */
+export function cuttableCents(c: Pick<Category, 'scope' | 'kind' | 'flexibility' | 'flexibility_source' | 'protected_cents'>, spent_cents: number): number {
+  if (c.scope !== 'personal' || c.kind !== 'expense' || c.flexibility_source !== 'you') return 0;
+  if (c.flexibility === 'fixed' || spent_cents <= 0) return 0;
+  return Math.max(0, spent_cents - (c.protected_cents ?? 0));
+}
+
 
 /** Your category choice. Choosing Uncategorized (null) is a decision too: rules and Auto sort leave it blank. */
 export async function setCategory(db: LedgerDb, transaction_id: string, category_id: number | null) {
   await db.transaction(async () => {
+    const before = await db.get<{ kind: CategoryKind | null; use: Use }>(
+      'SELECT c.kind, t.use FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.transaction_id = ?', transaction_id);
+    if (category_id != null && before) {
+      const next = await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', category_id);
+      if (!next) throw new Error('That category is gone.');
+      if (!categoryFits(before.use, next)) {
+        throw new Error(next.scope === 'business' ? 'That’s a business category. This transaction is personal.' : 'That’s a personal category. This transaction is business.');
+      }
+    }
     // A side of a confirmed transfer you recategorize reopens the pair: the other side gets
     // back its earlier category and the pair waits in Review (audit A2).
     const pair = await db.get<{ id: number; out_id: string; in_id: string; out_prev_category_id: number | null; out_prev_category_source: string | null;
@@ -1173,6 +1491,7 @@ export async function setCategory(db: LedgerDb, transaction_id: string, category
       category_id,
       transaction_id,
     );
+    await releaseFlowTypeAfterCategory(db, transaction_id, before?.kind ?? null, category_id);
     // Your category answers any open transfer or refund question about this row.
     await db.run("DELETE FROM transfer_links WHERE status IN ('suggested', 'needs_review') AND (out_id = ? OR in_id = ?) AND id IS NOT ?",
       transaction_id, transaction_id, pair?.id ?? null);
@@ -1180,10 +1499,107 @@ export async function setCategory(db: LedgerDb, transaction_id: string, category
   });
 }
 
+/**
+ * F1: a type kept from before F1 belonged to the old category, so a new category releases it.
+ * A type you chose stays, unless the category's kind changes (income, expense or transfer).
+ */
+async function releaseFlowTypeAfterCategory(db: LedgerDb, transaction_id: string, oldKind: CategoryKind | null, category_id: number | null) {
+  const next = category_id == null ? null : await db.get<{ kind: CategoryKind }>('SELECT kind FROM categories WHERE id = ?', category_id);
+  const kindChanged = (next?.kind ?? null) !== oldKind;
+  await db.run(
+    `UPDATE transactions SET flow_type = NULL, flow_type_source = NULL, flow_type_decided_at = NULL, flow_type_confidence = NULL
+      WHERE transaction_id = ? AND (flow_type_source = 'legacy' OR (flow_type_source = 'you' AND ?))`,
+    transaction_id, kindChanged ? 1 : 0);
+}
+
+/** F4: the nearest category of the other scope, by name, for Review's suggestion. Never applied for you. */
+export const SCOPE_SUGGESTIONS: Record<string, string> = {
+  // business → personal
+  'Meals': 'Dining out', 'Travel': 'Transport', 'Car & truck': 'Transport', 'Insurance': 'Personal insurance',
+  'Interest & bank fees': 'Interest and fees', 'Rent or lease': 'Housing', 'Utilities': 'Home utilities', 'Taxes & licenses': 'Taxes and reserves',
+  'Software & subscriptions': 'Subscriptions', 'Supplies': 'Household essentials', 'Repairs & maintenance': 'Housing',
+  'Sales / revenue': 'Personal income', 'Other income': 'Personal income',
+  // personal → business
+  'Dining out': 'Meals', 'Transport': 'Travel', 'Personal insurance': 'Insurance', 'Interest and fees': 'Interest & bank fees',
+  'Housing': 'Rent or lease', 'Home utilities': 'Utilities', 'Taxes and reserves': 'Taxes & licenses', 'Subscriptions': 'Software & subscriptions',
+  'Household essentials': 'Supplies', 'Personal income': 'Other income',
+};
+/** The suggested category for a row in Review's list, or the catch-all of its use and kind. */
+export function scopeSuggestion(row: Pick<TxnRow, 'use' | 'category_id'>, cats: Category[]): Category | null {
+  const cur = cats.find((c) => c.id === row.category_id);
+  if (!cur || row.use === 'undecided') return null;
+  const live = cats.filter((c) => c.scope === row.use && c.kind === cur.kind && !c.archived);
+  const named = SCOPE_SUGGESTIONS[cur.name];
+  const fallback = row.use === 'personal' ? (cur.kind === 'income' ? 'Personal income' : 'Other personal') : cur.kind === 'income' ? 'Other income' : 'Other expense';
+  return live.find((c) => c.name === named) ?? live.find((c) => c.name === fallback) ?? null;
+}
+
+/** Which types fit a row: money in or money out, and whether it's a transfer. */
+const FLOW_FITS: Record<FlowType, (amount_cents: number, transferish: boolean) => boolean> = {
+  earned_income: (a) => a < 0,
+  refund: (a) => a < 0,
+  financing_in: (a) => a < 0,
+  spending: (a) => a > 0,
+  interest_fees: (a) => a > 0,
+  debt_principal: (a) => a > 0,
+  transfer: () => true,
+  owner_draw: (_a, t) => t,
+  undetermined: () => true,
+};
+
+export const FLOW_LABELS: Record<FlowType, string> = {
+  earned_income: 'Earned income',
+  refund: 'Refund',
+  spending: 'Spending',
+  interest_fees: 'Interest and fees',
+  debt_principal: 'Loan principal',
+  financing_in: 'Loan or credit received',
+  transfer: 'Transfer between your accounts',
+  owner_draw: 'Owner draw',
+  undetermined: 'Not known',
+};
+
+/**
+ * F1: sets a row's type yourself ("Confirm type", or the Type menu). null hands it back to
+ * Foxrain, which works it out from pairing and the category. Refuses a type that doesn't fit
+ * the money's direction, and an owner draw on a row that isn't a transfer.
+ */
+/** The category kind a type counted in the P&L needs (earned income in an income category, and so on). */
+const KIND_FOR_TYPE: Partial<Record<FlowType, CategoryKind>> = { earned_income: 'income', refund: 'expense', spending: 'expense', interest_fees: 'expense' };
+export async function setFlowType(db: LedgerDb, transaction_id: string, type: FlowType | null, now: Date = new Date()) {
+  if (type === null) {
+    await db.run(
+      'UPDATE transactions SET flow_type = NULL, flow_type_source = NULL, flow_type_decided_at = NULL, flow_type_confidence = NULL WHERE transaction_id = ?',
+      transaction_id);
+    return;
+  }
+  if (!FLOW_TYPES.includes(type)) throw new Error('Unknown type.');
+  const row = await db.get<{ amount_cents: number; kind: CategoryKind | null; paired: number }>(
+    `SELECT t.amount_cents, c.kind,
+            EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) AS paired
+       FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.transaction_id = ?`, transaction_id);
+  if (!row) throw new Error('That transaction is gone.');
+  const transferish = row.kind === 'transfer' || row.paired === 1;
+  if (!FLOW_FITS[type](row.amount_cents, transferish)) {
+    throw new Error(type === 'owner_draw' ? 'An owner draw has to be a transfer.' : row.amount_cents < 0 ? 'That type is for money going out.' : 'That type is for money coming in.');
+  }
+  // The P&L takes a counted row's effect from its category's kind, so a counted type has to agree with it.
+  const needs = KIND_FOR_TYPE[type];
+  if (needs && row.kind && row.kind !== 'transfer' && row.kind !== needs) {
+    throw new Error(needs === 'income' ? 'That type needs an income category.' : 'That type needs an expense category.');
+  }
+  await db.run(
+    "UPDATE transactions SET flow_type = ?, flow_type_source = 'you', flow_type_decided_at = ?, flow_type_confidence = NULL WHERE transaction_id = ?",
+    type, now.toISOString(), transaction_id);
+}
+
 /** "Let rules and auto sort choose": hands a category back to the rules, which fill it now if one matches. */
 export async function releaseCategory(db: LedgerDb, transaction_id: string) {
   await db.transaction(async () => {
+    const before = await db.get<{ kind: CategoryKind | null }>(
+      'SELECT c.kind FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.transaction_id = ?', transaction_id);
     await db.run('UPDATE transactions SET category_id = NULL, category_source = NULL WHERE transaction_id = ?', transaction_id);
+    await releaseFlowTypeAfterCategory(db, transaction_id, before?.kind ?? null, null);
     await writeRulePlan(db, await planRules(db));
   });
 }
@@ -1330,6 +1746,11 @@ async function insertEntry(db: LedgerDb, key: string, account_id: string, e: Man
   category_id: number | null, category_source: string | null): Promise<string> {
   const a = await manualAccount(db, account_id);
   const use: Use = e.use ?? (a.default_use === 'ask' ? 'undecided' : a.default_use);
+  if (category_id != null) {
+    const c = await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', category_id);
+    if (!c) throw new Error('That category is gone.');
+    if (!categoryFits(use, c)) throw new Error(c.scope === 'business' ? 'That’s a business category. This entry is personal.' : 'That’s a personal category. This entry is business.');
+  }
   const code = a.currency_code ?? 'USD';
   const id = await newId(db);
   await db.run(
@@ -1465,25 +1886,29 @@ export async function planRules(
   db: LedgerDb,
   opts: { extraRule?: { match_text: string; category_id: number | null } } = {},
 ): Promise<{ plan: RulePlanEntry[]; extraLost: string[] }> {
-  const saved = await db.all<{ id: number; match_text: string; category_id: number; priority: number }>(
-    'SELECT id, match_text, category_id, priority FROM rules ORDER BY priority DESC, id DESC');
-  type R = { id: number | null; text: string; category_id: number | null; priority: number };
-  const list: R[] = saved.map((x) => ({ id: x.id, text: asciiLower(x.match_text), category_id: x.category_id, priority: x.priority }));
+  const saved = await db.all<{ id: number; match_text: string; category_id: number; priority: number; scope: CategoryScope; kind: CategoryKind; archived: number }>(
+    `SELECT r.id, r.match_text, r.category_id, r.priority, c.scope, c.kind, c.archived FROM rules r JOIN categories c ON c.id = r.category_id
+      ORDER BY r.priority DESC, r.id DESC`);
+  type R = { id: number | null; text: string; category_id: number | null; priority: number; cat: Pick<Category, 'scope' | 'kind'> | null; archived: boolean };
+  const list: R[] = saved.map((x) => ({ id: x.id, text: asciiLower(x.match_text), category_id: x.category_id, priority: x.priority, cat: x, archived: x.archived === 1 }));
   const extraText = opts.extraRule?.match_text.trim();
   if (extraText) {
-    const extra: R = { id: null, text: asciiLower(extraText), category_id: opts.extraRule!.category_id, priority: 0 };
+    const ec = opts.extraRule!.category_id;
+    const cat = ec == null || ec < 0 ? null : await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', ec);
+    const extra: R = { id: null, text: asciiLower(extraText), category_id: ec, priority: 0, cat, archived: false };
     // Newest at its priority: before every saved rule of the same or lower priority.
     const at = list.findIndex((x) => x.priority <= 0);
     list.splice(at < 0 ? list.length : at, 0, extra);
   }
-  const rows = await db.all<{ transaction_id: string; text: string }>(
-    `SELECT t.transaction_id, COALESCE(t.merchant, '') || ' ' || COALESCE(t.description, '') AS text
+  const rows = await db.all<{ transaction_id: string; text: string; use: Use }>(
+    `SELECT t.transaction_id, COALESCE(t.merchant, '') || ' ' || COALESCE(t.description, '') AS text, t.use
        FROM transactions t ${DUP_JOIN} WHERE ${AUTO_ELIGIBLE} ORDER BY t.transaction_id`);
   const plan: RulePlanEntry[] = [];
   const extraLost: string[] = [];
   for (const row of rows) {
     const text = asciiLower(row.text);
-    const matches = list.filter((x) => x.text && text.includes(x.text));
+    // F4: a rule never crosses scopes or fills in an archived category; the next rule that fits can.
+    const matches = list.filter((x) => x.text && text.includes(x.text) && !x.archived && (!x.cat || categoryFits(row.use, x.cat)));
     if (!matches.length) continue;
     const win = matches[0];
     if (win.id === null && win.category_id == null) continue;
@@ -1740,16 +2165,18 @@ export function plaidCategoryName(code: string | null): string | null {
 
 /** Fills uncategorized transactions from Plaid's guess. Never overrides a choice already made. */
 export async function applyPlaidCategories(db: LedgerDb): Promise<number> {
-  const cats = await db.all<{ id: number; name: string; kind: CategoryKind }>('SELECT id, name, kind FROM categories');
+  // The map names business categories; a personal row is never given one (F4).
+  const cats = await db.all<{ id: number; name: string; kind: CategoryKind; scope: CategoryScope }>(
+    "SELECT id, name, kind, scope FROM categories WHERE scope = 'business' AND archived = 0");
   const byName = new Map(cats.map((c) => [c.name, c]));
-  const rows = await db.all<{ transaction_id: string; amount_cents: number; plaid_primary: string | null; plaid_detailed: string | null }>(
-    `SELECT t.transaction_id, t.amount_cents, t.plaid_primary, t.plaid_detailed FROM transactions t ${DUP_JOIN}
+  const rows = await db.all<{ transaction_id: string; amount_cents: number; plaid_primary: string | null; plaid_detailed: string | null; use: Use }>(
+    `SELECT t.transaction_id, t.amount_cents, t.plaid_primary, t.plaid_detailed, t.use FROM transactions t ${DUP_JOIN}
       WHERE ${AUTO_ELIGIBLE} AND (t.plaid_detailed IS NOT NULL OR t.plaid_primary IS NOT NULL)`,
   );
   let n = 0;
   for (const r of rows) {
     const c = byName.get(plaidCategoryName(r.plaid_detailed ?? r.plaid_primary) ?? '');
-    if (!c || (c.kind === 'income' && r.amount_cents >= 0)) continue;
+    if (!c || (c.kind === 'income' && r.amount_cents >= 0) || !categoryFits(r.use, c)) continue;
     await db.run("UPDATE transactions SET category_id = ?, category_source = 'plaid' WHERE transaction_id = ? AND category_id IS NULL", c.id, r.transaction_id);
     n++;
   }
@@ -1921,7 +2348,7 @@ export type Pnl = {
   /** What makes it provisional, as counts. */
   provisional_reasons: {
     possible_duplicates: number; orphaned_duplicates: number; changed_decisions: number; uncategorized: number; stale_banks: number;
-    needs_decision: number; possible_transfers: number; unknown_currency: number; changed_links: number;
+    needs_decision: number; possible_transfers: number; unknown_currency: number; changed_links: number; undetermined: number;
   };
   /** Everything unresolved in the period, each row once, with separate income and expense amounts (1B.4). */
   open: OpenItem[];
@@ -1929,20 +2356,110 @@ export type Pnl = {
   reference: ReferenceFigures | null;
   /** Business transactions not yet categorized (not in the totals above). */
   uncategorized: { count: number; money_in_cents: number; money_out_cents: number };
+  /** F2: months in the period whose history isn't complete on every account, as YYYY-MM. */
+  incomplete_months: string[];
+  /** F1: counted rows whose type isn't confirmed (Plaid's code points elsewhere). In the totals above, as before. */
+  type_unconfirmed: { count: number; income_cents: number; expense_cents: number };
   /** Other rows in the period left out of the totals, and why. */
   excluded: { personal: number; pending: number; duplicates: number; transfers: number; undecided: number; foreign_currency: number };
 };
 
-export type OpenKind = 'possible_duplicate' | 'unknown_currency' | 'needs_decision' | 'uncategorized' | 'possible_transfer';
+/**
+ * F1 cash flow for a set of accounts (all of them when none are given). Economic figures come
+ * from flow types; cash change is what the depository accounts in the set actually gained or
+ * lost. Only posted, real, US-dollar rows are added; the rest are counted apart.
+ */
+export type CashFlow = {
+  earned_income_cents: number;
+  refunds_cents: number;
+  spending_cents: number;
+  interest_fees_cents: number;
+  debt_principal_cents: number;
+  /** Loans and credit received: a separate line, never income. */
+  financing_in_cents: number;
+  /** Earned income plus refunds, minus spending, interest and fees, and loan principal. */
+  operating_surplus_cents: number;
+  /** Operating surplus with uncertain income counted as $0 (F1: it might be a loan advance). */
+  operating_surplus_lower_cents: number;
+  /** Transfers and owner draws whose other side is outside the set. Internal ones are left out. */
+  moved_in_cents: number;
+  moved_out_cents: number;
+  /** Every posted row on the set's depository accounts. Card accounts are left out: their balance is money owed. */
+  cash_change_cents: number;
+  /** Counted rows whose type isn't confirmed. Spending here is never offered as a cut. */
+  type_unconfirmed: { count: number; income_cents: number; expense_cents: number };
+  /** Rows not counted because their type isn't known, or they may be duplicates, by direction. */
+  at_risk: { count: number; money_in_cents: number; money_out_cents: number };
+  /** Rows in another or unchecked currency, not added. */
+  not_usd: number;
+};
+
+export async function cashFlow(db: LedgerDb, from: string, to: string, accountIds?: string[]): Promise<CashFlow> {
+  const ids = accountIds ?? (await db.all<{ account_id: string }>('SELECT account_id FROM accounts')).map((r) => r.account_id);
+  const inSet = (col: string) => (ids.length ? `${col} IN (${ids.map(() => '?').join(', ')})` : '0');
+  // The other side of a confirmed pair, if any: inside the set means the money never left it.
+  const other = `(SELECT CASE WHEN k.out_id = t.transaction_id THEN (SELECT o.account_id FROM transactions o WHERE o.transaction_id = k.in_id)
+                             ELSE (SELECT o.account_id FROM transactions o WHERE o.transaction_id = k.out_id) END
+                    FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id))`;
+  const f = FLOW_TYPE;
+  const sum = (type: string, expr: string) => `SUM(CASE WHEN ${f} = '${type}' THEN ${expr} ELSE 0 END)`;
+  const r = await db.get<Record<string, number | null>>(
+    `SELECT ${sum('earned_income', '-t.amount_cents')} AS earned,
+            ${sum('refund', '-t.amount_cents')} AS refunds,
+            ${sum('spending', 't.amount_cents')} AS spending,
+            ${sum('interest_fees', 't.amount_cents')} AS fees,
+            ${sum('debt_principal', 't.amount_cents')} AS principal,
+            ${sum('financing_in', '-t.amount_cents')} AS financing,
+            SUM(CASE WHEN ${f} IN ('transfer', 'owner_draw') AND t.amount_cents < 0 AND COALESCE(${inSet(other)}, 0) = 0 THEN -t.amount_cents ELSE 0 END) AS moved_in,
+            SUM(CASE WHEN ${f} IN ('transfer', 'owner_draw') AND t.amount_cents > 0 AND COALESCE(${inSet(other)}, 0) = 0 THEN t.amount_cents ELSE 0 END) AS moved_out,
+            SUM(CASE WHEN a.type = 'depository' THEN -t.amount_cents ELSE 0 END) AS cash,
+            SUM(CASE WHEN ${TYPE_UNCONFIRMED} THEN 1 ELSE 0 END) AS tu_count,
+            SUM(CASE WHEN ${TYPE_UNCONFIRMED} AND ${f} IN ('earned_income', 'refund') THEN -t.amount_cents ELSE 0 END) AS tu_in,
+            SUM(CASE WHEN ${TYPE_UNCONFIRMED} AND ${f} IN ('spending', 'interest_fees', 'debt_principal') THEN t.amount_cents ELSE 0 END) AS tu_out
+       ${TXN_FROM}
+      WHERE t.pending = 0 AND ${REAL} AND ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}`,
+    ...ids, ...ids, from, to, ...ids,
+  );
+  const risk = await db.get<Record<string, number | null>>(
+    `SELECT COUNT(*) AS n, SUM(CASE WHEN t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS mi, SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS mo
+       ${TXN_FROM}
+      WHERE t.pending = 0 AND ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}
+        AND ((${REAL} AND ${f} = 'undetermined') OR (${POSSIBLE}) OR (${ORPHANED}))`,
+    from, to, ...ids);
+  const nu = await db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n ${TXN_FROM} WHERE t.pending = 0 AND ${REAL} AND NOT ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}`,
+    from, to, ...ids);
+  const v = (k: string) => r?.[k] ?? 0;
+  const operating = v('earned') + v('refunds') - v('spending') - v('fees') - v('principal');
+  return {
+    earned_income_cents: v('earned'),
+    refunds_cents: v('refunds'),
+    spending_cents: v('spending'),
+    interest_fees_cents: v('fees'),
+    debt_principal_cents: v('principal'),
+    financing_in_cents: v('financing'),
+    operating_surplus_cents: operating,
+    operating_surplus_lower_cents: operating - v('tu_in'),
+    moved_in_cents: v('moved_in'),
+    moved_out_cents: v('moved_out'),
+    cash_change_cents: v('cash'),
+    type_unconfirmed: { count: v('tu_count'), income_cents: v('tu_in'), expense_cents: v('tu_out') },
+    at_risk: { count: risk?.n ?? 0, money_in_cents: risk?.mi ?? 0, money_out_cents: risk?.mo ?? 0 },
+    not_usd: nu?.n ?? 0,
+  };
+}
+
+export type OpenKind = 'possible_duplicate' | 'unknown_currency' | 'needs_decision' | 'uncategorized' | 'possible_transfer' | 'undetermined';
 /** income_cents and expense_cents add US-dollar rows only; not_usd counts the rest, whose amounts aren't added. */
 export type OpenItem = { kind: OpenKind; count: number; income_cents: number; expense_cents: number; not_usd: number };
-export const OPEN_KINDS: OpenKind[] = ['uncategorized', 'needs_decision', 'possible_transfer', 'possible_duplicate', 'unknown_currency'];
+export const OPEN_KINDS: OpenKind[] = ['uncategorized', 'needs_decision', 'possible_transfer', 'undetermined', 'possible_duplicate', 'unknown_currency'];
 export const OPEN_LABELS: Record<OpenKind, string> = {
   uncategorized: 'Uncategorized',
   needs_decision: 'Needs a decision',
   possible_transfer: 'Possible transfers',
   possible_duplicate: 'Possible duplicates',
   unknown_currency: 'Currency not checked',
+  undetermined: 'Type not known',
 };
 
 /** Days without a successful sync after which a bank needs attention (1A.6). */
@@ -1972,6 +2489,9 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
             SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND t.category_id IS NULL AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS u_in,
             SUM(CASE WHEN t.use = 'business' AND t.pending = 0 AND ${REAL} AND ${USD} AND t.category_id IS NULL AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS u_out,
             SUM(CASE WHEN ${REAL} AND t.use = 'personal' THEN 1 ELSE 0 END) AS personal,
+            SUM(CASE WHEN ${INCLUDED} AND ${TYPE_UNCONFIRMED} THEN 1 ELSE 0 END) AS tu_count,
+            SUM(CASE WHEN ${INCLUDED} AND ${TYPE_UNCONFIRMED} THEN ${INCOME_OF} ELSE 0 END) AS tu_in,
+            SUM(CASE WHEN ${INCLUDED} AND ${TYPE_UNCONFIRMED} THEN ${EXPENSE_OF} ELSE 0 END) AS tu_out,
             SUM(CASE WHEN ${NEEDS_DECISION} THEN 1 ELSE 0 END) AS undecided,
             SUM(CASE WHEN ${REAL} AND t.use = 'business' AND t.pending = 1 THEN 1 ELSE 0 END) AS pending,
             SUM(CASE WHEN NOT ${REAL} THEN 1 ELSE 0 END) AS duplicates,
@@ -1990,8 +2510,10 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
   const stale = (await freshness(db, now)).needsAttention.length;
   const openRows = await db.all<OpenItem>(
     `SELECT reason AS kind, COUNT(*) AS count, SUM(oin) AS income_cents, SUM(oout) AS expense_cents, SUM(nu) AS not_usd FROM (
-       SELECT ${OPEN_REASON} AS reason, ${OPEN_IN} AS oin, ${OPEN_OUT} AS oout, CASE WHEN ${USD} THEN 0 ELSE 1 END AS nu
-         ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?
+       SELECT reason, CASE WHEN reason = 'undetermined' THEN (CASE WHEN usd = 1 AND am < 0 THEN -am ELSE 0 END) ELSE oin END AS oin,
+              CASE WHEN reason = 'undetermined' THEN (CASE WHEN usd = 1 AND am > 0 THEN am ELSE 0 END) ELSE oout END AS oout, 1 - usd AS nu FROM (
+         SELECT ${OPEN_REASON} AS reason, ${OPEN_IN} AS oin, ${OPEN_OUT} AS oout, t.amount_cents AS am, CASE WHEN ${USD} THEN 1 ELSE 0 END AS usd
+           ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?)
      ) WHERE reason IS NOT NULL GROUP BY reason`, from, to);
   const open = OPEN_KINDS.map((k) => openRows.find((r) => r.kind === k)).filter((r): r is OpenItem => !!r);
   const openCount = (k: OpenKind) => open.find((o) => o.kind === k)?.count ?? 0;
@@ -2007,6 +2529,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
     possible_transfers: openCount('possible_transfer'),
     unknown_currency: openCount('unknown_currency'),
     changed_links: v('changed_links'),
+    undetermined: openCount('undetermined'),
   };
   return {
     income,
@@ -2025,6 +2548,8 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
     open,
     reference: v('unverified_any') > 0 ? await referenceFigures(db, from, to) : null,
     uncategorized: { count: v('u_count'), money_in_cents: v('u_in'), money_out_cents: v('u_out') },
+    type_unconfirmed: { count: v('tu_count'), income_cents: v('tu_in'), expense_cents: v('tu_out') },
+    incomplete_months: await incompleteMonths(db, from, to),
     excluded: {
       personal: v('personal'), pending: v('pending'), duplicates: v('duplicates'), transfers: v('transfers'),
       undecided: v('undecided'), foreign_currency: v('foreign_currency'),
@@ -2045,6 +2570,7 @@ export function provisionalText(p: Pnl): string[] {
     ...n(r.possible_transfers, 'possible transfer', 'possible transfers'),
     ...n(r.changed_links, 'transfer or refund changed by the bank', 'transfers or refunds changed by the bank'),
     ...n(r.unknown_currency, 'transaction whose currency isn’t checked', 'transactions whose currency isn’t checked'),
+    ...n(r.undetermined, 'transfer whose type isn’t known', 'transfers whose type isn’t known'),
     ...n(r.stale_banks, 'bank needs attention', 'banks need attention'),
   ];
 }
@@ -2175,7 +2701,7 @@ export async function transactionsCsv(db: LedgerDb, from: string, to: string): P
 
 // ---- linked banks --------------------------------------------------------------
 
-export type BankAccount = { account_id: string; name: string; mask: string | null; type: string | null; subtype: string | null; default_use: AccountUse };
+export type BankAccount = { account_id: string; name: string; mask: string | null; type: string | null; subtype: string | null; default_use: AccountUse; balance: BalanceRecord | null };
 export type BankRow = {
   item_id: string;
   institution_name: string | null;
@@ -2196,8 +2722,10 @@ export async function banks(db: LedgerDb): Promise<BankRow[]> {
             (SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.account_id = t.account_id WHERE a.item_id = b.item_id) AS transactions
        FROM bank_items b WHERE b.item_id <> 'manual' ORDER BY b.linked_at`,
   );
-  const accts = await db.all<BankAccount & { item_id: string }>('SELECT account_id, item_id, name, mask, type, subtype, default_use FROM accounts ORDER BY name, mask');
-  return rows.map((r) => ({ ...r, account_list: accts.filter((a) => a.item_id === r.item_id) }));
+  const accts = await db.all<Omit<BankAccount, 'balance'> & { item_id: string }>('SELECT account_id, item_id, name, mask, type, subtype, default_use FROM accounts ORDER BY name, mask');
+  const withBalance: (BankAccount & { item_id: string })[] = [];
+  for (const a of accts) withBalance.push({ ...a, balance: await latestBalance(db, a.account_id) });
+  return rows.map((r) => ({ ...r, account_list: withBalance.filter((a) => a.item_id === r.item_id) }));
 }
 
 /** When any bank last synced on this device (SQLite UTC time), or null. */
@@ -2941,4 +3469,348 @@ export function removeBank(db: LedgerDb, api: Api, item_id: string): Promise<voi
       await recheckLinks(db); // a transfer or refund that lost one side goes back to Review
     });
   });
+}
+
+// ---- F2 · account coverage ------------------------------------------------------------------
+// Each account's history as intervals, each with the evidence behind it (profiles plan F2).
+// Worked out from the sync log and the rows received, never edited by hand. A statement you
+// check adds a confirmed interval that holds only while the rows it matched stay the same.
+
+export type CoverageState = 'provider_limited' | 'unknown_start' | 'opened' | 'provider_complete' | 'gap' | 'gap_closed' | 'confirmed' | 'invalidated';
+export type CoverageInterval = { id?: number; ledger_account_id: number; from_date: string; to_date: string; state: CoverageState; evidence: string | null; source: 'sync' | 'you' | 'statement' };
+
+/** Plaid history window: Foxrain asks for 730 days before the first link. */
+export const HISTORY_WINDOW_DAYS = 730;
+/** The start of time for an interval with no earlier bound. */
+const EARLIEST = '1900-01-01';
+const COVERED: CoverageState[] = ['provider_complete', 'gap_closed', 'confirmed', 'opened'];
+
+const dayMs = 86_400_000;
+const toDay = (d: Date) => d.toISOString().slice(0, 10);
+export function addDays(date: string, n: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return toDay(new Date(Date.UTC(y, m - 1, d) + n * dayMs));
+}
+
+/** Records one sync attempt. Called from syncItem (ok) and syncBank (error). */
+async function logSync(db: LedgerDb, e: { item_id: string; started_at: string; result: 'ok' | 'error'; cursor_before: string | null; cursor_after: string | null; history_status: string | null; error?: string | null }) {
+  await db.run(
+    `INSERT INTO sync_log (item_id, started_at, finished_at, result, cursor_before, cursor_after, history_status, error)
+     VALUES (?, ?, datetime('now'), ?, ?, ?, ?, ?)`,
+    e.item_id, e.started_at, e.result, e.cursor_before, e.cursor_after, e.history_status, e.error?.slice(0, 300) ?? null);
+}
+
+/** The intervals a ledger account's evidence supports today. */
+async function deriveCoverage(db: LedgerDb, ledger_account_id: number, now: Date): Promise<CoverageInterval[]> {
+  const today = toDay(now);
+  const out: CoverageInterval[] = [];
+  const push = (from: string, to: string, state: CoverageState, evidence: object, source: 'sync' | 'you' = 'sync') => {
+    if (from <= to) out.push({ ledger_account_id, from_date: from, to_date: to, state, evidence: JSON.stringify(evidence), source });
+  };
+  // The account first linked holds the evidence. A later link of the same account (a reconnect)
+  // restarted its cursor, so it can't close anything: that waits for next-phase 2A.1.
+  const first = await db.get<{ account_id: string; item_id: string; source: string; linked_at: string; opening_balance_date: string | null }>(
+    `SELECT a.account_id, a.item_id, a.source, b.linked_at, a.opening_balance_date FROM accounts a JOIN bank_items b ON b.item_id = a.item_id
+      WHERE a.ledger_account_id = ? ORDER BY b.linked_at, a.account_id LIMIT 1`, ledger_account_id);
+  if (!first) return out;
+  if (first.source === 'manual') {
+    const open = first.opening_balance_date;
+    if (open) {
+      push(EARLIEST, addDays(open, -1), 'opened', { opening_balance_date: open }, 'you');
+      push(open, today, 'unknown_start', { entered_by_hand: true });
+    } else push(EARLIEST, today, 'unknown_start', { entered_by_hand: true });
+    return out;
+  }
+  const windowStart = addDays(first.linked_at.slice(0, 10), -HISTORY_WINDOW_DAYS);
+  push(EARLIEST, addDays(windowStart, -1), 'provider_limited', { window_start: windowStart, linked_at: first.linked_at });
+  const e = (await db.get<{ d: string | null }>("SELECT MIN(date) AS d FROM transactions WHERE account_id = ? AND pending = 0", first.account_id))?.d ?? null;
+  if (!e) {
+    push(windowStart, today, 'unknown_start', { earliest_received: null });
+    return out;
+  }
+  push(windowStart, addDays(e, -1), 'unknown_start', { earliest_received: e });
+  const logs = await db.all<{ id: number; result: 'ok' | 'error'; finished_at: string; cursor_before: string | null; cursor_after: string | null; history_status: string | null }>(
+    'SELECT id, result, finished_at, cursor_before, cursor_after, history_status FROM sync_log WHERE item_id = ? ORDER BY id', first.item_id);
+  const h = logs.findIndex((l) => l.result === 'ok' && l.history_status === 'HISTORICAL_UPDATE_COMPLETE');
+  if (h < 0) {
+    const last = [...logs].reverse().find((l) => l.result === 'ok');
+    push(e, today, 'unknown_start', { earliest_received: e, history_status: last?.history_status ?? null });
+    return out;
+  }
+  let start = e.slice(0, 10) < windowStart ? windowStart : e;
+  let coveredTo = logs[h].finished_at.slice(0, 10);
+  let cursor = logs[h].cursor_after;
+  let evidence: number[] = [logs[h].id];
+  let gap: { from: string; failed: number[] } | null = null;
+  for (const l of logs.slice(h + 1)) {
+    const day = l.finished_at.slice(0, 10);
+    if (l.result === 'error') {
+      if (!gap) {
+        push(start, coveredTo, 'provider_complete', { sync_log: evidence });
+        gap = { from: addDays(coveredTo, 1), failed: [] };
+      }
+      gap.failed.push(l.id);
+      continue;
+    }
+    const continued = l.cursor_before != null && l.cursor_before === cursor;
+    if (gap) {
+      push(gap.from, day, continued ? 'gap_closed' : 'gap', continued ? { failed: gap.failed, closed_by: l.id } : { failed: gap.failed, restarted_by: l.id });
+      start = addDays(day, 1);
+      evidence = [l.id];
+      gap = null;
+    } else evidence.push(l.id);
+    coveredTo = day;
+    cursor = l.cursor_after;
+  }
+  if (gap) {
+    push(start, coveredTo, 'provider_complete', { sync_log: evidence });
+    push(gap.from, today, 'gap', { failed: gap.failed });
+  } else {
+    push(start, coveredTo, 'provider_complete', { sync_log: evidence });
+    push(addDays(coveredTo, 1), today, 'gap', { not_synced_since: coveredTo });
+  }
+  return out;
+}
+
+/** A fingerprint of the posted rows a statement check matched: each row's id, date and amount. */
+async function rowsFingerprint(db: LedgerDb, ledger_account_id: number, from: string, to: string) {
+  const rows = await db.all<{ transaction_id: string; date: string; amount_cents: number }>(
+    `SELECT t.transaction_id, t.date, t.amount_cents FROM transactions t JOIN accounts a ON a.account_id = t.account_id ${DUP_JOIN}
+      WHERE a.ledger_account_id = ? AND t.pending = 0 AND ${REAL} AND t.date >= ? AND t.date <= ? ORDER BY t.transaction_id`,
+    ledger_account_id, from, to);
+  // FNV-1a over the rows, as hex: the same on both apps without a crypto library.
+  let hash = 0x811c9dc5;
+  const text = rows.map((r) => `${r.transaction_id}|${r.date}|${r.amount_cents}`).join('\n');
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return {
+    rows,
+    fingerprint: `${rows.length}:${hash.toString(16).padStart(8, '0')}`,
+    money_in_cents: rows.reduce((a, r) => a + (r.amount_cents < 0 ? -r.amount_cents : 0), 0),
+    money_out_cents: rows.reduce((a, r) => a + (r.amount_cents > 0 ? r.amount_cents : 0), 0),
+  };
+}
+
+/**
+ * Works out every account's intervals again from its evidence, superseding the old set when it
+ * changed, and marks a checked statement invalidated when its rows changed. Runs after a sync,
+ * and before the History list is shown.
+ */
+export async function refreshCoverage(db: LedgerDb, now: Date = new Date()) {
+  const ids = (await db.all<{ id: number }>('SELECT DISTINCT ledger_account_id AS id FROM accounts WHERE ledger_account_id IS NOT NULL')).map((r) => r.id);
+  await db.transaction(async () => {
+    for (const id of ids) {
+      const next = await deriveCoverage(db, id, now);
+      const cur = await db.all<CoverageInterval>(
+        "SELECT ledger_account_id, from_date, to_date, state, evidence, source FROM coverage_intervals WHERE ledger_account_id = ? AND superseded_at IS NULL AND source <> 'statement' ORDER BY from_date",
+        id);
+      if (JSON.stringify(cur) !== JSON.stringify(next)) {
+        await db.run("UPDATE coverage_intervals SET superseded_at = datetime('now') WHERE ledger_account_id = ? AND superseded_at IS NULL AND source <> 'statement'", id);
+        for (const i of next) {
+          await db.run('INSERT INTO coverage_intervals (ledger_account_id, from_date, to_date, state, evidence, source) VALUES (?, ?, ?, ?, ?, ?)',
+            i.ledger_account_id, i.from_date, i.to_date, i.state, i.evidence, i.source);
+        }
+      }
+    }
+    const checked = await db.all<{ id: number; ledger_account_id: number; from_date: string; to_date: string; evidence: string }>(
+      "SELECT id, ledger_account_id, from_date, to_date, evidence FROM coverage_intervals WHERE state = 'confirmed' AND superseded_at IS NULL");
+    for (const c of checked) {
+      const was = JSON.parse(c.evidence) as { fingerprint: string };
+      const nowPrint = await rowsFingerprint(db, c.ledger_account_id, c.from_date, c.to_date);
+      if (nowPrint.fingerprint === was.fingerprint) continue;
+      await db.run("UPDATE coverage_intervals SET superseded_at = datetime('now') WHERE id = ?", c.id);
+      await db.run(
+        "INSERT INTO coverage_intervals (ledger_account_id, from_date, to_date, state, evidence, source) VALUES (?, ?, ?, 'invalidated', ?, 'statement')",
+        c.ledger_account_id, c.from_date, c.to_date, JSON.stringify({ confirmation: was, confirmation_id: c.id, now: nowPrint.fingerprint }));
+    }
+  });
+}
+
+/** A checked statement still counts only while its rows are unchanged, even before refreshCoverage records it. */
+async function stillConfirmed(db: LedgerDb, c: { ledger_account_id: number; from_date: string; to_date: string; evidence: string | null }) {
+  const was = JSON.parse(c.evidence ?? '{}') as { fingerprint?: string };
+  return was.fingerprint === (await rowsFingerprint(db, c.ledger_account_id, c.from_date, c.to_date)).fingerprint;
+}
+
+export type MonthCheck =
+  | { status: 'qualifies' }
+  | { status: 'blocked'; reasons: { ledger_account_id: number; state: CoverageState | 'none'; from: string; to: string }[] };
+
+/**
+ * The one month-qualification function for reports and goals (F2): a month qualifies only if
+ * every day is covered on every account given. Covered means provider_complete, gap_closed,
+ * a statement you checked whose rows haven't changed, or a day before the account opened.
+ */
+export async function monthQualifies(db: LedgerDb, ledgerAccountIds: number[], month: string): Promise<MonthCheck> {
+  const first = `${month}-01`;
+  const last = addDays(addDays(first, 32).slice(0, 8) + '01', -1);
+  const reasons: { ledger_account_id: number; state: CoverageState | 'none'; from: string; to: string }[] = [];
+  for (const id of ledgerAccountIds) {
+    const rows = await db.all<CoverageInterval>(
+      `SELECT ledger_account_id, from_date, to_date, state, evidence, source FROM coverage_intervals
+        WHERE ledger_account_id = ? AND superseded_at IS NULL AND to_date >= ? AND from_date <= ? ORDER BY from_date`, id, first, last);
+    const confirmed: CoverageInterval[] = [];
+    for (const r of rows.filter((x) => x.state === 'confirmed')) if (await stillConfirmed(db, r)) confirmed.push(r);
+    const derived = rows.filter((x) => x.source !== 'statement');
+    let run: { state: CoverageState | 'none'; from: string; to: string } | null = null;
+    for (let d = first; d <= last; d = addDays(d, 1)) {
+      const covered = confirmed.some((c) => c.from_date <= d && d <= c.to_date);
+      const base = derived.find((x) => x.from_date <= d && d <= x.to_date);
+      const state: CoverageState | 'none' = covered ? 'confirmed' : base?.state ?? 'none';
+      const ok = covered || (base != null && COVERED.includes(base.state));
+      if (!ok) {
+        if (run && run.state === state && addDays(run.to, 1) === d) run.to = d;
+        else {
+          if (run) reasons.push({ ledger_account_id: id, ...run });
+          run = { state, from: d, to: d };
+        }
+      }
+    }
+    if (run) reasons.push({ ledger_account_id: id, ...run });
+  }
+  return reasons.length ? { status: 'blocked', reasons } : { status: 'qualifies' };
+}
+
+/** Months in a period whose history isn't complete on every account (F2), for the report's note. */
+export async function incompleteMonths(db: LedgerDb, from: string, to: string): Promise<string[]> {
+  const ids = (await db.all<{ id: number }>('SELECT DISTINCT ledger_account_id AS id FROM accounts WHERE ledger_account_id IS NOT NULL')).map((r) => r.id);
+  if (!ids.length) return [];
+  const out: string[] = [];
+  for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = addDays(`${m}-28`, 7).slice(0, 7)) {
+    if ((await monthQualifies(db, ids, m)).status === 'blocked') out.push(m);
+  }
+  return out;
+}
+
+export type HistoryItem = {
+  ledger_account_id: number; account_name: string; account_mask: string | null; institution_name: string | null;
+  state: 'provider_limited' | 'unknown_start' | 'gap' | 'invalidated'; from_date: string | null; to_date: string;
+  /** Why an unknown_start interval is unknown: before the first row, the bank's history download not finished, or entered by hand. */
+  reason: 'before_first' | 'download_not_finished' | 'entered_by_hand' | null;
+};
+
+/**
+ * Review's History list: every interval that blocks a month (plan F2: before the bank's history
+ * window, before the first row, gaps, changed checks), each of which a statement check can cover.
+ */
+export async function historyItems(db: LedgerDb): Promise<HistoryItem[]> {
+  const rows = await db.all<{ ledger_account_id: number; from_date: string; to_date: string; state: HistoryItem['state']; evidence: string | null; name: string; mask: string | null; institution_name: string | null }>(
+    `SELECT c.ledger_account_id, c.from_date, c.to_date, c.state, c.evidence, a.name, a.mask, b.institution_name
+       FROM coverage_intervals c
+       JOIN accounts a ON a.account_id = (SELECT x.account_id FROM accounts x WHERE x.ledger_account_id = c.ledger_account_id ORDER BY x.account_id LIMIT 1)
+       JOIN bank_items b ON b.item_id = a.item_id
+      WHERE c.superseded_at IS NULL AND c.state IN ('provider_limited', 'unknown_start', 'gap', 'invalidated')
+      ORDER BY a.name, c.from_date`);
+  const confirmed = await db.all<CoverageInterval>("SELECT ledger_account_id, from_date, to_date, state, evidence, source FROM coverage_intervals WHERE state = 'confirmed' AND superseded_at IS NULL");
+  const out: HistoryItem[] = [];
+  for (const r of rows) {
+    // A gap your statement check already covers isn't asked again.
+    const covering = confirmed.find((c) => c.ledger_account_id === r.ledger_account_id && c.from_date <= r.from_date && r.to_date <= c.to_date);
+    if (r.state !== 'invalidated' && covering && (await stillConfirmed(db, covering))) continue;
+    out.push({ ledger_account_id: r.ledger_account_id, account_name: r.name, account_mask: r.mask, institution_name: r.institution_name,
+      state: r.state, from_date: r.from_date === EARLIEST ? null : r.from_date, to_date: r.to_date, reason: unknownReason(r) });
+  }
+  return out;
+}
+
+function unknownReason(r: { state: string; evidence: string | null }): HistoryItem['reason'] {
+  if (r.state !== 'unknown_start') return null;
+  let e: Record<string, unknown> = {};
+  try { e = JSON.parse(r.evidence ?? '{}'); } catch { /* keep {} */ }
+  if (e.entered_by_hand) return 'entered_by_hand';
+  return 'history_status' in e ? 'download_not_finished' : 'before_first';
+}
+
+export type StatementCheck = {
+  ledger_account_id: number; from: string; to: string;
+  opening_cents: number; closing_cents: number; money_in_cents: number; money_out_cents: number; count?: number | null;
+};
+export type StatementResult =
+  | { matched: true }
+  | { matched: false; foxrain: { money_in_cents: number; money_out_cents: number; count: number }; differences: string[] };
+
+/**
+ * "Check against my statement" (F2): records confirmed only when money in and money out each
+ * match to the cent, the balances agree with them, and the count matches when you gave one.
+ */
+export async function checkStatement(db: LedgerDb, s: StatementCheck, now: Date = new Date()): Promise<StatementResult> {
+  if (!isDate(s.from) || !isDate(s.to) || s.from > s.to) throw new Error('Enter the statement’s first and last dates, as YYYY-MM-DD.');
+  for (const v of [s.opening_cents, s.closing_cents, s.money_in_cents, s.money_out_cents]) {
+    if (!Number.isInteger(v)) throw new Error('Enter each amount in dollars and cents.');
+  }
+  if (s.money_in_cents < 0 || s.money_out_cents < 0) throw new Error('Enter money in and money out as amounts, without a minus sign.');
+  const f = await rowsFingerprint(db, s.ledger_account_id, s.from, s.to);
+  const diffs: string[] = [];
+  const m = (c: number) => `${c < 0 ? '−' : ''}$${(Math.abs(c) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (f.money_in_cents !== s.money_in_cents) diffs.push(`Money in: statement ${m(s.money_in_cents)}, Foxrain ${m(f.money_in_cents)}`);
+  if (f.money_out_cents !== s.money_out_cents) diffs.push(`Money out: statement ${m(s.money_out_cents)}, Foxrain ${m(f.money_out_cents)}`);
+  if (s.closing_cents - s.opening_cents !== s.money_in_cents - s.money_out_cents) {
+    diffs.push(`Balances: ${m(s.opening_cents)} to ${m(s.closing_cents)} doesn’t match money in less money out`);
+  }
+  if (s.count != null && s.count !== f.rows.length) diffs.push(`Transactions: statement ${s.count}, Foxrain ${f.rows.length}`);
+  if (diffs.length) return { matched: false, foxrain: { money_in_cents: f.money_in_cents, money_out_cents: f.money_out_cents, count: f.rows.length }, differences: diffs };
+  await db.run(
+    "INSERT INTO coverage_intervals (ledger_account_id, from_date, to_date, state, evidence, source) VALUES (?, ?, ?, 'confirmed', ?, 'statement')",
+    s.ledger_account_id, s.from, s.to,
+    JSON.stringify({ opening_cents: s.opening_cents, closing_cents: s.closing_cents, money_in_cents: s.money_in_cents, money_out_cents: s.money_out_cents,
+      count: s.count ?? null, confirmed_at: now.toISOString(), fingerprint: f.fingerprint }));
+  // A confirmation that replaces an invalidated one answers it.
+  await db.run(
+    `UPDATE coverage_intervals SET superseded_at = datetime('now') WHERE state = 'invalidated' AND superseded_at IS NULL
+        AND ledger_account_id = ? AND from_date >= ? AND to_date <= ?`, s.ledger_account_id, s.from, s.to);
+  return { matched: true };
+}
+
+// ---- F3 · balance records ---------------------------------------------------------------------
+// Each balance received, with its source and how current the bank said it was. Nulls stay null.
+
+export type BalanceRecord = {
+  current_cents: number | null;
+  available_cents: number | null;
+  currency_code: string | null;
+  observed_at: string;
+  source: 'transactions_sync' | 'balance_get';
+  /** The bank's own time for the figure, or null when it didn't say. */
+  source_as_of: string | null;
+};
+
+/** A balance is fresh for allocating money only when the bank said it's under this old. */
+export const BALANCE_FRESH_HOURS = 24;
+
+async function recordBalance(db: LedgerDb, a: PlaidAccount, source: BalanceRecord['source']) {
+  const b = a.balances;
+  const cents = (v: number | null | undefined) => (v == null ? null : toCents(v));
+  await db.run(
+    `INSERT INTO account_balances (ledger_account_id, account_id, current_cents, available_cents, currency_code, observed_at, source, source_as_of)
+     VALUES ((SELECT ledger_account_id FROM accounts WHERE account_id = ?), ?, ?, ?, ?, ?, ?, ?)`,
+    a.account_id, a.account_id, cents(b.current), cents(b.available), b.iso_currency_code ?? b.unofficial_currency_code ?? null,
+    new Date().toISOString(), source, b.last_updated_datetime ?? null);
+}
+
+/** The last balance received for a Plaid account, or null. */
+export async function latestBalance(db: LedgerDb, account_id: string): Promise<BalanceRecord | null> {
+  return db.get<BalanceRecord>(
+    'SELECT current_cents, available_cents, currency_code, observed_at, source, source_as_of FROM account_balances WHERE account_id = ? ORDER BY id DESC LIMIT 1',
+    account_id);
+}
+
+/** Every balance a permanent account has had, newest first, across reconnects. */
+export function balanceHistory(db: LedgerDb, ledger_account_id: number): Promise<(BalanceRecord & { account_id: string })[]> {
+  return db.all<BalanceRecord & { account_id: string }>(
+    'SELECT account_id, current_cents, available_cents, currency_code, observed_at, source, source_as_of FROM account_balances WHERE ledger_account_id = ? ORDER BY id DESC',
+    ledger_account_id);
+}
+
+/** Fresh only when the bank's own time is given and recent. Foxrain's receiving time never counts. */
+export function balanceFresh(b: BalanceRecord | null, now: Date = new Date()): boolean {
+  if (!b?.source_as_of) return false;
+  const t = Date.parse(b.source_as_of);
+  return Number.isFinite(t) && now.getTime() - t <= BALANCE_FRESH_HOURS * 3_600_000 && t <= now.getTime() + 60_000;
+}
+
+/** F3: only depository accounts in confirmed US dollars can hold savings. Credit, loan and investment balances never do. */
+export async function savingsEligible(db: LedgerDb, account_id: string): Promise<boolean> {
+  const a = await db.get<{ type: string | null; source: string; currency_code: string | null }>('SELECT type, source, currency_code FROM accounts WHERE account_id = ?', account_id);
+  if (!a || a.type !== 'depository') return false;
+  if (a.source === 'manual') return (a.currency_code ?? 'USD') === 'USD';
+  return (await latestBalance(db, account_id))?.currency_code === 'USD';
 }

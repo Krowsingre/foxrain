@@ -51,7 +51,12 @@ export const books = {
   releaseCategory: async (id: string) => ledger.releaseCategory(await getDb(), id),
   confirmedDuplicates: async () => ledger.confirmedDuplicates(await getDb()),
   categories: async () => ledger.categories(await getDb()),
-  addCategory: async (name: string, kind: CategoryKind) => ledger.addCategory(await getDb(), name, kind),
+  addCategory: async (name: string, kind: CategoryKind, scope: ledger.CategoryScope) => ledger.addCategory(await getDb(), name, kind, scope),
+  renameCategory: async (id: number, name: string) => ledger.renameCategory(await getDb(), id, name),
+  setCategoryArchived: async (id: number, archived: boolean) => ledger.setCategoryArchived(await getDb(), id, archived),
+  deleteCategory: async (id: number) => ledger.deleteCategory(await getDb(), id),
+  categoryUse: async (id: number) => ledger.categoryUse(await getDb(), id),
+  setCategoryFlexibility: async (id: number, f: ledger.Flexibility, c: number) => ledger.setCategoryFlexibility(await getDb(), id, f, c),
   setCategory: async (id: string, c: number | null) => ledger.setCategory(await getDb(), id, c),
   setBusiness: async (id: string, b: boolean) => ledger.setBusiness(await getDb(), id, b),
   setNote: async (id: string, note: string) => ledger.setNote(await getDb(), id, note),
@@ -64,6 +69,13 @@ export const books = {
   reportCsv: async (from: string, to: string) => ledger.reportCsv(await getDb(), from, to),
   // Phase 1B
   setUse: async (id: string, u: ledger.Use) => ledger.setUse(await getDb(), id, u),
+  setFlowType: async (id: string, t: ledger.FlowType | null) => ledger.setFlowType(await getDb(), id, t),
+  historyItems: async () => {
+    const db = await getDb();
+    await ledger.serialized(() => ledger.refreshCoverage(db));
+    return ledger.historyItems(db);
+  },
+  checkStatement: async (st: ledger.StatementCheck) => ledger.checkStatement(await getDb(), st),
   setDefaultUse: async (account_id: string, u: ledger.AccountUse) => ledger.setAccountDefaultUse(await getDb(), account_id, u),
   useReviewPreview: async (r: ledger.UseReviewRequest) => ledger.useReviewPreview(await getDb(), r),
   applyUseReview: async (r: ledger.UseReviewApply) => ledger.applyUseReview(await getDb(), r),

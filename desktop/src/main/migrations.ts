@@ -4,6 +4,7 @@
 // Migrations are FROZEN: each one carries its own copy of the schema, columns
 // and rows it writes, as they were when it shipped. Never edit a shipped
 // migration or point it at shared constants that can change; add a new one.
+import { createHash } from 'node:crypto';
 import type { Migration } from './safe-upgrade';
 
 /** The ledger schema exactly as desktop 0.7.2 shipped it (shared/ledger.ts at a3c76f5). */
@@ -482,6 +483,133 @@ export const MIGRATIONS: Migration[] = [
       if (n("SELECT COUNT(*) AS n FROM transactions WHERE origin <> 'bank' OR entry_key IS NOT NULL") > 0) throw new Error('an existing row changed');
     },
   },
+  {
+    // Version 6 (F1 to F4, profiles plan): flow types, coverage evidence, balance records
+    // and business or personal categories. Every P&L result is kept. Categories are
+    // rebuilt once to move uniqueness from name to (scope, name); their ids don't change.
+    // Rows that change: personal rows with a business category are marked 'legacy'
+    // (category_source only), and the personal category set is added.
+    to: 6,
+    changesRowsIn: ['categories', 'transactions'],
+    foreignKeysOff: true,
+    up: (db) => {
+      const addColumn = (table: string, column: string, type: string) => {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+        if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      };
+      V6_BEFORE.categories = rowsHash(db, 'SELECT id, name, kind, tax_line FROM categories ORDER BY id');
+      V6_BEFORE.transactions = rowsHash(db, `SELECT ${V6_TXN_KEPT} FROM transactions ORDER BY transaction_id`);
+      V6_BEFORE.legacy = (db.prepare(`SELECT COUNT(*) AS n FROM transactions WHERE use = 'personal'
+        AND category_id IN (SELECT id FROM categories WHERE kind IN ('income', 'expense'))`).get() as { n: number }).n;
+      addColumn('transactions', 'flow_type', "TEXT CHECK (flow_type IN ('earned_income', 'refund', 'spending', 'interest_fees', 'debt_principal', 'financing_in', 'transfer', 'owner_draw', 'undetermined'))");
+      addColumn('transactions', 'flow_type_source', 'TEXT');
+      addColumn('transactions', 'flow_type_decided_at', 'TEXT');
+      addColumn('transactions', 'flow_type_confidence', "TEXT CHECK (flow_type_confidence IN ('consistent', 'uncertain'))");
+      // SQLite's table rebuild: this migration runs with foreign keys off (foreignKeysOff), and the
+      // runner's foreign_key_check inside the same transaction proves every reference still holds.
+      db.exec(`
+        CREATE TABLE categories_v6 (
+          id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+          name                TEXT NOT NULL,
+          kind                TEXT NOT NULL CHECK (kind IN ('income', 'expense', 'transfer')),
+          tax_line            TEXT,
+          scope               TEXT NOT NULL DEFAULT 'business' CHECK (scope IN ('business', 'personal')),
+          archived            INTEGER NOT NULL DEFAULT 0,
+          flexibility         TEXT CHECK (flexibility IN ('fixed', 'needed', 'optional', 'irregular')),
+          flexibility_source  TEXT CHECK (flexibility_source IN ('default', 'you')),
+          protected_cents     INTEGER
+        );
+        INSERT INTO categories_v6 (id, name, kind, tax_line) SELECT id, name, kind, tax_line FROM categories;
+        DROP TABLE categories;
+        ALTER TABLE categories_v6 RENAME TO categories;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_category_scope_name ON categories(scope, name);
+
+        CREATE TABLE IF NOT EXISTS sync_log (
+          id              INTEGER PRIMARY KEY AUTOINCREMENT,
+          item_id         TEXT NOT NULL,
+          started_at      TEXT NOT NULL,
+          finished_at     TEXT,
+          result          TEXT NOT NULL CHECK (result IN ('ok', 'error')),
+          cursor_before   TEXT,
+          cursor_after    TEXT,
+          history_status  TEXT,
+          error           TEXT
+        );
+        CREATE TABLE IF NOT EXISTS coverage_intervals (
+          id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_account_id  INTEGER NOT NULL,
+          from_date          TEXT NOT NULL,
+          to_date            TEXT NOT NULL,
+          state              TEXT NOT NULL CHECK (state IN ('provider_limited', 'unknown_start', 'opened', 'provider_complete',
+                                                            'gap', 'gap_closed', 'confirmed', 'invalidated')),
+          evidence           TEXT,
+          source             TEXT NOT NULL CHECK (source IN ('sync', 'you', 'statement')),
+          recorded_at        TEXT NOT NULL DEFAULT (datetime('now')),
+          superseded_at      TEXT
+        );
+        CREATE TABLE IF NOT EXISTS account_balances (
+          id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_account_id  INTEGER,
+          account_id         TEXT NOT NULL,
+          current_cents      INTEGER,
+          available_cents    INTEGER,
+          currency_code      TEXT,
+          observed_at        TEXT NOT NULL,
+          source             TEXT NOT NULL CHECK (source IN ('transactions_sync', 'balance_get')),
+          source_as_of       TEXT
+        );
+      `);
+      const add = db.prepare("INSERT INTO categories (name, kind, scope, flexibility, flexibility_source) VALUES (?, ?, 'personal', ?, ?)");
+      for (const [name, kind] of PERSONAL_V6) add.run(name, kind, kind === 'expense' ? 'needed' : null, kind === 'expense' ? 'default' : null);
+      const uncertain = `((plaid_primary IS NULL AND origin = 'bank') OR plaid_primary IN ('TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS')
+        OR COALESCE(plaid_detailed, '') LIKE '%CASH_ADVANCE%' OR COALESCE(plaid_detailed, '') LIKE '%LOAN%' OR COALESCE(plaid_detailed, '') LIKE '%CREDIT_CARD_PAYMENT%')`;
+      db.exec(`
+        UPDATE transactions SET flow_type = 'transfer', flow_type_source = 'legacy'
+          WHERE category_id IN (SELECT id FROM categories WHERE kind = 'transfer')
+            AND EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND transactions.transaction_id IN (k.out_id, k.in_id));
+        UPDATE transactions SET flow_type = CASE (SELECT kind FROM categories c WHERE c.id = transactions.category_id) WHEN 'income' THEN 'earned_income' ELSE 'spending' END,
+            flow_type_source = 'legacy', flow_type_confidence = CASE WHEN ${uncertain} THEN 'uncertain' ELSE 'consistent' END
+          WHERE category_id IN (SELECT id FROM categories WHERE kind IN ('income', 'expense'));
+        UPDATE transactions SET category_source = 'legacy'
+          WHERE use = 'personal' AND category_id IN (SELECT id FROM categories WHERE scope = 'business' AND kind IN ('income', 'expense'));
+      `);
+    },
+    check: (db) => {
+      const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+      if (rowsHash(db, "SELECT id, name, kind, tax_line FROM categories WHERE scope = 'business' ORDER BY id") !== V6_BEFORE.categories)
+        throw new Error('a category changed');
+      if (n("SELECT COUNT(*) AS n FROM categories WHERE scope = 'personal'") !== PERSONAL_V6.length) throw new Error('the personal categories are incomplete');
+      if (rowsHash(db, `SELECT ${V6_TXN_KEPT} FROM transactions ORDER BY transaction_id`) !== V6_BEFORE.transactions)
+        throw new Error('a transaction changed beyond its category source');
+      if (n("SELECT COUNT(*) AS n FROM transactions WHERE category_source = 'legacy'") !== V6_BEFORE.legacy) throw new Error('legacy categories were miscounted');
+      if (n(`SELECT COUNT(*) AS n FROM transactions WHERE category_id IN (SELECT id FROM categories WHERE kind IN ('income', 'expense'))
+               AND (flow_type_source IS NOT 'legacy' OR flow_type_confidence IS NULL)`) > 0) throw new Error('a categorized row has no legacy flow type');
+      if (n("SELECT COUNT(*) AS n FROM transactions WHERE flow_type_source = 'you'") > 0) throw new Error('the upgrade decided a flow type');
+      if (n('SELECT COUNT(*) AS n FROM coverage_intervals') + n('SELECT COUNT(*) AS n FROM sync_log') + n('SELECT COUNT(*) AS n FROM account_balances') > 0)
+        throw new Error('the upgrade invented evidence');
+    },
+  },
 ];
+
+/** The personal categories ledger version 6 adds (frozen copy of PERSONAL_CATEGORIES in shared/ledger.ts). */
+const PERSONAL_V6: [string, 'income' | 'expense'][] = [
+  ['Housing', 'expense'], ['Home utilities', 'expense'], ['Groceries', 'expense'], ['Household essentials', 'expense'],
+  ['Dining out', 'expense'], ['Transport', 'expense'], ['Personal insurance', 'expense'], ['Health', 'expense'],
+  ['Education and childcare', 'expense'], ['Subscriptions', 'expense'], ['Shopping', 'expense'], ['Entertainment', 'expense'],
+  ['Personal care', 'expense'], ['Gifts and giving', 'expense'], ['Debt payments (principal)', 'expense'], ['Interest and fees', 'expense'],
+  ['Taxes and reserves', 'expense'], ['Irregular and annual expenses', 'expense'], ['Other personal', 'expense'], ['Personal income', 'income'],
+];
+
+/** Every transaction column version 6 must leave alone (all of version 5's except category_source). */
+const V6_TXN_KEPT = `transaction_id, account_id, date, amount_cents, merchant, description, pending, category_id, is_business, note,
+  plaid_primary, plaid_detailed, duplicate_of, not_duplicate, duplicate_confirmed, use, use_source, use_decided_at,
+  currency_code, currency_state, currency_source, currency_confirmed_at, origin, entry_key`;
+const V6_BEFORE: { categories?: string; transactions?: string; legacy?: number } = {};
+
+function rowsHash(db: import('better-sqlite3-multiple-ciphers').Database, sql: string): string {
+  const h = createHash('sha256');
+  for (const row of db.prepare(sql).raw().iterate() as Iterable<unknown[]>) h.update(JSON.stringify(row) + '\n');
+  return h.digest('hex');
+}
 
 export const LEDGER_VERSION = MIGRATIONS.reduce((v, m) => Math.max(v, m.to), 0);

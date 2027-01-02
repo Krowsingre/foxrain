@@ -19,7 +19,7 @@ export const SCHEMA_OLD = SCHEMA_072
 
 export const KEY = 'test-key-0123456789abcdef';
 
-const addColumn: Migration = { to: NEXT, up: (db) => db.exec('ALTER TABLE transactions ADD COLUMN flow_type TEXT') };
+const addColumn: Migration = { to: NEXT, up: (db) => db.exec('ALTER TABLE transactions ADD COLUMN test_next_column TEXT') };
 
 export const SETS: Record<string, Migration[]> = {
   real: MIGRATIONS,
@@ -61,7 +61,12 @@ export function makeLedger(dir: string, opts: { version?: number; wal?: boolean;
     `);
   }
   // A ledger at version N has had the real migrations up to N.
-  for (const m of MIGRATIONS) if (m.to <= (opts.version ?? 0)) m.up(db);
+  for (const m of MIGRATIONS) {
+    if (m.to > (opts.version ?? 0)) continue;
+    if (m.foreignKeysOff) db.pragma('foreign_keys = OFF');
+    m.up(db);
+    if (m.foreignKeysOff) db.pragma('foreign_keys = ON');
+  }
   db.pragma(`user_version = ${opts.version ?? 0}`);
   db.close();
 }

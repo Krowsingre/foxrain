@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import * as L from '../../shared/ledger';
 import { openLedgerSafely } from '../src/main/safe-upgrade';
-import { MIGRATIONS } from '../src/main/migrations';
+import { LEDGER_VERSION, MIGRATIONS } from '../src/main/migrations';
 import { KEY, makeLedger, readLedger } from './upgrade-fixtures';
 
 function wrap(s: Database.Database): L.LedgerDb {
@@ -259,7 +259,7 @@ test('1C upgrade (Windows): version 4 books get the new columns; every row keeps
   assert.equal(r.status, 'ready', JSON.stringify(r));
   if ('db' in r) r.db?.close();
   const after = readLedger(dir);
-  assert.equal(after.version, 5);
+  assert.equal(after.version, LEDGER_VERSION);
   assert.deepEqual(after.txns, before.txns);
   const s = new Database(join(dir, 'foxrain.db'), { readonly: true });
   s.pragma(`key='${KEY}'`);

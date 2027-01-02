@@ -1,7 +1,7 @@
 // Formatting, colors, icon paths and chart math shared by the Windows and iPhone
 // apps. Matches design/approved (Krowsingre Publishing). No UI framework code here.
-import type { AccountUse, Category, CategoryKind, CurrencyState, DayTotals, DuplicateAction, Pnl, TxnRow, Use } from './ledger';
-import { OPEN_LABELS } from './ledger';
+import type { AccountUse, BalanceRecord, Category, Flexibility, CategoryKind, CurrencyState, DayTotals, DuplicateAction, FlowType, HistoryItem, Pnl, TxnRow, Use } from './ledger';
+import { OPEN_LABELS, categoryFits } from './ledger';
 
 export const ICON_PATHS = {
   ledger: 'M4 4h16v16H4zM4 9h16M9 9v11M12 13h5m-5 3h5',
@@ -217,9 +217,90 @@ export function openLines(p: Pnl): string[] {
   return p.open.map((o) => {
     const other = o.not_usd ? `${o.not_usd} in another or unchecked currency, not added` : '';
     if (o.not_usd === o.count) return `${OPEN_LABELS[o.kind]} (${o.count}): ${other}`;
-    return `${OPEN_LABELS[o.kind]} (${o.count}): ${money(o.income_cents)} income · ${money(o.expense_cents)} expenses${other ? ` · ${other}` : ''}`;
+    const [i, e] = o.kind === 'undetermined' ? ['in', 'out'] : ['income', 'expenses'];
+    return `${OPEN_LABELS[o.kind]} (${o.count}): ${money(o.income_cents)} ${i} · ${money(o.expense_cents)} ${e}${other ? ` · ${other}` : ''}`;
   });
 }
+
+/** F1: counted rows whose type isn't confirmed, under a report's totals. Null when there are none. */
+export function typeUnconfirmedLine(p: Pnl): string | null {
+  const t = p.type_unconfirmed;
+  if (!t.count) return null;
+  return `Type not confirmed (${t.count}): ${money(t.income_cents)} income · ${money(t.expense_cents)} expenses, counted`;
+}
+
+/** Types you can pick in the Type menu, in the menu's order. Not known is Foxrain's answer, never a choice. */
+export const FLOW_TYPE_CHOICES: FlowType[] = ['earned_income', 'refund', 'financing_in', 'spending', 'interest_fees', 'debt_principal', 'transfer', 'owner_draw'];
+/** Same direction rules as the ledger's setFlowType, so the menu offers only what it accepts. */
+export function typeFits(t: FlowType, row: TxnRow) {
+  const transferish = row.in_transfer_pair === 1 || row.category_kind === 'transfer';
+  if (t === 'owner_draw') return transferish;
+  if (t === 'transfer') return true;
+  return ['earned_income', 'refund', 'financing_in'].includes(t) ? row.amount_cents < 0 : row.amount_cents > 0;
+}
+
+/** F4: flexibility of a personal spending category, as shown. */
+export const FLEXIBILITY_LABEL: Record<Flexibility, string> = { fixed: 'Fixed', needed: 'Needed but flexible', optional: 'Optional', irregular: 'Irregular' };
+/** The order categories are grouped in on the Rules page and in pickers. */
+export const CATEGORY_GROUPS = ['Business income', 'Business expenses', 'Personal income', 'Personal expenses', KIND_LABEL.transfer];
+
+/** F4: the line Review shows on a row whose category is of the other use. Null when it fits. */
+export function scopeQuestionText(row: Pick<TxnRow, 'scope_question' | 'use'>): string | null {
+  if (!row.scope_question) return null;
+  return row.use === 'personal' ? 'A personal transaction with a business category.' : 'A business transaction with a personal category.';
+}
+
+/** F4: a category's group in pickers: its use and kind. */
+export function categoryGroup(c: Pick<Category, 'scope' | 'kind'>): string {
+  if (c.kind === 'transfer') return KIND_LABEL.transfer;
+  return `${c.scope === 'personal' ? 'Personal' : 'Business'} ${c.kind === 'income' ? 'income' : 'expenses'}`;
+}
+/**
+ * F4: the categories a picker offers, in order: not archived, and, when a use is given, only those
+ * that fit it. The one already set is always listed, so a picker never shows a row as blank.
+ */
+export function categoryChoices(cats: Category[], use?: Use, current?: number | null): Category[] {
+  const order = (c: Category) => (c.kind === 'transfer' ? 4 : (c.scope === 'personal' ? 2 : 0) + (c.kind === 'income' ? 0 : 1));
+  return cats
+    .filter((c) => c.id === current || (!c.archived && (!use || categoryFits(use, c))))
+    .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
+}
+
+/** F3: a bank account's last balance, as one line. Null when none has been received. */
+export function balanceLine(b: BalanceRecord | null): string | null {
+  if (!b) return null;
+  const parts = [b.current_cents == null ? 'Balance not given' : `Balance ${money(b.current_cents)}`];
+  if (b.available_cents != null) parts.push(`Available ${money(b.available_cents)}`);
+  if (b.currency_code && b.currency_code !== 'USD') parts.push(b.currency_code);
+  parts.push(b.source_as_of ? `as of ${shortDate(b.source_as_of.slice(0, 10))}` : 'Bank didn’t say how current this is');
+  return parts.join(' · ');
+}
+
+/** F2: a history interval's plain label. */
+export const HISTORY_STATE_LABEL: Record<'provider_limited' | 'unknown_start' | 'gap' | 'invalidated', string> = {
+  provider_limited: 'Before the bank’s history window',
+  unknown_start: 'Before the first transaction received',
+  gap: 'Sync missed',
+  invalidated: 'Checked statement changed',
+};
+
+/** F2: a History row's label: why the interval isn't known, and its dates with years. */
+export function historyItemText(h: HistoryItem): string {
+  const label = h.reason === 'download_not_finished' ? 'Bank history download not finished'
+    : h.reason === 'entered_by_hand' ? 'Entered by hand' : HISTORY_STATE_LABEL[h.state];
+  return `${label} · ${h.from_date ? `${shortDate(h.from_date, true)} to ${shortDate(h.to_date, true)}` : `Up to ${shortDate(h.to_date, true)}`}`;
+}
+
+/** F2: the report's note for months whose history isn't complete. Null when every month is. */
+export function incompleteHistoryLine(p: Pnl): string | null {
+  if (!p.incomplete_months.length) return null;
+  return `History incomplete: ${p.incomplete_months.map(monthLabel).join(', ')}`;
+}
+
+/** Where a transaction's type came from (F1). */
+export const FLOW_SOURCE_LABEL: Record<string, string> = {
+  you: 'Set by you', pairing: 'From a confirmed pair', legacy: 'From before 0.12', rule: 'From the category',
+};
 
 /** The figures an earlier version reported, while a period still has unchecked currency (1B.5). */
 export function referenceLine(p: Pnl): string | null {

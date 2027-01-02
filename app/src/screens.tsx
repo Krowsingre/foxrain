@@ -9,12 +9,12 @@ import type {
   ManualAccount, ManualAccountKind, Pnl,
   RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, Use, UseReview, UseReviewPreview,
 } from '../../shared/ledger';
-import { autoSortText, freshnessText, provisionalText } from '../../shared/ledger';
+import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion, type CategoryScope, type Flexibility, type FlowType, type HistoryItem } from '../../shared/ledger';
 import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
-  MANUAL_KIND_LABEL, entryKey, parseCents,
+  MANUAL_KIND_LABEL, entryKey, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -304,17 +304,24 @@ function FiltersSheet({ ctx, open, onClose, showDuplicates, setShowDuplicates }:
   );
 }
 
-const categoryOptions = (cats: Category[]) =>
-  cats.map((c) => ({ value: c.id, label: c.name, group: KIND_LABEL[c.kind] }));
+/** F4: with a use, only categories that fit it; archived ones only when already set. Without one (filters), every category. */
+const categoryOptions = (cats: Category[], use?: Use, current?: number | null) =>
+  (use === undefined && current === undefined ? cats : categoryChoices(cats, use, current))
+    .map((c) => ({ value: c.id, label: `${c.name}${c.archived ? ' (archived)' : ''}`, group: categoryGroup(c) }));
 
 // ---- Review ---------------------------------------------------------------------
 
 export function ReviewPage({ ctx }: { ctx: Ctx }) {
-  const [tab, setTab] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency'>('all');
+  const [tab, setTab] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | 'scope' | 'history'>('all');
   const [confirmingCurrency, setConfirmingCurrency] = useState(false);
   const [legacy, setLegacy] = useState<TxnRow[]>([]);
   const [pairing, setPairing] = useState<TxnRow | null>(null);
-  useEffect(() => { books.legacyDecisions().then(setLegacy).catch(() => setLegacy([])); }, [ctx.version]);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [checking, setChecking] = useState<HistoryItem | null>(null);
+  useEffect(() => {
+    books.legacyDecisions().then(setLegacy).catch(() => setLegacy([]));
+    books.historyItems().then(setHistory).catch(() => setHistory([]));
+  }, [ctx.version]);
   const r = ctx.review;
   const header = (
     <>
@@ -327,6 +334,9 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
               { id: 'duplicates', label: 'Duplicates', count: r.duplicates }, { id: 'decision', label: 'Needs a decision', count: r.decision },
               { id: 'transfers', label: 'Transfers', count: r.transfers }, { id: 'refunds', label: 'Refunds', count: r.refunds },
               { id: 'currency', label: 'Currency', count: r.currency },
+              { id: 'type', label: 'Type', count: r.type },
+              { id: 'scope', label: 'Category use', count: r.scope },
+              { id: 'history', label: 'History', count: history.length },
             ]}
             value={tab}
             onChange={setTab}
@@ -353,6 +363,27 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
       )}
     </>
   );
+  if (tab === 'history') {
+    return (
+      <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
+        {header}
+        {history.length === 0 ? <P quiet>No history to check.</P> : (
+          <View style={s.box}>
+            {history.map((h, i) => (
+              <View key={`${h.ledger_account_id}-${h.from_date}-${h.state}`} style={[s.line, i > 0 && s.lineSep]}>
+                <View style={{ flex: 1 }}>
+                  <P>{h.institution_name ?? 'Manual'} · {h.account_name}{h.account_mask ? ` · ${h.account_mask}` : ''}</P>
+                  <P small>{historyItemText(h)}</P>
+                </View>
+                <Btn label="Check" onPress={() => setChecking(h)} a11y="Check against my statement" />
+              </View>
+            ))}
+          </View>
+        )}
+        <StatementSheet ctx={ctx} item={checking} onClose={() => setChecking(null)} />
+      </ScrollView>
+    );
+  }
   if (tab === 'transfers' || tab === 'refunds') {
     return (
       <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
@@ -471,6 +502,57 @@ function RefundList({ ctx }: { ctx: Ctx }) {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Confirm currency for an account and date range (1B.5). */
+/** F2: "Check against my statement": four figures from the statement, and the count if it shows one. */
+function StatementSheet({ ctx, item, onClose }: { ctx: Ctx; item: HistoryItem | null; onClose: () => void }) {
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [f, setF] = useState({ opening: '', closing: '', in: '', out: '', count: '' });
+  const [diffs, setDiffs] = useState<string[]>([]);
+  useEffect(() => {
+    if (!item) return;
+    setFrom(item.from_date ?? '');
+    setTo(item.to_date);
+    setF({ opening: '', closing: '', in: '', out: '', count: '' });
+    setDiffs([]);
+  }, [item]);
+  if (!item) return null;
+  const field = (k: keyof typeof f, label: string, numeric = false) => (
+    <>
+      <Text style={s.label}>{label}</Text>
+      <TextInput style={s.input} value={f[k]} onChangeText={(v) => setF({ ...f, [k]: v })} keyboardType={numeric ? 'number-pad' : 'decimal-pad'} accessibilityLabel={label} />
+    </>
+  );
+  const check = () => ctx.run('', async () => {
+    const [opening, closing, moneyIn, moneyOut] = [f.opening, f.closing, f.in, f.out].map(parseCents);
+    if ([opening, closing, moneyIn, moneyOut].some((v) => v == null)) throw new Error('Enter each amount in dollars and cents.');
+    const count = f.count.trim() ? Number(f.count) : null;
+    if (count != null && !Number.isInteger(count)) throw new Error('Enter the number of transactions as a whole number.');
+    const r = await books.checkStatement({ ledger_account_id: item.ledger_account_id, from, to, opening_cents: opening!, closing_cents: closing!,
+      money_in_cents: moneyIn!, money_out_cents: moneyOut!, count });
+    if (r.matched) {
+      onClose();
+      await ctx.refresh();
+      ctx.toast('Statement matches');
+    } else setDiffs(r.differences);
+  });
+  return (
+    <Sheet visible title="Check against my statement" onClose={onClose}>
+      <P small>{item.institution_name ?? 'Manual'} · {item.account_name}{item.account_mask ? ` · ${item.account_mask}` : ''}</P>
+      <Text style={s.label}>From</Text>
+      <TextInput style={s.input} value={from} onChangeText={setFrom} placeholder="YYYY-MM-DD" autoCorrect={false} />
+      <Text style={s.label}>To</Text>
+      <TextInput style={s.input} value={to} onChangeText={setTo} placeholder="YYYY-MM-DD" autoCorrect={false} />
+      {field('opening', 'Opening balance')}
+      {field('closing', 'Closing balance')}
+      {field('in', 'Total money in')}
+      {field('out', 'Total money out')}
+      {field('count', 'Number of transactions (optional)', true)}
+      {diffs.map((d) => <P key={d} small style={{ marginTop: 8 }}>{d}</P>)}
+      <Btn kind="primary" label="Check" onPress={check} style={{ marginTop: 14 }} />
+    </Sheet>
+  );
+}
+
 function CurrencySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClose: () => void }) {
   const [accounts, setAccounts] = useState<Awaited<ReturnType<typeof books.allAccounts>>>([]);
   const [account, setAccount] = useState('');
@@ -569,6 +651,8 @@ export function ReportsPage({ ctx }: { ctx: Ctx }) {
           <P small quiet style={{ marginTop: 6, paddingBottom: 14 }}>{provisionalText(pnl).join(' · ')}</P>
         </View>
       )}
+      {pnl && typeUnconfirmedLine(pnl) && <P small quiet style={{ marginTop: 10 }}>{typeUnconfirmedLine(pnl)}</P>}
+      {pnl && incompleteHistoryLine(pnl) && <P small quiet style={{ marginTop: 10 }}>{incompleteHistoryLine(pnl)}</P>}
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
         <Btn kind="primary" icon="export" label="CSV" onPress={csv} style={{ flex: 1 }} />
         {ctx.review.total > 0 && <Btn label={`Review ${ctx.review.total} unresolved`} onPress={() => ctx.go('review')} style={{ flex: 2 }} />}
@@ -603,7 +687,7 @@ export function RulesPage({ ctx }: { ctx: Ctx }) {
   const [newCat, setNewCat] = useState(false);
   const load = useCallback(() => books.rules().then(setRules).catch(() => setRules([])), []);
   useEffect(() => { load(); }, [load, ctx.version]);
-  const groups: CategoryKind[] = ['income', 'expense', 'transfer'];
+  const [editingCat, setEditingCat] = useState<Category | null>(null);
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
       <PageHead ctx={ctx} title="Rules" sub="Fill blank categories" right={<View />} />
@@ -633,22 +717,26 @@ export function RulesPage({ ctx }: { ctx: Ctx }) {
         <Text style={s.h2} accessibilityRole="header">Categories</Text>
         <Btn icon="add" label="New category" onPress={() => setNewCat(true)} />
       </View>
-      {groups.map((k) => (
-        <View key={k} style={s.box}>
-          <Text style={[s.h3, { paddingVertical: 14 }]}>{KIND_LABEL[k]}</Text>
-          {ctx.categories.filter((c) => c.kind === k).map((c) => (
-            <View key={c.id} style={[s.line, s.lineSep, { minHeight: 44 }]}>
+      {CATEGORY_GROUPS.map((g) => (
+        <View key={g} style={s.box}>
+          <Text style={[s.h3, { paddingVertical: 14 }]}>{g}</Text>
+          {ctx.categories.filter((c) => categoryGroup(c) === g).map((c) => (
+            <Pressable key={c.id} accessibilityRole="button" onPress={() => setEditingCat(c)} style={[s.line, s.lineSep, { minHeight: 44 }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1 }}>
                 <Dot color={categoryColor(c)} square />
-                <P>{c.name}</P>
+                <P>{c.name}{c.archived ? ' (archived)' : ''}</P>
               </View>
               {c.tax_line && <P small>{c.tax_line}</P>}
-            </View>
+              {c.scope === 'personal' && c.kind === 'expense' && (
+                <P small>{c.flexibility_source === 'you' && c.flexibility ? FLEXIBILITY_LABEL[c.flexibility] : 'Not reviewed'}</P>
+              )}
+            </Pressable>
           ))}
         </View>
       ))}
       <NewRuleSheet ctx={ctx} open={newRule} onClose={() => setNewRule(false)} onSaved={load} />
       <NewCategorySheet ctx={ctx} open={newCat} onClose={() => setNewCat(false)} />
+      <CategoryEditSheet ctx={ctx} category={editingCat} onClose={() => setEditingCat(null)} />
     </ScrollView>
   );
 }
@@ -672,7 +760,7 @@ function NewRuleSheet({ ctx, open, onClose, onSaved }: { ctx: Ctx; open: boolean
       <TextInput style={s.input} value={text} onChangeText={setText} autoCapitalize="none" autoCorrect={false} accessibilityLabel="Description contains" />
       {preview != null && <P small style={{ marginTop: 6 }}>Matches {preview.wins} uncategorized {preview.wins === 1 ? 'transaction' : 'transactions'}</P>}
       {preview != null && preview.lostToOtherRules > 0 && <P small>{preview.lostToOtherRules} more match but another rule fills them</P>}
-      <Choice label="Category" value={cat} options={[{ value: null, label: 'Choose a category' }, ...categoryOptions(ctx.categories)]} onChange={setCat} />
+      <Choice label="Category" value={cat} options={[{ value: null, label: 'Choose a category' }, ...categoryOptions(ctx.categories, undefined, null)]} onChange={setCat} />
       <Btn kind="primary" label="Save rule" disabled={!text.trim() || cat == null} style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
         const n = await books.addRule(text.trim(), cat!);
         onClose();
@@ -687,18 +775,73 @@ function NewRuleSheet({ ctx, open, onClose, onSaved }: { ctx: Ctx; open: boolean
 function NewCategorySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClose: () => void }) {
   const [name, setName] = useState('');
   const [kind, setKind] = useState<CategoryKind>('expense');
-  useEffect(() => { if (!open) { setName(''); setKind('expense'); } }, [open]);
+  const [scope, setScope] = useState<CategoryScope>('business');
+  useEffect(() => { if (!open) { setName(''); setKind('expense'); setScope('business'); } }, [open]);
   return (
     <Sheet visible={open} title="New category" onClose={onClose}>
       <Text style={s.label}>Name</Text>
       <TextInput style={s.input} value={name} onChangeText={setName} accessibilityLabel="Name" />
       <Choice label="Type" value={kind} options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Not income or expense' }]} onChange={setKind} />
+      {kind !== 'transfer' && <Choice<CategoryScope> label="Use" value={scope} options={[{ value: 'business', label: 'Business' }, { value: 'personal', label: 'Personal' }]} onChange={setScope} />}
       <Btn kind="primary" label="Save category" disabled={!name.trim()} style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
-        await books.addCategory(name.trim(), kind);
+        await books.addCategory(name.trim(), kind, kind === 'transfer' ? 'business' : scope);
         onClose();
         await ctx.refresh();
         ctx.toast('Category added');
       })} />
+    </Sheet>
+  );
+}
+
+/** F4: rename; archive a category in use (or delete one nothing uses); flexibility for personal spending. */
+function CategoryEditSheet({ ctx, category, onClose }: { ctx: Ctx; category: Category | null; onClose: () => void }) {
+  const [name, setName] = useState('');
+  const [flex, setFlex] = useState<Flexibility>('needed');
+  const [protectedText, setProtectedText] = useState('0.00');
+  const [used, setUsed] = useState<number | null>(null);
+  useEffect(() => {
+    if (!category) return;
+    setName(category.name);
+    setFlex(category.flexibility ?? 'needed');
+    setProtectedText(category.protected_cents != null ? (category.protected_cents / 100).toFixed(2) : '0.00');
+    setUsed(null);
+    books.categoryUse(category.id).then(setUsed).catch(() => setUsed(null));
+  }, [category]);
+  if (!category) return null;
+  const flexible = category.scope === 'personal' && category.kind === 'expense';
+  const act = (fn: () => Promise<unknown>, done: string) => ctx.run('', async () => {
+    await fn();
+    onClose();
+    await ctx.refresh();
+    ctx.toast(done);
+  });
+  const save = () => act(async () => {
+    if (name.trim() !== category.name) await books.renameCategory(category.id, name);
+    if (flexible) {
+      const cents = parseCents(protectedText);
+      if (cents == null || cents < 0) throw new Error('Enter the protected amount in dollars and cents.');
+      if (category.flexibility_source !== 'you' || flex !== category.flexibility || cents !== category.protected_cents) {
+        await books.setCategoryFlexibility(category.id, flex, cents);
+      }
+    }
+  }, 'Changes saved');
+  return (
+    <Sheet visible title={category.name} onClose={onClose}>
+      <P small>{categoryGroup(category)}{used != null ? ` · ${used === 0 ? 'Not used' : `Used ${used} ${used === 1 ? 'time' : 'times'}`}` : ''}</P>
+      <Text style={s.label}>Name</Text>
+      <TextInput style={s.input} value={name} onChangeText={setName} accessibilityLabel="Name" />
+      {flexible && (
+        <>
+          <Choice<Flexibility> label="Flexibility" value={flex} options={(['fixed', 'needed', 'optional', 'irregular'] as const).map((f) => ({ value: f, label: FLEXIBILITY_LABEL[f] }))} onChange={setFlex} />
+          <Text style={s.label}>Protected each month</Text>
+          <TextInput style={s.input} value={protectedText} onChangeText={setProtectedText} keyboardType="decimal-pad" accessibilityLabel="Protected each month" />
+          {category.flexibility_source !== 'you' && <P small style={{ marginTop: 6 }}>Not reviewed</P>}
+        </>
+      )}
+      <Btn kind="primary" label="Save changes" disabled={!name.trim()} style={{ marginTop: 20 }} onPress={save} />
+      <Btn label={category.archived ? 'Restore category' : 'Archive category'} style={{ marginTop: 10 }}
+        onPress={() => act(() => books.setCategoryArchived(category.id, !category.archived), category.archived ? 'Category restored' : 'Category archived')} />
+      {used === 0 && <Btn kind="danger" label="Delete category" style={{ marginTop: 10 }} onPress={() => act(() => books.deleteCategory(category.id), 'Category deleted')} />}
     </Sheet>
   );
 }
@@ -764,6 +907,7 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
                 const label = accountLabel({ account_name: a.name, account_mask: a.mask });
                 return (
                   <View key={a.account_id} style={{ gap: 4 }}>
+                    {balanceLine(a.balance) && <P small>{label} · {balanceLine(a.balance)}</P>}
                     <Choice<AccountUse> label={`New transactions on ${label}`} value={a.default_use}
                       options={(['business', 'personal', 'ask'] as const).map((u) => ({ value: u, label: ACCOUNT_USE_LABEL[u] }))}
                       onChange={(u) => ctx.run('', async () => { await books.setDefaultUse(a.account_id, u); ctx.toast(`New transactions: ${ACCOUNT_USE_LABEL[u]}`); })} />
@@ -941,7 +1085,7 @@ function EntrySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClose: 
       <TextInput style={s.input} value={description} onChangeText={setDescription} accessibilityLabel="Description" />
       <Choice<string> label={direction === 'out' ? 'Transfer to' : 'Transfer from'} value={other}
         options={[{ value: '', label: 'Not a transfer' }, ...choices.filter((a) => a.account_id !== account).map((a) => ({ value: a.account_id, label: a.name }))]} onChange={setOther} />
-      {!other && <Choice label="Category" value={category} options={[{ value: null, label: 'Uncategorized' }, ...categoryOptions(ctx.categories)]} onChange={setCategory} />}
+      {!other && <Choice label="Category" value={category} options={[{ value: null, label: 'Uncategorized' }, ...categoryOptions(ctx.categories, use || undefined, null)]} onChange={setCategory} />}
       <Choice<string> label="Use" value={use} options={[{ value: '', label: 'Account default' }, ...(['business', 'personal', 'undecided'] as const).map((u) => ({ value: u, label: USE_LABEL[u] }))]}
         onChange={(v) => setUse(v as Use | '')} />
       <Text style={s.label}>Note</Text>
@@ -1049,6 +1193,7 @@ function UseReviewSheet({ ctx, account, onClose }: { ctx: Ctx; account: { accoun
 export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; onClose: () => void }) {
   const [category, setCategory] = useState<number | null>(null);
   const [use, setUse] = useState<Use>('business');
+  const [flow, setFlow] = useState<FlowType | ''>('');
   const [note, setNote] = useState('');
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
@@ -1058,6 +1203,7 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
     setEditing(false);
     setCategory(row.category_id);
     setUse(row.use);
+    setFlow(row.flow_type_source === 'you' ? row.flow_type : '');
     setNote(row.note ?? '');
     setMakeRule(false);
     setKept(null);
@@ -1071,10 +1217,13 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
   const manualBlank = row.category_id == null && row.category_source === 'you';
   const cats = new Map(ctx.categories.map((c) => [c.id, c.name]));
   const changedCategory = category !== row.category_id && category != null;
+  const suggested = row.scope_question ? scopeSuggestion(row, ctx.categories) : null;
 
   const saveFields = async () => {
-    if (category !== row.category_id) await books.setCategory(row.transaction_id, category);
+    // Use first: the category you pick is checked against the use you pick (F4).
     if (use !== row.use) await books.setUse(row.transaction_id, use);
+    if (category !== row.category_id) await books.setCategory(row.transaction_id, category);
+    if (flow !== (row.flow_type_source === 'you' ? row.flow_type : '')) await books.setFlowType(row.transaction_id, flow || null);
     if (note !== (row.note ?? '')) await books.setNote(row.transaction_id, note);
     if (makeRule && changedCategory) return books.addRule(row.merchant || row.description || name, category!);
     return null;
@@ -1128,8 +1277,14 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
           )}
         </>
       )}
-      <Choice label="Category" value={category} options={[{ value: null, label: 'Uncategorized' }, ...categoryOptions(ctx.categories)]} onChange={setCategory} />
+      <Choice label="Category" value={category} options={[{ value: null, label: 'Uncategorized' }, ...categoryOptions(ctx.categories, use, row.category_id)]} onChange={setCategory} />
       {row.category_source && category === row.category_id && <P small style={{ marginTop: 6 }}>{SOURCE_LABEL[row.category_source] ?? ''}</P>}
+      {scopeQuestionText(row) && use === row.use && category === row.category_id && (
+        <>
+          <P small style={{ marginTop: 6 }}>{scopeQuestionText(row)}</P>
+          {suggested && <Btn kind="link" label={`Use ${suggested.name}`} onPress={() => setCategory(suggested.id)} style={{ alignSelf: 'flex-start' }} />}
+        </>
+      )}
       {manualBlank && category == null && <Btn kind="link" label="Let rules and auto sort choose" onPress={release} style={{ alignSelf: 'flex-start' }} />}
       {changedCategory && (
         <View style={[s.line, { minHeight: 48 }]}>
@@ -1139,6 +1294,16 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
       )}
       <Choice<Use> label="Use" value={use} options={(['business', 'personal', 'undecided'] as const).map((u) => ({ value: u, label: USE_LABEL[u] }))} onChange={setUse} />
       {row.currency_state !== 'confirmed_usd' && <P small style={{ marginTop: 6 }}>Currency: {currencyStateLabel(row.currency_state, row.currency_code)}</P>}
+      <Choice<FlowType | ''> label="Type" value={flow}
+        options={[{ value: '', label: row.flow_type_source === 'you' ? 'Let Foxrain work it out' : `${FLOW_LABELS[row.flow_type]} (worked out)` },
+          ...FLOW_TYPE_CHOICES.filter((t) => typeFits(t, row)).map((t) => ({ value: t, label: FLOW_LABELS[t] }))]}
+        onChange={setFlow} />
+      {flow === '' && row.flow_type_source && row.flow_type_source !== 'you' && (
+        <P small style={{ marginTop: 6 }}>{FLOW_SOURCE_LABEL[row.flow_type_source]}{row.type_question ? ' · Not confirmed' : ''}</P>
+      )}
+      {row.type_question === 1 && flow === '' && row.flow_type !== 'undetermined' && (
+        <Btn kind="link" label={`Confirm ${FLOW_LABELS[row.flow_type].toLowerCase()}`} onPress={() => setFlow(row.flow_type)} style={{ alignSelf: 'flex-start' }} />
+      )}
       <Text style={s.label}>Note</Text>
       <TextInput style={s.input} value={note} onChangeText={setNote} accessibilityLabel="Note" />
       {dv && row.duplicate_status === 'possible' ? (

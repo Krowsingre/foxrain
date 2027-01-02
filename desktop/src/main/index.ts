@@ -213,8 +213,15 @@ function handlers() {
   ipcMain.handle('ledger:setNote', async (_e, id: string, note: string) =>
     ledger.setNote(await getWritableDb(), id, note));
   ipcMain.handle('ledger:categories', async () => ledger.categories(await getDb()));
-  ipcMain.handle('ledger:addCategory', async (_e, name: string, kind: ledger.CategoryKind) =>
-    ledger.addCategory(await getWritableDb(), name, kind),
+  ipcMain.handle('ledger:addCategory', async (_e, name: string, kind: ledger.CategoryKind, scope: ledger.CategoryScope) =>
+    ledger.addCategory(await getWritableDb(), name, kind, scope),
+  );
+  ipcMain.handle('ledger:renameCategory', async (_e, id: number, name: string) => ledger.renameCategory(await getWritableDb(), id, name));
+  ipcMain.handle('ledger:setCategoryArchived', async (_e, id: number, archived: boolean) => ledger.setCategoryArchived(await getWritableDb(), id, archived));
+  ipcMain.handle('ledger:deleteCategory', async (_e, id: number) => ledger.deleteCategory(await getWritableDb(), id));
+  ipcMain.handle('ledger:categoryUse', async (_e, id: number) => ledger.categoryUse(await getDb(), id));
+  ipcMain.handle('ledger:setCategoryFlexibility', async (_e, id: number, f: ledger.Flexibility, c: number) =>
+    ledger.setCategoryFlexibility(await getWritableDb(), id, f, c),
   );
   ipcMain.handle('ledger:setCategory', async (_e, txnId: string, categoryId: number | null) =>
     ledger.setCategory(await getWritableDb(), txnId, categoryId),
@@ -228,6 +235,13 @@ function handlers() {
 
   // Phase 1B: use, transfers, refunds, currency.
   ipcMain.handle('ledger:setUse', async (_e, id: string, use: ledger.Use) => ledger.setUse(await getWritableDb(), id, use));
+  ipcMain.handle('ledger:historyItems', async () => {
+    const db = await getWritableDb();
+    await ledger.serialized(() => ledger.refreshCoverage(db));
+    return ledger.historyItems(db);
+  });
+  ipcMain.handle('ledger:checkStatement', async (_e, s: ledger.StatementCheck) => ledger.checkStatement(await getWritableDb(), s));
+  ipcMain.handle('ledger:setFlowType', async (_e, id: string, type: ledger.FlowType | null) => ledger.setFlowType(await getWritableDb(), id, type));
   ipcMain.handle('bank:setDefaultUse', async (_e, accountId: string, use: ledger.AccountUse) =>
     ledger.setAccountDefaultUse(await getWritableDb(), accountId, use));
   ipcMain.handle('bank:useReviewPreview', async (_e, r: ledger.UseReviewRequest) => ledger.useReviewPreview(await getDb(), r));

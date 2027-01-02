@@ -4,7 +4,7 @@
 
 1 January 2027 · Krowsingre Publishing · Written for another LLM picking up this project with no earlier context.
 
-Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A), 0.10.0 (Phase 1B) and 0.11.0 (Phase 1C), none released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
+Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A), 0.10.0 (Phase 1B), 0.11.0 (Phase 1C) and 0.12.0 (profiles foundations F1 to F4), none released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
 
 This document has two parts that must not be confused:
 
@@ -63,7 +63,11 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 
 ### Categories
 - There are 21 starter categories, each with a kind (income, expense or transfer) and a Schedule C line. Examples are Sales / revenue (Line 1), Car & truck (Line 9), Meals (Line 24b), plus Transfer between accounts and Credit card payment.
-- You can add categories (name and kind).
+- You can add categories (name, kind and, for income and expense, Business or Personal).
+- **Personal categories (F4, desktop 0.12.0):** 20 personal categories are added alongside the business ones, for example Housing, Groceries, Dining out, Transport, Subscriptions, Taxes and reserves, Irregular and annual expenses, Other personal and Personal income. A name can be used once for Business and once for Personal.
+- A business transaction takes business categories and a personal one takes personal categories; transfer categories fit both, and a row that still needs a decision takes any. This holds for your choices, rules, the rule preview, Auto sort (which uses business categories only, as before), manual entries and pending to posted carry-over. Changing a row between Business and Personal never clears its category: if it no longer fits, the row is listed in Review's **Category use** tab with a suggested category of the other use. A business row with a personal category still counts in profit and loss.
+- A category can be renamed and archived. An archived category stays on the rows that have it and is no longer offered or used by rules. A category can be deleted only while no transaction, rule or split uses it.
+- Each personal expense category has a flexibility (Fixed, Needed but flexible, Optional or Irregular) and a protected amount per month. They start as Needed but flexible and "Not reviewed". Nothing uses them yet; the savings goals plan will, and only once you have set them.
 - Every transaction has one category, or none. There is no splitting of a transaction in the interface.
 
 ### Business or personal (Phase 1B, desktop 0.10.0)
@@ -88,6 +92,12 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - **Confirm currency** (Review › Currency) confirms an account's transactions for a date range as USD or another three-letter code, after showing counts and amounts by current state. Rows already confirmed are left alone. It records that you confirmed it and when. This is how a bank that can't sync any more is resolved.
 - The upgrade saves the totals the earlier version reported for each month and year. While a period still has unchecked rows, Reports shows them as "Before the currency check", with the date they were saved and the months they cover.
 - On the first open after the upgrade, a **Currency check** window lists, by year and bank, the transactions waiting for the check with their income and expenses, and whether each bank is still linked.
+
+### Money types, history and balances (F1 to F3, desktop 0.12.0)
+- **Type (F1):** each transaction has a money type: earned income, refund, loan or credit received, spending, interest and fees, loan principal, transfer between your accounts, owner draw, or not known. Foxrain works it out from your choice, a confirmed transfer or refund pair, or the category; Plaid's code can only mark it **Type not confirmed**. You can set the type in the transaction dialog. Setting Loan principal, Loan or credit received, or a transfer type takes the row out of profit and loss. Rows from before 0.12 keep their profit and loss figures; where Plaid's code disagrees (for example a loan advance filed as income) or a bank row has no saved code, the row is listed in Review's **Type** tab. A row filed under a transfer category with no confirmed pair has type not known: it's listed in Review and the report is provisional.
+- A cash-flow calculation (earned income, refunds, spending, fees, loan principal, financing, moved in and out) exists in the ledger code for the planned profiles and goals. No screen shows it yet.
+- **History (F2):** each sync records its cursors and Plaid's history download status. From these Foxrain keeps, per account, which dates its history is complete for, and why not where it isn't: before the first transaction received, the bank's history download not finished, a sync missed, or entered by hand. Review's **History** tab lists those intervals (it isn't counted in Review's total). **Check against my statement** takes the statement's dates, opening and closing balances, total money in and total money out (and optionally the count); it confirms the interval only when all of them match Foxrain to the cent, and a later change to those rows undoes the confirmation. The report names any month whose history isn't complete. Needs the updated server (the Worker must be redeployed to pass Plaid's history status on).
+- **Balances (F3):** each sync keeps each account's balance, available balance, currency and the bank's own "as of" time, and never turns a missing figure into $0. Banks shows them per account.
 
 ### Rules
 - A rule is match text plus a category. A transaction whose merchant or description contains the text (ignoring case) gets the category, if it has none yet. The highest priority rule wins, then the newest.
@@ -175,14 +185,14 @@ The left menu holds Ledger, Review (with a count), Reports, Rules, Banks and Pre
   - Columns you can sort by: Date, Description, Category, Account, Amount.
   - Period picker (months or a custom range), Sync all, Export CSV.
 - **Add entry** opens the manual entry form (or offers **Add manual account** when there is none).
-- **Transaction dialog:** category, Use (Business, Personal or Needs a decision), note, the currency when it isn't confirmed USD, and the duplicate actions. Then **Save changes**.
-- **Review:** tabs for All, Uncategorized, Duplicates, Needs a decision, Transfers, Refunds and Currency, with search and Auto sort. Transfers and Refunds list the suggested pairs for the chosen period with their two buttons, and their tab counts count pairs. Currency has **Confirm currency**.
-- **Reports:** profit and loss summary and lines, the Provisional box with open items, Export CSV, and a link to unresolved Review items.
-- **Rules:** your rules and categories, plus **New rule** (with its preview count) and **New category**.
+- **Transaction dialog:** category, Use (Business, Personal or Needs a decision), Type (with where it came from, and a Confirm link when it isn't confirmed), note, the currency when it isn't confirmed USD, and the duplicate actions. Then **Save changes**.
+- **Review:** tabs for All, Uncategorized, Duplicates, Needs a decision, Transfers, Refunds, Currency, Type, Category use and History, with search and Auto sort. Transfers and Refunds list the suggested pairs for the chosen period with their two buttons, and their tab counts count pairs. Currency has **Confirm currency**.
+- **Reports:** profit and loss summary and lines, the Provisional box with open items, the Type not confirmed and History incomplete lines, Export CSV, and a link to unresolved Review items.
+- **Rules:** your rules, and categories grouped as Business income, Business expenses, Personal income, Personal expenses and Not income or expense. Clicking a category opens Rename, Archive (or Restore), Delete when unused, and for personal expenses Flexibility and Protected each month. **New rule** (with its preview count) and **New category** (with Business or Personal).
 - **Banks:**
   - **Link bank** opens Plaid's web Link; bank logins open in a pop-up.
   - For each bank: its accounts, number of transactions, when it last synced or its last error, Sync or Retry, and Remove.
-  - For each account: **New transactions** (Business, Personal or Ask) and **Review past transactions for this account**.
+  - For each account: its last balance line, **New transactions** (Business, Personal or Ask) and **Review past transactions for this account**.
   - **Manual accounts:** each with its type, transaction count, balance and opening balance, **Edit**, **View ledger**, and **Remove** while it has no entries. **Add manual account**.
 - **Preferences:**
   - Updates: **Update on launch** and **Check for updates**, showing "Current version".
@@ -232,6 +242,7 @@ Code: `desktop/src/main/safe-upgrade.ts`, `migrations.ts`, `ledger-startup.ts`.
 - The Report CSV is shared through the iOS share sheet. There is no filtered-list CSV.
 - Preferences has the app token, Confirmed duplicates with Restore (back to Review, unlike Windows), and About. There is no in-app updater.
 - Phase 1C's manual accounts and entries are on the iPhone too (Banks and Ledger), sharing the same ledger code; not run on a phone.
+- F1 to F4 are on the iPhone too: the Type choice, Review's Type, Category use and History tabs with the statement check, balance lines on Banks, and category management on Rules. Same ledger code as Windows; not run on a phone.
 - Phase 1B's screens are on the iPhone too: the Use choice, Review's seven tabs with Transfers, Refunds and Confirm currency, the open items on Reports, account defaults and past review on Banks, and the Currency check sheet on first open. They share the ledger code with Windows but haven't been run on a phone.
 - **Not protected by Phase 0.** The iPhone still applies the schema and `prepareLedger` directly on every open (which is also where it runs the 1B and 1C upgrades). It stays that way until its encrypted driver passes the same checks.
 - `app/src/config.ts` holds a placeholder server address that must be set before building.
@@ -259,8 +270,8 @@ These plans are written and audited by a separate reviewer LLM. The owner, embre
 | Plan | File | Status |
 | --- | --- | --- |
 | Next-phase plan, revision 5 | [`docs/plans/2026-12-25-next-phase-plan.md`](plans/2026-12-25-next-phase-plan.md) on `main` | Merged. Phase 0, R1, 1A, 1B and 1C built. The rest isn't built. |
-| Profiles plan, revision 5 | `docs/plans/2026-12-29-profiles-plan.md`, branch `claude/profiles-plan`, draft PR #11 | Plan only, awaiting audit |
-| Savings goals plan, revision 8 | `docs/plans/2026-12-28-savings-goals-plan.md`, branch `claude/savings-goals-plan`, draft PR #10 | Plan only, awaiting audit |
+| Profiles plan | [`docs/plans/2026-12-29-profiles-plan.md`](plans/2026-12-29-profiles-plan.md) on `main` | Merged. F1 to F4 built. P1 to P5 not built. |
+| Savings goals plan | [`docs/plans/2026-12-28-savings-goals-plan.md`](plans/2026-12-28-savings-goals-plan.md) on `main` | Merged. Not built. |
 
 The plans are the authority. What follows is a summary. Where it differs from a plan, the plan wins.
 
@@ -270,7 +281,7 @@ The plans are the authority. What follows is a summary. Where it differs from a 
 2. Phase 1A, fix wrong totals. **Built in desktop 0.9.0.**
 3. Phase 1B, classification you can trust. **Built in desktop 0.10.0** (described in Part 1).
 3a. Phase 1C, manual accounts and entries. **Built in desktop 0.11.0** (described in Part 1).
-4. Profiles foundations F1 to F4, then profiles P1 to P5.
+4. Profiles foundations F1 to F4. **Built in desktop 0.12.0** (described in Part 1). Then profiles P1 to P5.
 5. Savings goals G2 to G4.
 6. Alongside or after those: Phase 2B backup, then 2A disconnect, then the Phase 3 bookkeeping releases. 2C cross-device sync is research only.
 

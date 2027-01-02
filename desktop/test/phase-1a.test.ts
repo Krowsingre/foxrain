@@ -241,7 +241,7 @@ test('1A.2: every report path agrees with the hand-computed totals', async () =>
   assert.deepEqual(p.at_risk, { income_cents: 0, expense_cents: HAND.riskExpense, count: 1 });
   assert.deepEqual(p.including_at_risk, { income_cents: HAND.income, expense_cents: HAND.expense + HAND.riskExpense, net_cents: HAND.income - HAND.expense - HAND.riskExpense });
   assert.equal(p.provisional, true);
-  assert.deepEqual(p.provisional_reasons, { possible_duplicates: 1, orphaned_duplicates: 0, changed_decisions: 0, uncategorized: 1, stale_banks: 0, needs_decision: 0, possible_transfers: 0, unknown_currency: 0, changed_links: 0 });
+  assert.deepEqual(p.provisional_reasons, { possible_duplicates: 1, orphaned_duplicates: 0, changed_decisions: 0, uncategorized: 1, stale_banks: 0, needs_decision: 0, possible_transfers: 0, unknown_currency: 0, changed_links: 0, undetermined: 1 });
   // Daily totals
   const days = await L.dailyTotals(db, ...DEC);
   assert.equal(days.reduce((a, d) => a + d.income_cents, 0), HAND.income);
@@ -254,8 +254,8 @@ test('1A.2: every report path agrees with the hand-computed totals', async () =>
     const kind = p.income.includes(line) ? -1 : 1;
     assert.equal(rows.reduce((a, r) => a + kind * r.amount_cents, 0), line.total_cents, line.name);
   }
-  // Review counts: the uncategorized row and the possible duplicate.
-  assert.deepEqual(await L.reviewCounts(db, ...DEC), { uncategorized: 1, duplicates: 1, decision: 0, transfers: 0, refunds: 0, currency: 0, total: 2 });
+  // Review counts: the uncategorized row, the possible duplicate, the unpaired transfer (F1) and the personal row in a business category (F4).
+  assert.deepEqual(await L.reviewCounts(db, ...DEC), { uncategorized: 1, duplicates: 1, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 1, scope: 1, total: 4 });
   close();
 });
 

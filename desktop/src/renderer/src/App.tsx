@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness,
-  ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
+  FlowType, Flexibility, CategoryScope, HistoryItem, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
 } from '../../../../shared/ledger';
-import { autoSortText, freshnessText, provisionalText } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine } from '../../../../shared/format';
+import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion } from '../../../../shared/ledger';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -149,7 +149,7 @@ function Shell() {
   });
   const [categories, setCategories] = useState<Category[]>([]);
   const [version, setVersion] = useState(0);
-  const [review, setReview] = useState<ReviewCounts>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, total: 0 });
+  const [review, setReview] = useState<ReviewCounts>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 0, scope: 0, total: 0 });
   const [assessment, setAssessment] = useState<AssessmentRow[]>([]);
   useEffect(() => {
     fx.currencyAssessment().then(setAssessment).catch(() => setAssessment([]));
@@ -704,13 +704,16 @@ function ExportDialog({ ctx, listFilter, listLabel, onClose }: { ctx: Ctx; listF
 
 // ---- transaction details ---------------------------------------------------------------
 
-function CategorySelect({ id, categories, value, onChange }: { id?: string; categories: Category[]; value: number | null; onChange: (v: number | null) => void }) {
+/** F4: offers only categories that fit the row's use, and never an archived one unless it's already set. */
+function CategorySelect({ id, categories, value, onChange, use }: { id?: string; categories: Category[]; value: number | null; onChange: (v: number | null) => void; use?: Use }) {
+  const list = categoryChoices(categories, use, value);
+  const groups = [...new Set(list.map(categoryGroup))];
   return (
     <select id={id} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
       <option value="">Uncategorized</option>
-      {(['income', 'expense', 'transfer'] as CategoryKind[]).map((k) => (
-        <optgroup key={k} label={KIND_LABEL[k]}>
-          {categories.filter((c) => c.kind === k).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+      {groups.map((g) => (
+        <optgroup key={g} label={g}>
+          {list.filter((c) => categoryGroup(c) === g).map((c) => <option key={c.id} value={c.id}>{c.name}{c.archived ? ' (archived)' : ''}</option>)}
         </optgroup>
       ))}
     </select>
@@ -720,6 +723,7 @@ function CategorySelect({ id, categories, value, onChange }: { id?: string; cate
 function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () => void }) {
   const [category, setCategory] = useState<number | null>(row.category_id);
   const [use, setUse] = useState<Use>(row.use);
+  const [flow, setFlow] = useState<FlowType | ''>(row.flow_type_source === 'you' ? row.flow_type : '');
   const [note, setNote] = useState(row.note ?? '');
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
@@ -735,10 +739,13 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   }, [row.decision_other, row.duplicate_of]);
   const cats = new Map(ctx.categories.map((c) => [c.id, c.name]));
   const changedCategory = category !== row.category_id && category != null;
+  const suggested = row.scope_question ? scopeSuggestion(row, ctx.categories) : null;
 
   const saveFields = async () => {
-    if (category !== row.category_id) await fx.setCategory(row.transaction_id, category);
+    // Use first: the category you pick is checked against the use you pick (F4).
     if (use !== row.use) await fx.setUse(row.transaction_id, use);
+    if (category !== row.category_id) await fx.setCategory(row.transaction_id, category);
+    if (flow !== (row.flow_type_source === 'you' ? row.flow_type : '')) await fx.setFlowType(row.transaction_id, flow || null);
     if (note !== (row.note ?? '')) await fx.setNote(row.transaction_id, note);
     if (makeRule && changedCategory) {
       const n = await fx.addRule(row.merchant || row.description || name, category!);
@@ -833,7 +840,13 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
         </>
       )}
       <label htmlFor="d-cat">Category</label>
-      <CategorySelect id="d-cat" categories={ctx.categories} value={category} onChange={setCategory} />
+      <CategorySelect id="d-cat" categories={ctx.categories} value={category} onChange={setCategory} use={use} />
+      {scopeQuestionText(row) && use === row.use && category === row.category_id && (
+        <>
+          <small>{scopeQuestionText(row)}</small>
+          {suggested && <button className="link" onClick={() => setCategory(suggested.id)}>Use {suggested.name}</button>}
+        </>
+      )}
       {row.category_source && category === row.category_id && <small>{SOURCE_LABEL[row.category_source] ?? ''}</small>}
       {manualBlank && category == null && <button className="link" onClick={release}>Let rules and auto sort choose</button>}
       {changedCategory && (
@@ -847,6 +860,17 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
         {(['business', 'personal', 'undecided'] as const).map((u) => <option key={u} value={u}>{USE_LABEL[u]}</option>)}
       </select>
       {row.currency_state !== 'confirmed_usd' && <small>Currency: {currencyStateLabel(row.currency_state, row.currency_code)}</small>}
+      <label htmlFor="d-type">Type</label>
+      <select id="d-type" value={flow} onChange={(e) => setFlow(e.target.value as FlowType | '')}>
+        <option value="">{row.flow_type_source === 'you' ? 'Let Foxrain work it out' : `${FLOW_LABELS[row.flow_type]} (worked out)`}</option>
+        {FLOW_TYPE_CHOICES.filter((t) => typeFits(t, row)).map((t) => <option key={t} value={t}>{FLOW_LABELS[t]}</option>)}
+      </select>
+      {flow === '' && row.flow_type_source && row.flow_type_source !== 'you' && (
+        <small>{FLOW_SOURCE_LABEL[row.flow_type_source]}{row.type_question ? ' · Not confirmed' : ''}</small>
+      )}
+      {row.type_question === 1 && flow === '' && row.flow_type !== 'undetermined' && (
+        <button className="link" onClick={() => setFlow(row.flow_type)}>Confirm {FLOW_LABELS[row.flow_type].toLowerCase()}</button>
+      )}
       <label htmlFor="d-note">Note</label>
       <input id="d-note" value={note} onChange={(e) => setNote(e.target.value)} />
       {dv && row.duplicate_status === 'possible' ? (
@@ -874,17 +898,20 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
 // ---- review ------------------------------------------------------------------------------
 
 function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
-  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency'>('all');
+  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | 'scope' | 'history'>('all');
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [checking, setChecking] = useState<HistoryItem | null>(null);
   const [confirmingCurrency, setConfirmingCurrency] = useState(false);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
-  const filter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, review: view, search, sort: sort.by, descending: sort.descending };
+  const filter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, review: view === 'history' ? 'all' : view, search, sort: sort.by, descending: sort.descending };
   const { rows, total, more } = useRows(filter, [ctx.version]);
   const n = ctx.review.total;
   const [legacy, setLegacy] = useState<TxnRow[]>([]);
   const [pairing, setPairing] = useState<TxnRow | null>(null);
   useEffect(() => {
     fx.legacyDecisions().then(setLegacy);
+    fx.historyItems().then(setHistory).catch(() => setHistory([]));
   }, [ctx.version]);
   return (
     <>
@@ -911,7 +938,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               {([
                 ['all', 'All', n], ['uncategorized', 'Uncategorized', ctx.review.uncategorized], ['duplicates', 'Duplicates', ctx.review.duplicates],
                 ['decision', 'Needs a decision', ctx.review.decision], ['transfers', 'Transfers', ctx.review.transfers],
-                ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency],
+                ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency], ['type', 'Type', ctx.review.type], ['scope', 'Category use', ctx.review.scope], ['history', 'History', history.length],
               ] as const).map(([v, label, count]) => (
                 <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
                   {label}
@@ -931,7 +958,23 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               <button className="btn" onClick={() => setConfirmingCurrency(true)}>Confirm currency</button>
             </div>
           )}
-          {view !== 'transfers' && view !== 'refunds' && (
+          {view === 'history' && (
+            history.length === 0 ? <p className="quiet">No history to check</p> : (
+              <div className="box">
+                {history.map((h) => (
+                  <div key={`${h.ledger_account_id}-${h.from_date}-${h.state}`} className="line">
+                    <div>
+                      {h.institution_name ?? 'Manual'} · {h.account_name}{h.account_mask ? ` · ${h.account_mask}` : ''}
+                      <small>{historyItemText(h)}</small>
+                    </div>
+                    <button className="btn" onClick={() => setChecking(h)}>Check against my statement</button>
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+          {checking && <StatementDialog ctx={ctx} item={checking} onClose={() => setChecking(null)} />}
+          {view !== 'transfers' && view !== 'refunds' && view !== 'history' && (
             <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to review" />
           )}
           {confirmingCurrency && <CurrencyDialog ctx={ctx} onClose={() => setConfirmingCurrency(false)} />}
@@ -1078,6 +1121,57 @@ function RefundList({ ctx }: { ctx: Ctx }) {
 }
 
 /** Confirm currency for an account and date range (1B.5). */
+/** F2: "Check against my statement": four figures from the statement, and the count if it shows one. */
+function StatementDialog({ ctx, item, onClose }: { ctx: Ctx; item: HistoryItem; onClose: () => void }) {
+  const [from, setFrom] = useState(item.from_date ?? '');
+  const [to, setTo] = useState(item.to_date);
+  const [f, setF] = useState({ opening: '', closing: '', in: '', out: '', count: '' });
+  const [diffs, setDiffs] = useState<string[]>([]);
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
+  const check = async () => {
+    const [opening, closing, moneyIn, moneyOut] = [f.opening, f.closing, f.in, f.out].map(parseCents);
+    if ([opening, closing, moneyIn, moneyOut].some((v) => v == null)) return ctx.toast('Enter each amount in dollars and cents');
+    const count = f.count.trim() ? Number(f.count) : null;
+    if (count != null && !Number.isInteger(count)) return ctx.toast('Enter the number of transactions as a whole number');
+    try {
+      const r = await fx.checkStatement({ ledger_account_id: item.ledger_account_id, from, to, opening_cents: opening!, closing_cents: closing!,
+        money_in_cents: moneyIn!, money_out_cents: moneyOut!, count });
+      if (r.matched) {
+        onClose();
+        await ctx.refresh();
+        ctx.toast('Statement matches');
+      } else setDiffs(r.differences);
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <Dialog title="Check against my statement" onClose={onClose}>
+      <small>{item.institution_name ?? 'Manual'} · {item.account_name}{item.account_mask ? ` · ${item.account_mask}` : ''}</small>
+      <label htmlFor="st-from">From</label>
+      <input id="st-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+      <label htmlFor="st-to">To</label>
+      <input id="st-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+      <label htmlFor="st-open">Opening balance</label>
+      <input id="st-open" inputMode="decimal" value={f.opening} onChange={set('opening')} />
+      <label htmlFor="st-close">Closing balance</label>
+      <input id="st-close" inputMode="decimal" value={f.closing} onChange={set('closing')} />
+      <label htmlFor="st-in">Total money in</label>
+      <input id="st-in" inputMode="decimal" value={f.in} onChange={set('in')} />
+      <label htmlFor="st-out">Total money out</label>
+      <input id="st-out" inputMode="decimal" value={f.out} onChange={set('out')} />
+      <label htmlFor="st-count">Number of transactions (optional)</label>
+      <input id="st-count" inputMode="numeric" value={f.count} onChange={set('count')} />
+      {diffs.length > 0 && (
+        <div className="box">
+          {diffs.map((d) => <div key={d} className="line"><span>{d}</span></div>)}
+        </div>
+      )}
+      <button className="btn primary wide" onClick={check}>Check</button>
+    </Dialog>
+  );
+}
+
 function CurrencyDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [accounts, setAccounts] = useState<Awaited<ReturnType<FoxrainBridge['allAccounts']>>>([]);
   const [account, setAccount] = useState('');
@@ -1216,6 +1310,8 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               transfers ({x.transfers}), duplicates ({x.duplicates}), needs a decision ({x.undecided}) and other currencies ({x.foreign_currency}). Select a category to see its transactions.
             </p>
           )}
+          {pnl && typeUnconfirmedLine(pnl) && <p className="quiet">{typeUnconfirmedLine(pnl)}</p>}
+          {pnl && incompleteHistoryLine(pnl) && <p className="quiet">{incompleteHistoryLine(pnl)}</p>}
           {exportOpen && (
             <ExportDialog
               ctx={ctx}
@@ -1236,6 +1332,7 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
   const [rules, setRules] = useState<Rule[]>([]);
   const [ruleOpen, setRuleOpen] = useState(false);
   const [catOpen, setCatOpen] = useState(false);
+  const [editingCat, setEditingCat] = useState<Category | null>(null);
   useEffect(() => {
     fx.rules().then(setRules);
   }, [ctx.version]);
@@ -1291,20 +1388,25 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
         </button>
       </div>
       <div className="grid three">
-        {(['income', 'expense', 'transfer'] as CategoryKind[]).map((k) => (
-          <section key={k} className="box">
-            <h3>{KIND_LABEL[k]}</h3>
-            {ctx.categories.filter((c) => c.kind === k).map((c) => (
-              <div key={c.id} className="line compact">
-                <span className="tag"><i className="dot" style={{ color: categoryColor(c) }} />{c.name}</span>
+        {CATEGORY_GROUPS.map((g) => (
+          <section key={g} className="box">
+            <h3>{g}</h3>
+            {ctx.categories.filter((c) => categoryGroup(c) === g).map((c) => (
+              <button key={c.id} className="line compact" onClick={() => setEditingCat(c)}>
+                <span className="tag"><i className="dot" style={{ color: categoryColor(c) }} />{c.name}{c.archived ? ' (archived)' : ''}</span>
                 {c.tax_line && <small>Schedule C {c.tax_line}</small>}
-              </div>
+                {c.scope === 'personal' && c.kind === 'expense' && (
+                  <small>{c.flexibility_source === 'you' && c.flexibility ? FLEXIBILITY_LABEL[c.flexibility] : 'Not reviewed'}
+                    {c.flexibility_source === 'you' && c.protected_cents ? ` · ${money(c.protected_cents)} protected` : ''}</small>
+                )}
+              </button>
             ))}
           </section>
         ))}
       </div>
       {ruleOpen && <RuleDialog ctx={ctx} onClose={() => setRuleOpen(false)} />}
       {catOpen && <CategoryDialog ctx={ctx} onClose={() => setCatOpen(false)} />}
+      {editingCat && <CategoryEditDialog ctx={ctx} category={editingCat} onClose={() => setEditingCat(null)} />}
     </>
   );
 }
@@ -1349,10 +1451,11 @@ function RuleDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 function CategoryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [name, setName] = useState('');
   const [kind, setKind] = useState<CategoryKind>('expense');
+  const [scope, setScope] = useState<CategoryScope>('business');
   const [error, setError] = useState('');
   const add = async () => {
     try {
-      await fx.addCategory(name, kind);
+      await fx.addCategory(name, kind, kind === 'transfer' ? 'business' : scope);
       onClose();
       await ctx.refresh();
       ctx.toast(`Added ${name.trim()}`);
@@ -1370,8 +1473,72 @@ function CategoryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         <option value="expense">Expense</option>
         <option value="transfer">Not income or expense</option>
       </select>
+      {kind !== 'transfer' && (
+        <>
+          <label htmlFor="c-scope">Use</label>
+          <select id="c-scope" value={scope} onChange={(e) => setScope(e.target.value as CategoryScope)}>
+            <option value="business">Business</option>
+            <option value="personal">Personal</option>
+          </select>
+        </>
+      )}
       {error && <p className="error">{error}</p>}
       <button className="btn primary wide" onClick={add} disabled={!name.trim()}>Add category</button>
+    </Dialog>
+  );
+}
+
+/** F4: rename; archive a category in use (or delete one nothing uses); flexibility for personal spending. */
+function CategoryEditDialog({ ctx, category, onClose }: { ctx: Ctx; category: Category; onClose: () => void }) {
+  const [name, setName] = useState(category.name);
+  const [flex, setFlex] = useState<Flexibility>(category.flexibility ?? 'needed');
+  const [protectedText, setProtectedText] = useState(category.protected_cents != null ? (category.protected_cents / 100).toFixed(2) : '0.00');
+  const [used, setUsed] = useState<number | null>(null);
+  useEffect(() => {
+    fx.categoryUse(category.id).then(setUsed);
+  }, [category.id]);
+  const flexible = category.scope === 'personal' && category.kind === 'expense';
+  const act = async (fn: () => Promise<unknown>, done: string) => {
+    try {
+      await fn();
+      onClose();
+      await ctx.refresh();
+      ctx.toast(done);
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  const save = () => act(async () => {
+    if (name.trim() !== category.name) await fx.renameCategory(category.id, name);
+    if (flexible) {
+      const cents = parseCents(protectedText);
+      if (cents == null || cents < 0) throw new Error('Enter the protected amount in dollars and cents.');
+      if (category.flexibility_source !== 'you' || flex !== category.flexibility || cents !== category.protected_cents) {
+        await fx.setCategoryFlexibility(category.id, flex, cents);
+      }
+    }
+  }, 'Changes saved');
+  return (
+    <Dialog title={category.name} onClose={onClose}>
+      <small>{categoryGroup(category)}{used != null ? ` · ${used === 0 ? 'Not used' : `Used ${used} time${used === 1 ? '' : 's'}`}` : ''}</small>
+      <label htmlFor="ce-name">Name</label>
+      <input id="ce-name" value={name} onChange={(e) => setName(e.target.value)} />
+      {flexible && (
+        <>
+          <label htmlFor="ce-flex">Flexibility</label>
+          <select id="ce-flex" value={flex} onChange={(e) => setFlex(e.target.value as Flexibility)}>
+            {(['fixed', 'needed', 'optional', 'irregular'] as const).map((f) => <option key={f} value={f}>{FLEXIBILITY_LABEL[f]}</option>)}
+          </select>
+          <label htmlFor="ce-prot">Protected each month</label>
+          <input id="ce-prot" inputMode="decimal" value={protectedText} onChange={(e) => setProtectedText(e.target.value)} />
+          {category.flexibility_source !== 'you' && <small>Not reviewed</small>}
+        </>
+      )}
+      <button className="btn primary wide" onClick={save} disabled={!name.trim()}>Save changes</button>
+      <button className="btn wide" onClick={() => act(() => fx.setCategoryArchived(category.id, !category.archived), category.archived ? 'Category restored' : 'Category archived')}>
+        {category.archived ? 'Restore category' : 'Archive category'}
+      </button>
+      {used === 0 && <button className="btn danger wide" onClick={() => act(() => fx.deleteCategory(category.id), 'Category deleted')}>Delete category</button>}
     </Dialog>
   );
 }
@@ -1445,6 +1612,7 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
                   return (
                     <div key={a.account_id} className="account-use">
                       <span>{label}</span>
+                      {balanceLine(a.balance) && <small>{balanceLine(a.balance)}</small>}
                       <label>
                         New transactions
                         <select aria-label={`New transactions on ${label}`} value={a.default_use} onChange={(e) => setDefault(a.account_id, e.target.value as AccountUse)}>
@@ -1687,7 +1855,7 @@ function EntryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       {!other && (
         <>
           <label htmlFor="e-cat">Category</label>
-          <CategorySelect id="e-cat" categories={ctx.categories} value={category} onChange={setCategory} />
+          <CategorySelect id="e-cat" categories={ctx.categories} value={category} onChange={setCategory} use={use || undefined} />
         </>
       )}
       <label htmlFor="e-use">Use</label>
