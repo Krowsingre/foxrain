@@ -4,7 +4,7 @@ import type {
   FlowType, Flexibility, CategoryScope, HistoryItem, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
 } from '../../../../shared/ledger';
 import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -1055,14 +1055,14 @@ function TransferList({ ctx }: { ctx: Ctx }) {
       {links.map((l) => (
         <div key={l.id} className="line">
           <div>
-            {merchantName(l.out)} {signed(l.out.amount_cents, l.out.currency_code)} → {l.in ? `${merchantName(l.in)} ${signed(l.in.amount_cents, l.in.currency_code)}` : ''}
+            {merchantName(l.out)} {signed(l.out.amount_cents, l.out.currency_code)}{l.in ? ` → ${merchantName(l.in)} ${signed(l.in.amount_cents, l.in.currency_code)}` : ''}
             <small>
               {shortDate(l.out.date)} {accountLabel(l.out)}{l.in ? ` → ${shortDate(l.in.date)} ${accountLabel(l.in)}` : ''}
-              {l.status === 'needs_review' ? ' · Changed by the bank' : l.ambiguous ? ' · More than one match' : ''}
+              {transferNote(l) ? ` · ${transferNote(l)}` : ''}
             </small>
           </div>
           <span className="actions">
-            <button className="btn" onClick={() => decide(l.id, 'confirm')}>Transfer</button>
+            {l.in && <button className="btn" onClick={() => decide(l.id, 'confirm')}>Transfer</button>}
             <button className="btn" onClick={() => decide(l.id, 'reject')}>Not a transfer</button>
           </span>
         </div>
@@ -1219,7 +1219,7 @@ function CurrencyDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         <div className="box">
           {preview.groups.map((g) => (
             <div key={`${g.state}-${g.code}`} className="line">
-              <span>{currencyStateLabel(g.state, g.code)}<small>{g.count} transaction{g.count === 1 ? '' : 's'} · {money(g.money_in_cents)} in · {money(g.money_out_cents)} out</small></span>
+              <span>{currencyStateLabel(g.state, g.code)}<small>{g.count} transaction{g.count === 1 ? '' : 's'} · {moneyChecked(g.money_in_cents, g.code, g.state)} in · {moneyChecked(g.money_out_cents, g.code, g.state)} out</small></span>
               <strong>{g.will_change ? `${g.will_change} will change` : 'Left alone'}</strong>
             </div>
           ))}
@@ -1968,8 +1968,8 @@ function UseReviewDialog({ ctx, account, onClose }: { ctx: Ctx; account: { accou
       {preview && (
         <div className="box">
           {preview.groups.map((g) => (
-            <div key={`${g.use}-${g.source}`} className="line">
-              <span>{USE_LABEL[g.use]} · {USE_SOURCE_LABEL[g.source] ?? g.source}<small>{g.count} transaction{g.count === 1 ? '' : 's'} · {money(g.money_in_cents)} in · {money(g.money_out_cents)} out</small></span>
+            <div key={JSON.stringify([g.use, g.source, g.currency_state, g.currency_code])} className="line">
+              <span>{USE_LABEL[g.use]} · {USE_SOURCE_LABEL[g.source] ?? g.source}<small>{g.count} transaction{g.count === 1 ? '' : 's'} · {moneyChecked(g.money_in_cents, g.currency_code, g.currency_state)} in · {moneyChecked(g.money_out_cents, g.currency_code, g.currency_state)} out</small></span>
               <strong>{g.will_change ? `${g.will_change} will change` : 'Left alone'}</strong>
             </div>
           ))}

@@ -2091,13 +2091,18 @@ export function decideDuplicate(db: LedgerDb, transaction_id: string, action: Du
     if (action === 'reopen') {
       await db.run('DELETE FROM duplicate_decisions WHERE transaction_id = ? AND superseded_at IS NULL', transaction_id);
     } else {
-      await db.run("UPDATE duplicate_decisions SET superseded_at = datetime('now') WHERE transaction_id = ? AND superseded_at IS NULL", transaction_id);
       // A decision keeps the row it was made against while that row exists; it never switches silently to a new suggestion.
       const prevOther = prev?.other_transaction_id
         && (await db.get<{ n: number }>('SELECT 1 AS n FROM transactions WHERE transaction_id = ?', prev.other_transaction_id))
         ? prev.other_transaction_id : null;
       const other = action === 'exclude' ? null : prevOther ?? t.duplicate_of ?? null;
       if (action === 'confirm' && !other) throw new Error('This row isn’t a possible duplicate.');
+      // Checked before anything is replaced: a copy must be in the same currency (0.12.1 follow-up, B1).
+      if (action === 'confirm' && !(await db.get(
+        `SELECT 1 AS x FROM transactions t JOIN transactions o ON o.transaction_id = ? WHERE t.transaction_id = ? AND ${SAME_DUP_CURRENCY('t', 'o')}`,
+        other, transaction_id)))
+        throw new Error('These charges are in different currencies, so one can’t be a copy of the other. Keep both charges, or wait for the bank to correct the currency.');
+      await db.run("UPDATE duplicate_decisions SET superseded_at = datetime('now') WHERE transaction_id = ? AND superseded_at IS NULL", transaction_id);
       await db.run(
         `INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description,
                                           decided_other_amount_cents, decided_other_description, decided_key, decided_other_key, source)
@@ -2977,20 +2982,22 @@ function fingerprint(parts: string[]): string {
   return `${parts.length}-${(h2 >>> 0).toString(36)}${(h1 >>> 0).toString(36)}`;
 }
 export const PREVIEW_CHANGED = 'These transactions changed since the preview. Nothing was changed; check the new preview.';
-export type UseReviewGroup = { use: Use; source: string; count: number; money_in_cents: number; money_out_cents: number; will_change: number };
+/** One group per use, source and currency: amounts in different or unchecked currencies are never added together. */
+export type UseReviewGroup = { use: Use; source: string; currency_code: string | null; currency_state: CurrencyState; count: number; money_in_cents: number; money_out_cents: number; will_change: number };
 export type UseReviewPreview = { groups: UseReviewGroup[]; will_change: number; left_alone_mine: number; token: string };
 
 /** The rows a historical review changes. Preview and apply both use this, so the preview is exact. */
 function useReviewRows(db: LedgerDb, r: UseReviewRequest) {
-  return db.all<{ transaction_id: string; use: Use; use_source: string | null; use_decided_at: string | null; amount_cents: number; changes: number }>(
-    `SELECT transaction_id, use, use_source, use_decided_at, amount_cents,
+  return db.all<{ transaction_id: string; use: Use; use_source: string | null; use_decided_at: string | null; amount_cents: number;
+    currency_code: string | null; currency_state: CurrencyState; changes: number }>(
+    `SELECT transaction_id, use, use_source, use_decided_at, amount_cents, currency_code, currency_state,
             CASE WHEN use <> ? AND (COALESCE(use_source, '') <> 'you' OR ? = 1) THEN 1 ELSE 0 END AS changes
        FROM transactions WHERE account_id = ? AND date >= ? AND date <= ? ORDER BY transaction_id`,
     r.target, r.includeMine ? 1 : 0, r.account_id, r.from, r.to);
 }
 const useToken = (r: UseReviewRequest, rows: Awaited<ReturnType<typeof useReviewRows>>) =>
   fingerprint([`${r.account_id}|${r.from}|${r.to}|${r.target}|${r.includeMine ? 1 : 0}`,
-    ...rows.map((x) => `${x.transaction_id}|${x.use}|${x.use_source ?? ''}|${x.use_decided_at ?? ''}|${x.amount_cents}|${x.changes}`)]);
+    ...rows.map((x) => `${x.transaction_id}|${x.use}|${x.use_source ?? ''}|${x.use_decided_at ?? ''}|${x.amount_cents}|${x.currency_code ?? ''}|${x.currency_state}|${x.changes}`)]);
 
 /** "Review past transactions for this account": counts and amounts per current state and source. Changes nothing. */
 export async function useReviewPreview(db: LedgerDb, r: UseReviewRequest): Promise<UseReviewPreview> {
@@ -2999,8 +3006,8 @@ export async function useReviewPreview(db: LedgerDb, r: UseReviewRequest): Promi
   let left = 0;
   for (const x of rows) {
     const source = x.use_source ?? 'none';
-    const k = `${x.use}|${source}`;
-    const g = groups.get(k) ?? { use: x.use, source, count: 0, money_in_cents: 0, money_out_cents: 0, will_change: 0 };
+    const k = `${x.use}|${source}|${x.currency_state}|${x.currency_code ?? ''}`;
+    const g = groups.get(k) ?? { use: x.use, source, currency_code: x.currency_code, currency_state: x.currency_state, count: 0, money_in_cents: 0, money_out_cents: 0, will_change: 0 };
     g.count++;
     if (x.amount_cents < 0) g.money_in_cents -= x.amount_cents;
     else g.money_out_cents += x.amount_cents;
@@ -3008,7 +3015,8 @@ export async function useReviewPreview(db: LedgerDb, r: UseReviewRequest): Promi
     groups.set(k, g);
     if (!x.changes && x.use !== r.target && x.use_source === 'you') left++;
   }
-  const list = [...groups.values()].sort((a, b) => a.use.localeCompare(b.use) || a.source.localeCompare(b.source));
+  const list = [...groups.values()].sort((a, b) => a.use.localeCompare(b.use) || a.source.localeCompare(b.source)
+    || (a.currency_code ?? '').localeCompare(b.currency_code ?? '') || a.currency_state.localeCompare(b.currency_state));
   return { groups: list, will_change: list.reduce((a, g) => a + g.will_change, 0), left_alone_mine: left, token: useToken(r, rows) };
 }
 

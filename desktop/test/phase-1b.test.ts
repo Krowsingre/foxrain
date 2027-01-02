@@ -152,8 +152,8 @@ test('1B.1: historical review: the preview is exact, rows you set are left alone
   assert.equal(preview.will_change, 2);
   assert.equal(preview.left_alone_mine, 1);
   assert.deepEqual(preview.groups, [
-    { use: 'business', source: 'account', count: 2, money_in_cents: 2000, money_out_cents: 1000, will_change: 2 },
-    { use: 'business', source: 'you', count: 1, money_in_cents: 0, money_out_cents: 3000, will_change: 0 },
+    { use: 'business', source: 'account', currency_code: 'USD', currency_state: 'confirmed_usd', count: 2, money_in_cents: 2000, money_out_cents: 1000, will_change: 2 },
+    { use: 'business', source: 'you', currency_code: 'USD', currency_state: 'confirmed_usd', count: 1, money_in_cents: 0, money_out_cents: 3000, will_change: 0 },
   ]);
   const applied = await L.applyUseReview(db, { ...req, token: preview.token });
   assert.equal(applied.changed, preview.will_change);
