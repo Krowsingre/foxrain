@@ -91,6 +91,13 @@ export type Options = {
   key: string;
   migrations: Migration[];
   keepSnapshots?: number;
+  /**
+   * Called with the verified marker just before it is deleted, so a later check (the profiles
+   * upgrade's Master check) can keep the exact snapshot and digest this upgrade verified.
+   */
+  onVerified?: (m: Marker) => void;
+  /** Snapshots never pruned, such as one a pending check still needs. */
+  keep?: string[];
   /** Test hooks. */
   freeBytes?: () => number;
   /** Replaces the WAL checkpoint, to test a failed one. */
@@ -290,12 +297,13 @@ function snapshotFiles(o: Options): string[] {
 }
 
 /** Keep the newest few; never remove one a marker names. */
-function pruneSnapshots(o: Options) {
+function pruneSnapshots(o: Options, handedOver?: string) {
   const keep = o.keepSnapshots ?? 3;
   const m = readMarker(o.dir);
   const named = m && m !== 'damaged' ? m.snapshot : undefined;
   const all = snapshotFiles(o);
-  for (const f of all.slice(0, Math.max(0, all.length - keep))) if (f !== named) rmSync(f, { force: true });
+  const kept = new Set([...(o.keep ?? []), ...(handedOver ? [handedOver] : [])].map((k) => basename(k)));
+  for (const f of all.slice(0, Math.max(0, all.length - keep))) if (f !== named && !kept.has(basename(f))) rmSync(f, { force: true });
 }
 
 // ---- the upgrade -----------------------------------------------------------------------
@@ -468,7 +476,7 @@ function upgradeWith(o: Options, ledger: string, db: Sqlite): OpenResult {
   hit(o, 'after-verified', { ...ctx, snapshot });
 
   // Step 9
-  return finish(o, ledger, { from, to: latest });
+  return finish(o, ledger, { from, to: latest }, marker);
 }
 
 function verifyCommitted(o: Options, ledger: string, marker: Marker, steps: Migration[]): boolean {
@@ -487,17 +495,19 @@ function verifyCommitted(o: Options, ledger: string, marker: Marker, steps: Migr
   }
 }
 
-function finish(o: Options, ledger: string, upgraded: { from: number; to: number }): OpenResult {
-  cleanUp(o);
+function finish(o: Options, ledger: string, upgraded: { from: number; to: number }, m: Marker): OpenResult {
+  cleanUp(o, m);
   return { status: 'ready', db: open(ledger, o.key), upgraded };
 }
 
 // ---- recovery ----------------------------------------------------------------------------
 
 /** The upgrade finished and was verified: clean up. The normal open then checks the version again and runs any later migrations. */
-function cleanUp(o: Options) {
+function cleanUp(o: Options, m: Marker) {
+  o.onVerified?.({ ...m, stage: 'verified' });
   deleteMarker(o);
-  pruneSnapshots(o);
+  // A copy handed over to onVerified is still needed by the caller, so it is never pruned here.
+  pruneSnapshots(o, o.onVerified ? m.snapshot : undefined);
 }
 
 /** Returns a result, or null to carry on with a normal open (and upgrade). */
@@ -542,14 +552,14 @@ function recover(o: Options, ledger: string, m: Marker): OpenResult | null {
       const steps = pending(o.migrations, m.from).filter((s) => s.to <= m.to);
       if (!verifyCommitted(o, ledger, m, steps)) return restore(o, ledger, { ...m, reason: 'verification after commit failed' });
       writeMarker(o, { ...m, stage: 'verified' }, ledger);
-      cleanUp(o);
+      cleanUp(o, m);
       return null;
     }
 
     case 'verified':
       // Never recreate a missing ledger: put the snapshot back instead.
       if (!existsSync(ledger)) return restore(o, ledger, { ...m, reason: 'ledger missing' });
-      cleanUp(o);
+      cleanUp(o, m);
       return null;
 
     case 'restore_staging':
@@ -697,32 +707,35 @@ function copyDurably(o: Options, from: string, to: string, ctx: { dir: string; l
 }
 
 /**
- * Puts back the safety copy this upgrade made, when a check that runs after the upgrade (the
- * profiles upgrade's Master check) fails. Uses the same staged, resumable restore as a failed
- * upgrade: the marker is written first, so a crash part way through finishes on the next open.
- * The live ledger must be closed.
+ * Puts back one exact, verified safety copy, when a check that runs after the upgrade (the
+ * profiles upgrade's Master check) fails. The copy must still have the digest recorded when the
+ * upgrade verified it; nothing else is ever chosen instead. Uses the same staged, resumable
+ * restore as a failed upgrade: the marker is written first, so a crash part way through
+ * finishes on the next open. The live ledger must be closed. Returns null, changing nothing,
+ * when the copy is missing or doesn't match.
  */
-export function restoreLatestSnapshot(o: Options, from: number, to: number, reason: string): OpenResult {
+export function restoreVerifiedSnapshot(o: Options, snapshot: string, sha256: string, from: number, to: number, reason: string): OpenResult | null {
   const ledger = join(o.dir, o.file ?? 'foxrain.db');
-  const snapshot = snapshotFiles(o).at(-1);
-  if (!snapshot) return { status: 'read-only', db: safeOpenReadOnly(ledger, o.key), message: MESSAGES.unconfirmed };
+  if (!existsSync(snapshot) || sha256File(snapshot) !== sha256) return null;
   let snap: Sqlite | null = null;
   let m: Manifest;
   try {
     snap = open(snapshot, o.key, true);
-    if (userVersion(snap) !== from) return { status: 'read-only', db: safeOpenReadOnly(ledger, o.key), message: MESSAGES.unconfirmed };
+    if (userVersion(snap) !== from) return null;
     m = manifest(snap);
   } catch {
-    return { status: 'read-only', db: safeOpenReadOnly(ledger, o.key), message: MESSAGES.unconfirmed };
+    return null;
   } finally {
     snap?.close();
   }
-  const marker: Marker = {
-    from, to, snapshot, stage: 'restore_staging', startedAt: new Date().toISOString(),
-    manifest: m, snapshotSha256: sha256File(snapshot), reason,
-  };
+  const marker: Marker = { from, to, snapshot, stage: 'restore_staging', startedAt: new Date().toISOString(), manifest: m, snapshotSha256: sha256, reason };
   writeMarker(o, marker, ledger);
   return restore(o, ledger, marker);
+}
+
+/** The digest the runner records for a snapshot, for a check that compares against it later. */
+export function snapshotDigest(path: string): string {
+  return sha256File(path);
 }
 
 export const _test = { snapshotFiles, basename };

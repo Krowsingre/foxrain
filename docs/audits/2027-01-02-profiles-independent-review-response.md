@@ -85,3 +85,21 @@ All three findings reproduced or confirmed against the code. All are fixed.
 Tests: 305 pass on the encrypted driver, with 5 new in `master-check.test.ts` (crash cases in a child process with a real kill) and 2 new in `profiles-independent.test.ts`.
 
 embre has since decided the iPhone question: wait for iPhone safe upgrades.
+
+## 8. Review of the merged 0.13.1 fixes (PR 33 comment, main at 1138b29)
+
+**Finding: Master verification could put back an older copy.** Reproduced. The three new tests in `master-check.test.ts` ("review 2") fail on 1138b29 and pass now. The check and the restore each picked a snapshot by file order, not the one this upgrade verified.
+
+Fix (desktop 0.13.2):
+- The runner now hands over its verified marker (`onVerified`) just before deleting it, in all three places it does so: a normal finish and the two recovery paths. The checked open then writes the snapshot's file name and its recorded digest into `master-check.json`. The file still holds no figures.
+- The check compares against that copy only, after confirming its digest and version. `restoreVerifiedSnapshot` puts back only that copy, with the same digest. Nothing else is ever chosen by date or version.
+- If the copy is unknown, missing or changed, nothing is compared or replaced. The live books are kept, the check stays pending, and the books open read-only ("could not confirm your last upgrade").
+- The flagged copy is passed to the runner's pruning as `keep` while the check is pending.
+
+Tests: the review's three cases (current copy removed; an older copy sorting last; current copy changed after it was verified), each reopened twice. Also: the flag names a real copy with a 64-character digest; an unknown copy keeps the books read-only; and the earlier valid mismatch test still puts back the right copy.
+
+**Codex review on PR 34 (at e326ae1).** It found that the handed-over copy could still be pruned. `keep` is worked out before `onVerified` records the copy, and deleting the marker removes the marker's own protection. So if three other copies sort after it (for example, after the clock goes back), cleanup deleted the copy the check needs, and the books stayed read-only on every open. Reproduced with a new test. Fixed in 878382d: `cleanUp` now excludes the handed-over copy from pruning. The test fails before the fix and passes after.
+
+311 tests pass on the encrypted driver.
+
+Gaps: as before, no real Windows install, no live bank and no personal books.
