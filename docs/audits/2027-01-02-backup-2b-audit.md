@@ -34,7 +34,7 @@ Labels: **Reproduced** means seen in the running app (the built Windows renderer
 | 11 | Provisional line and at-risk amounts while rows are held; Report CSV lines; held rows scoped by profile. | Measured | continuity and profile tests |
 | 12 | All tests: 343 pass, 0 fail. Desktop and iPhone typechecks pass. | Measured | `npm test`, `tsc` |
 
-## 3. Differences from the plan (need embre's OK before merging)
+## 3. Differences from the plan (embre chose "Keep all four", 2 January 2027)
 
 1. **Wording.** The plan's question is "New after reconnecting. Is this already in your books?", written for 2A reconnect. After a restore it reads **"New after restoring. Is this already in your books?"**, and the tab is **After restoring**.
 2. **Hide this list.** The plan says rows the bank doesn't send again are "listed for information". The list has a **Hide this list** button so it doesn't stay in Review for good. Hiding changes no figures.
@@ -46,7 +46,7 @@ Labels: **Reproduced** means seen in the running app (the built Windows renderer
 - iPhone later: embre's 2 January decision. Not a conflict.
 - Duplicate policy A: held rows are at risk and the report is Provisional, the same way as possible duplicates.
 - Plain labels: Back up books, Restore from backup, Choose where to save, Open backup, Restore, No, it's new, Hide this list.
-- No release: 0.14.0 is merged only when embre OKs the differences above, and not released until embre asks.
+- No release: 0.14.0 is merged with embre's OK on the differences above, and not released until embre asks.
 
 ## 5. Gaps
 
