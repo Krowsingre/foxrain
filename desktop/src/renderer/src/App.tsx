@@ -1968,7 +1968,7 @@ function UseReviewDialog({ ctx, account, onClose }: { ctx: Ctx; account: { accou
       {preview && (
         <div className="box">
           {preview.groups.map((g) => (
-            <div key={`${g.use}-${g.source}`} className="line">
+            <div key={JSON.stringify([g.use, g.source, g.currency_state, g.currency_code])} className="line">
               <span>{USE_LABEL[g.use]} · {USE_SOURCE_LABEL[g.source] ?? g.source}<small>{g.count} transaction{g.count === 1 ? '' : 's'} · {moneyChecked(g.money_in_cents, g.currency_code, g.currency_state)} in · {moneyChecked(g.money_out_cents, g.currency_code, g.currency_state)} out</small></span>
               <strong>{g.will_change ? `${g.will_change} will change` : 'Left alone'}</strong>
             </div>

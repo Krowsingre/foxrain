@@ -1170,7 +1170,7 @@ function UseReviewSheet({ ctx, account, onClose }: { ctx: Ctx; account: { accoun
         <Switch value={includeMine} onValueChange={setIncludeMine} />
       </View>
       {preview?.groups.map((g) => (
-        <P key={`${g.use}-${g.source}`} small style={{ marginTop: 8 }}>
+        <P key={JSON.stringify([g.use, g.source, g.currency_state, g.currency_code])} small style={{ marginTop: 8 }}>
           {USE_LABEL[g.use]} · {USE_SOURCE_LABEL[g.source] ?? g.source}: {g.count} · {moneyChecked(g.money_in_cents, g.currency_code, g.currency_state)} in · {moneyChecked(g.money_out_cents, g.currency_code, g.currency_state)} out · {g.will_change ? `${g.will_change} will change` : 'Left alone'}
         </P>
       ))}

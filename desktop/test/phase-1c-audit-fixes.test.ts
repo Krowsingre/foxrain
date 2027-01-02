@@ -124,10 +124,29 @@ test('C6: the default date is the local calendar day', () => {
 // 0.12.1 follow-up (PR 29): wording and unchecked currencies.
 import { moneyChecked, transferNote, balanceLine } from '../../shared/format';
 test('0.12.1 follow-up: a missing transfer side is said plainly, and a manual edit isn’t blamed on the bank', () => {
-  assert.equal(transferNote({ status: 'needs_review', evidence: 'entered', in: null, ambiguous: false }), 'The other side is no longer in your books. Only this side is left.');
-  assert.equal(transferNote({ status: 'needs_review', evidence: 'entered', in: {}, ambiguous: false }), 'Changed since you entered it');
-  assert.equal(transferNote({ status: 'needs_review', evidence: 'bank_says_transfer', in: {}, ambiguous: false }), 'Changed by the bank');
-  assert.equal(transferNote({ status: 'suggested', evidence: null, in: {}, ambiguous: false }), '');
+  const m = { origin: 'manual' }, k = { origin: 'bank' };
+  assert.equal(transferNote({ status: 'needs_review', out: m, in: null, ambiguous: false }), 'The other side is no longer in your books. Only this side is left.');
+  assert.equal(transferNote({ status: 'needs_review', out: m, in: m, ambiguous: false }), 'Changed since you entered it');
+  assert.equal(transferNote({ status: 'needs_review', out: k, in: k, ambiguous: false }), 'Changed by the bank');
+  assert.equal(transferNote({ status: 'needs_review', out: m, in: k, ambiguous: false }), 'Changed since you confirmed it');
+  assert.equal(transferNote({ status: 'suggested', out: k, in: k, ambiguous: false }), '');
+});
+
+test('0.12.1 follow-up: two manual entries matched by Foxrain and then edited aren’t blamed on the bank', async () => {
+  const { db, close } = await books();
+  const o = { kind: 'cash', default_use: 'personal', opening_balance_date: DEC[0] } as const;
+  const cash = await L.addManualAccount(db, { ...o, name: 'Cash', opening_balance_cents: 10000 });
+  const jar = await L.addManualAccount(db, { ...o, name: 'Jar', opening_balance_cents: 0 });
+  const out = await L.addManualEntry(db, { account_id: cash, amount_cents: 2000, date: '2026-12-10', entry_key: 'a', direction: 'out', description: 'Move to Jar' });
+  await L.addManualEntry(db, { account_id: jar, amount_cents: 2000, date: '2026-12-10', entry_key: 'b', direction: 'in', description: 'From Cash' });
+  const [s] = await L.transferLinks(db);
+  assert.ok(s, 'Foxrain suggested the pair');
+  await L.decideTransfer(db, s.id, 'confirm');
+  await L.updateManualEntry(db, out, { amount_cents: 2500, direction: 'out', date: '2026-12-10', description: 'Move to Jar' });
+  const [l] = await L.transferLinks(db, ['needs_review']);
+  assert.equal(l.status, 'needs_review');
+  assert.equal(transferNote(l), 'Changed since you entered it');
+  close();
 });
 test('0.12.1 follow-up: dollars only for confirmed US dollars', () => {
   assert.equal(moneyChecked(500, 'USD', 'confirmed_usd'), '$5.00');

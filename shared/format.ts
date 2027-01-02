@@ -41,9 +41,13 @@ export const moneyChecked = (cents: number, code: string | null, state: string) 
 };
 
 /** A transfer question's note: a missing side is said plainly, and a manual edit isn't blamed on the bank (0.12.1 follow-up, C2). */
-export function transferNote(l: { status: string; evidence: string | null; in: unknown; ambiguous: boolean }): string {
+/** Who changed a pair is read from its rows' origin, not from how the pair was found: two manual rows can be matched too. */
+export function transferNote(l: { status: string; out: { origin: string }; in: { origin: string } | null; ambiguous: boolean }): string {
   if (!l.in) return 'The other side is no longer in your books. Only this side is left.';
-  if (l.status === 'needs_review') return l.evidence === 'entered' ? 'Changed since you entered it' : 'Changed by the bank';
+  if (l.status === 'needs_review') {
+    const manual = [l.out.origin, l.in.origin].filter((o) => o === 'manual').length;
+    return manual === 2 ? 'Changed since you entered it' : manual === 0 ? 'Changed by the bank' : 'Changed since you confirmed it';
+  }
   return l.ambiguous ? 'More than one match' : '';
 }
 

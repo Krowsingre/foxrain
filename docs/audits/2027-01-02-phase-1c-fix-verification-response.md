@@ -25,3 +25,12 @@ All three follow-ups hold. I reproduced the five failing checks on the real encr
 
 - The iPhone screens weren't run; iPhone changes are covered by the shared helper tests and the typecheck.
 - Installed builds, a real bank and embre's books.
+
+## Their check of this pull request (review on #30)
+
+Both points hold, and both are fixed in this pull request.
+
+1. **List keys:** the past-transactions rows on both apps are now keyed by use, source, currency state and currency code (`JSON.stringify([...])`), so USD 10 and EUR 20 can't share a key.
+2. **Who changed a pair:** `transferNote` now reads the two rows' origin, not how the pair was found. Both manual: "Changed since you entered it". Both bank: "Changed by the bank". One of each: "Changed since you confirmed it". The missing-side check still comes first. A new test covers their case: two manual entries ($20 out "Move to Jar", $20 in "From Cash") matched by Foxrain, confirmed, then the debit edited to $25.
+
+Full suite: **251/251**; typechecks pass for desktop and iPhone.
