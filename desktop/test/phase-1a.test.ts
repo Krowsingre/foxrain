@@ -242,7 +242,7 @@ test('1A.2: every report path agrees with the hand-computed totals', async () =>
   assert.deepEqual(p.at_risk, { income_cents: 0, expense_cents: HAND.riskExpense, count: 1 });
   assert.deepEqual(p.including_at_risk, { income_cents: HAND.income, expense_cents: HAND.expense + HAND.riskExpense, net_cents: HAND.income - HAND.expense - HAND.riskExpense });
   assert.equal(p.provisional, true);
-  assert.deepEqual(p.provisional_reasons, { possible_duplicates: 1, orphaned_duplicates: 0, changed_decisions: 0, uncategorized: 1, stale_banks: 0, needs_decision: 0, possible_transfers: 0, unknown_currency: 0, changed_links: 0, undetermined: 1, membership_conflicts: 0 });
+  assert.deepEqual(p.provisional_reasons, { possible_duplicates: 1, orphaned_duplicates: 0, changed_decisions: 0, uncategorized: 1, stale_banks: 0, needs_decision: 0, possible_transfers: 0, unknown_currency: 0, changed_links: 0, undetermined: 1, membership_conflicts: 0, incoming: 0 });
   // Daily totals
   const days = await L.dailyTotals(db, await master(db), ...DEC);
   assert.equal(days.reduce((a, d) => a + d.income_cents, 0), HAND.income);

@@ -21,7 +21,7 @@ import { MIGRATIONS } from '../src/main/migrations';
 const phone = makeBackupCrypto((n) => new Uint8Array(randomBytes(n)));
 // Tests use a cheaper scrypt; the format stores the cost, and one test uses the real one.
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
-const V = 7;
+const V = 8;
 
 function wrap(s: Database.Database): L.LedgerDb {
   return {

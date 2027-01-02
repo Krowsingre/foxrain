@@ -35,7 +35,7 @@ type Include = { include: true; columns: string[]; exclude?: Record<string, stri
 type Exclude = { include: false; reason: string };
 
 /**
- * The allowlist for ledger version 7: every persistent table and every column, with a policy.
+ * The allowlist for ledger versions 7 and 8: every persistent table and every column, with a policy.
  * A test lists sqlite_schema and fails if anything here is missing, so a new table or column
  * can't ship without a decision. Excluded columns come back empty after a restore.
  */
@@ -72,6 +72,14 @@ export const BACKUP_POLICY: Record<number, Record<string, Include | Exclude>> = 
     use_reviews: { include: true, columns: ['id', 'account_id', 'date_from', 'date_to', 'target', 'include_mine', 'rows_changed', 'applied_at', 'undone_at'] },
   },
 };
+// Version 8 (2A.1 continuity) adds four tables; everything else is as in version 7.
+BACKUP_POLICY[8] = {
+  ...BACKUP_POLICY[7],
+  continuity_windows: { include: true, columns: ['account_id', 'until_date', 'reason', 'opened_at', 'closed_at', 'hidden_at'] },
+  continuity_seen: { include: true, columns: ['transaction_id'] },
+  incoming_transactions: { include: true, columns: ['transaction_id', 'account_id', 'date', 'amount_cents', 'merchant', 'description', 'pending', 'currency_code', 'row_json', 'received_at'] },
+  transaction_matches: { include: true, columns: ['new_id', 'old_id', 'method', 'status', 'decided_at'] },
+};
 
 /** The columns a backup carries for a table: the included ones, in the allowlist's order. */
 function carried(p: Include): string[] {
@@ -87,7 +95,7 @@ const ORDER = [
   'account_balances', 'coverage_intervals', 'sync_log', 'currency_assessment', 'report_reference',
   'transactions', 'transaction_splits', 'receipts', 'duplicate_decisions', 'transfer_links', 'refund_links',
   'use_reviews', 'use_review_rows', 'profiles', 'profile_accounts', 'profile_account_history', 'profile_prefs',
-  'identity_merge_snapshots',
+  'identity_merge_snapshots', 'continuity_windows', 'continuity_seen', 'incoming_transactions', 'transaction_matches',
 ];
 
 export type BackupTable = { name: string; columns: string[]; rows: number; sha256: string };

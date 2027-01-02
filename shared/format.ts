@@ -220,11 +220,13 @@ export function provisionalLines(p: Pnl): string[] {
   const out: string[] = [];
   // Duplicates and account choices are different questions, so they get their own lines (P1).
   const m = p.membership_risk;
-  const di = p.at_risk.income_cents - m.income_cents;
-  const de = p.at_risk.expense_cents - m.expense_cents;
+  const r = p.incoming_risk;
+  const di = p.at_risk.income_cents - m.income_cents - r.income_cents;
+  const de = p.at_risk.expense_cents - m.expense_cents - r.expense_cents;
   if (di) out.push(`Possible duplicate income: ${money(di)} · Income including them: ${money(p.income_cents + di)}`);
   if (de) out.push(`Possible duplicate expenses: ${money(de)} · Expenses including them: ${money(p.expense_cents + de)}`);
   if (m.income_cents || m.expense_cents) out.push(`Waiting for an account choice: ${money(m.income_cents)} income · ${money(m.expense_cents)} expenses`);
+  if (r.count) out.push(`Sent again after restoring, not decided: ${money(r.income_cents)} income · ${money(r.expense_cents)} expenses`);
   return out;
 }
 

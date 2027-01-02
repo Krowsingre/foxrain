@@ -208,7 +208,7 @@ test('F4 upgrade (iPhone path): the same ledger through SCHEMA and prepareLedger
   const db = wrap(s);
   s.exec(L.SCHEMA);
   await L.prepareLedger(db);
-  assert.equal(s.pragma('user_version', { simple: true }), 7);
+  assert.equal(s.pragma('user_version', { simple: true }), 8);
   assert.deepEqual(s.prepare('PRAGMA foreign_key_check').all(), []);
   assert.deepEqual(s.prepare("SELECT id, name FROM categories WHERE scope = 'business' ORDER BY id").all(), ids);
   assert.deepEqual(P_AND_L(await L.profitAndLoss(db, await master(db), ...DEC, NOW)), [100000, 2500, 97500]);
@@ -216,7 +216,7 @@ test('F4 upgrade (iPhone path): the same ledger through SCHEMA and prepareLedger
   assert.deepEqual([mix.category_id, mix.category_source, mix.scope_question], [2, 'legacy', 1]);
   await L.addCategory(db, 'Sales', 'income', 'personal');
   await L.prepareLedger(db);
-  assert.equal(s.pragma('user_version', { simple: true }), 7, 'opening again changes nothing');
+  assert.equal(s.pragma('user_version', { simple: true }), 8, 'opening again changes nothing');
   s.close();
   rmSync(dir, { recursive: true, force: true });
 });

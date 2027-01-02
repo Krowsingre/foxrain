@@ -228,6 +228,45 @@ CREATE TABLE IF NOT EXISTS currency_assessment (
 );
 `;
 
+/** Tables added in ledger version 8 (2A.1 transaction continuity, used first by 2B.1 restore). Windows: migration 8 (frozen copy). */
+export const SCHEMA_V8_TABLES = `
+-- 2A.1: after a restore (and, in 2A, a reconnect) rows the bank sends again are held and matched first.
+CREATE TABLE IF NOT EXISTS continuity_windows (
+  account_id  TEXT PRIMARY KEY,
+  until_date  TEXT NOT NULL,
+  reason      TEXT NOT NULL CHECK (reason IN ('restore', 'reconnect')),
+  opened_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  closed_at   TEXT,
+  hidden_at   TEXT
+);
+-- Rows the bank sent again with the same id while a window was open: not candidates for matching.
+CREATE TABLE IF NOT EXISTS continuity_seen (
+  transaction_id  TEXT PRIMARY KEY
+);
+-- Rows held until matched or decided. Never counted; only Review sees them.
+CREATE TABLE IF NOT EXISTS incoming_transactions (
+  transaction_id  TEXT PRIMARY KEY,
+  account_id      TEXT NOT NULL,
+  date            TEXT NOT NULL,
+  amount_cents    INTEGER NOT NULL,
+  merchant        TEXT,
+  description     TEXT,
+  pending         INTEGER NOT NULL DEFAULT 0,
+  currency_code   TEXT,
+  row_json        TEXT NOT NULL,
+  received_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- A bank id matched to the row already in the books: later updates and removals apply to old_id.
+CREATE TABLE IF NOT EXISTS transaction_matches (
+  new_id      TEXT PRIMARY KEY,
+  old_id      TEXT NOT NULL,
+  method      TEXT NOT NULL CHECK (method IN ('exact', 'likely', 'you')),
+  status      TEXT NOT NULL DEFAULT 'matched' CHECK (status IN ('matched')),
+  decided_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_matches_old ON transaction_matches(old_id);
+`;
+
 /** Tables added in ledger version 7 (profiles). Windows creates them in desktop/src/main/migrations.ts (frozen copy). */
 export const SCHEMA_V7_TABLES = `
 -- P1: named views over the one ledger. Master is built in and holds every account.
@@ -442,8 +481,9 @@ CREATE TABLE IF NOT EXISTS ledger_meta (
 );
 ${SCHEMA_V4_TABLES}
 ${SCHEMA_V6_TABLES}
-${SCHEMA_V7_TABLES}`;
-// Existing iPhone ledgers get SCHEMA_V7_TABLES from upgradeToVersion7; Windows from migration 7.
+${SCHEMA_V7_TABLES}
+${SCHEMA_V8_TABLES}`;
+// Existing iPhone ledgers get SCHEMA_V7_TABLES and SCHEMA_V8_TABLES from upgradeToVersion7 and 8; Windows from migrations 7 and 8.
 
 /** The item that manual accounts belong to. It is never synced, listed as a bank, or removed. */
 export const MANUAL_ITEM = 'manual';
@@ -902,6 +942,37 @@ export function serialized<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** Inserts a bank row, or updates the bank's own fields on the row already there (never your choices). */
+async function upsertBankRow(db: LedgerDb, t: PlaidTransaction, defaults: Map<string, AccountUse>) {
+  // A new row takes its account's default use; a known row keeps its use (1B.1).
+  const d = defaults.get(t.account_id) ?? 'ask';
+  const use: Use = d === 'ask' ? 'undecided' : d;
+  const cur = currencyOf(t);
+  await db.run(
+    `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending,
+                               plaid_primary, plaid_detailed, use, use_source, is_business,
+                               currency_code, currency_state, currency_source, currency_confirmed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'account', ?, ?, ?, 'plaid', datetime('now'))
+     ON CONFLICT(transaction_id) DO UPDATE SET date = excluded.date,
+       amount_cents = excluded.amount_cents, merchant = excluded.merchant,
+       description = excluded.description, pending = excluded.pending,
+       plaid_primary = excluded.plaid_primary, plaid_detailed = excluded.plaid_detailed,
+       currency_code = CASE WHEN currency_source = 'you' THEN currency_code ELSE excluded.currency_code END,
+       currency_state = CASE WHEN currency_source = 'you' THEN currency_state ELSE excluded.currency_state END,
+       currency_confirmed_at = CASE WHEN currency_source = 'you' THEN currency_confirmed_at ELSE excluded.currency_confirmed_at END,
+       currency_source = CASE WHEN currency_source = 'you' THEN 'you' ELSE 'plaid' END
+     WHERE transactions.origin = 'bank'`,
+    t.transaction_id, t.account_id, t.date, toCents(t.amount),
+    t.merchant_name, t.name, t.pending ? 1 : 0,
+    t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null,
+    use, use === 'business' ? 1 : 0, cur.code, cur.state,
+  );
+}
+
+async function hasRow(db: LedgerDb, id: string) {
+  return !!(await db.get<{ x: number }>('SELECT 1 AS x FROM transactions WHERE transaction_id = ?', id));
+}
+
 /** fromStart re-downloads the bank's whole history (used to fill in Plaid categories for older rows). */
 export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = false): Promise<number> {
   return serialized(async () => {
@@ -939,41 +1010,58 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
       for (const a of latest.values()) await recordBalance(db, a, 'transactions_sync');
       const defaults = new Map((await db.all<{ account_id: string; default_use: AccountUse }>(
         'SELECT account_id, default_use FROM accounts WHERE item_id = ?', item_id)).map((a) => [a.account_id, a.default_use]));
+      await openRestoreWindows(db);
+      const windows = new Map((await db.all<{ account_id: string; until_date: string }>(
+        'SELECT account_id, until_date FROM continuity_windows WHERE closed_at IS NULL')).map((w) => [w.account_id, w.until_date]));
       for (const t of upserts) {
-        // A new row takes its account's default use; a known row keeps its use (1B.1).
-        const d = defaults.get(t.account_id) ?? 'ask';
-        const use: Use = d === 'ask' ? 'undecided' : d;
-        const cur = currencyOf(t);
-        await db.run(
-          `INSERT INTO transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending,
-                                     plaid_primary, plaid_detailed, use, use_source, is_business,
-                                     currency_code, currency_state, currency_source, currency_confirmed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'account', ?, ?, ?, 'plaid', datetime('now'))
-           ON CONFLICT(transaction_id) DO UPDATE SET date = excluded.date,
-             amount_cents = excluded.amount_cents, merchant = excluded.merchant,
-             description = excluded.description, pending = excluded.pending,
-             plaid_primary = excluded.plaid_primary, plaid_detailed = excluded.plaid_detailed,
-             currency_code = CASE WHEN currency_source = 'you' THEN currency_code ELSE excluded.currency_code END,
-             currency_state = CASE WHEN currency_source = 'you' THEN currency_state ELSE excluded.currency_state END,
-             currency_confirmed_at = CASE WHEN currency_source = 'you' THEN currency_confirmed_at ELSE excluded.currency_confirmed_at END,
-             currency_source = CASE WHEN currency_source = 'you' THEN 'you' ELSE 'plaid' END
-           WHERE transactions.origin = 'bank'`,
-          t.transaction_id, t.account_id, t.date, toCents(t.amount),
-          t.merchant_name, t.name, t.pending ? 1 : 0,
-          t.personal_finance_category?.primary ?? null, t.personal_finance_category?.detailed ?? null,
-          use, use === 'business' ? 1 : 0, cur.code, cur.state,
-        );
+        // 2A.1: a bank id already matched to a row in the books updates that row.
+        const matched = await matchedOld(db, t.transaction_id);
+        if (matched) {
+          await upsertBankRow(db, { ...t, transaction_id: matched }, defaults);
+          continue;
+        }
+        if (await hasRow(db, t.transaction_id)) {
+          await upsertBankRow(db, t, defaults);
+          if (windows.has(t.account_id)) await db.run('INSERT OR IGNORE INTO continuity_seen (transaction_id) VALUES (?)', t.transaction_id);
+          continue;
+        }
+        // A row the books don't have, dated inside an open window, is held until it's matched or you decide.
+        // The posted copy of a pending row the books already have is never held: its decisions carry over.
+        const until = windows.get(t.account_id);
+        const posts = t.pending_transaction_id ? await hasRow(db, (await matchedOld(db, t.pending_transaction_id)) ?? t.pending_transaction_id) : false;
+        if (await isIncoming(db, t.transaction_id) || (until && t.date <= until && !posts)) {
+          await holdIncoming(db, t);
+          continue;
+        }
+        await upsertBankRow(db, t, defaults);
       }
       // A pending charge that posts comes back with a new id: carry over what
       // you set on the pending one before Plaid's removal deletes it.
       for (const t of upserts) {
-        if (t.pending_transaction_id) await carryOver(db, t.pending_transaction_id, t.transaction_id);
+        if (!t.pending_transaction_id) continue;
+        const from = (await matchedOld(db, t.pending_transaction_id)) ?? t.pending_transaction_id;
+        const to = (await matchedOld(db, t.transaction_id)) ?? t.transaction_id;
+        if (await hasRow(db, to)) await carryOver(db, from, to);
       }
       for (const t of removed) {
+        if (await isIncoming(db, t.transaction_id)) {
+          await db.run('DELETE FROM incoming_transactions WHERE transaction_id = ?', t.transaction_id);
+          continue;
+        }
+        // A removal of a matched id removes the row it was matched to (2A.1).
+        const matched = await matchedOld(db, t.transaction_id);
+        const id = matched ?? t.transaction_id;
         // The copy you kept excluded loses the row it repeated: keep your decision,
         // but show its amount as at risk until you answer again (1A.3a).
-        await markOrphaned(db, t.transaction_id);
-        await db.run("DELETE FROM transactions WHERE transaction_id = ? AND origin = 'bank'", t.transaction_id);
+        await markOrphaned(db, id);
+        await db.run("DELETE FROM transactions WHERE transaction_id = ? AND origin = 'bank'", id);
+        if (matched) await db.run('DELETE FROM transaction_matches WHERE new_id = ?', t.transaction_id);
+      }
+      await matchIncoming(db);
+      // Once the bank says its history is complete, nothing more is held for this bank's accounts.
+      if (pages[pages.length - 1]?.transactions_update_status === 'HISTORICAL_UPDATE_COMPLETE') {
+        await db.run(`UPDATE continuity_windows SET closed_at = datetime('now')
+                       WHERE closed_at IS NULL AND account_id IN (SELECT account_id FROM accounts WHERE item_id = ?)`, item_id);
       }
       changes = upserts.length + removed.length;
       await recheckLinks(db);
@@ -1406,6 +1494,15 @@ async function upgradeToVersion7(db: LedgerDb) {
   });
 }
 
+/** iPhone only: version 8 (2A.1 continuity). New tables only; no existing row changes. */
+async function upgradeToVersion8(db: LedgerDb) {
+  await db.transaction(async () => {
+    await db.exec(SCHEMA_V8_TABLES);
+    const v = await db.get<{ user_version: number }>('PRAGMA user_version');
+    if ((v?.user_version ?? 0) < 8) await db.exec('PRAGMA user_version = 8');
+  });
+}
+
 export const MANUAL_INDEXES = `
 CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_entry_key ON transactions(entry_key) WHERE entry_key IS NOT NULL;`;
 
@@ -1419,6 +1516,7 @@ export async function prepareLedger(db: LedgerDb) {
   await upgradeToVersion5(db);
   await upgradeToVersion6(db);
   await upgradeToVersion7(db);
+  await upgradeToVersion8(db);
   await markDuplicates(db);
   await findTransfers(db);
   await findRefunds(db);
@@ -2493,6 +2591,8 @@ export type Pnl = {
    * this profile you haven't chosen since a merge (P1). Labelled apart from duplicates.
    */
   membership_risk: { income_cents: number; expense_cents: number; count: number };
+  /** The part of at_risk that is rows sent again after a restore, not matched or decided yet (2A.1). US dollars only. */
+  incoming_risk: { income_cents: number; expense_cents: number; count: number };
   /** The headline plus the at-risk amounts. */
   including_at_risk: { income_cents: number; expense_cents: number; net_cents: number };
   /** True while anything in the period could make the headline wrong. */
@@ -2503,6 +2603,8 @@ export type Pnl = {
     needs_decision: number; possible_transfers: number; unknown_currency: number; changed_links: number; undetermined: number;
     /** P1: rows on an account whose filter in this profile you haven't chosen since a merge. At risk, not counted. */
     membership_conflicts: number;
+    /** 2A.1: rows the bank sent again after a restore that aren't matched or decided yet. At risk, not counted. */
+    incoming: number;
   };
   /** Everything unresolved in the period, each row once, with separate income and expense amounts (1B.4). */
   open: OpenItem[];
@@ -2699,19 +2801,25 @@ export async function profitAndLoss(db: LedgerDb, ctx: ProfileContext, from: str
     changed_links: v('changed_links'),
     undetermined: openCount('undetermined'),
     membership_conflicts: v('membership'),
+    incoming: 0,
   };
+  const inc = await incomingRisk(db, ctx, from, to);
+  reasons.incoming = inc.count;
+  const riskIn = v('risk_income') + inc.income_cents;
+  const riskOut = v('risk_expense') + inc.expense_cents;
   return {
     income,
     expenses,
     income_cents,
     expense_cents,
     net_cents: income_cents - expense_cents,
-    at_risk: { income_cents: v('risk_income'), expense_cents: v('risk_expense'), count: v('risk_count') },
+    at_risk: { income_cents: riskIn, expense_cents: riskOut, count: v('risk_count') + inc.count },
     membership_risk: { income_cents: v('m_income'), expense_cents: v('m_expense'), count: v('m_count') },
+    incoming_risk: inc,
     including_at_risk: {
-      income_cents: income_cents + v('risk_income'),
-      expense_cents: expense_cents + v('risk_expense'),
-      net_cents: income_cents + v('risk_income') - expense_cents - v('risk_expense'),
+      income_cents: income_cents + riskIn,
+      expense_cents: expense_cents + riskOut,
+      net_cents: income_cents + riskIn - expense_cents - riskOut,
     },
     provisional: Object.values(reasons).some((n) => n > 0),
     provisional_reasons: reasons,
@@ -2743,6 +2851,7 @@ export function provisionalText(p: Pnl): string[] {
     ...n(r.unknown_currency, 'transaction whose currency isn’t checked', 'transactions whose currency isn’t checked'),
     ...n(r.undetermined, 'transfer whose type isn’t known', 'transfers whose type isn’t known'),
     ...n(r.membership_conflicts, 'transaction on an account whose filter you need to choose', 'transactions on an account whose filter you need to choose'),
+    ...n(r.incoming, 'transaction sent again after restoring, not decided', 'transactions sent again after restoring, not decided'),
     ...n(r.stale_banks, 'bank needs attention', 'banks need attention'),
   ];
 }
@@ -2838,10 +2947,14 @@ export async function reportCsv(db: LedgerDb, ctx: ProfileContext, from: string,
     ['Headline income', csvMoney(p.income_cents)],
     ['Headline expenses', csvMoney(p.expense_cents)],
     ['Headline net', csvMoney(p.net_cents)],
-    ['Possible duplicate income', csvMoney(p.at_risk.income_cents - p.membership_risk.income_cents)],
-    ['Possible duplicate expenses', csvMoney(p.at_risk.expense_cents - p.membership_risk.expense_cents)],
+    ['Possible duplicate income', csvMoney(p.at_risk.income_cents - p.membership_risk.income_cents - p.incoming_risk.income_cents)],
+    ['Possible duplicate expenses', csvMoney(p.at_risk.expense_cents - p.membership_risk.expense_cents - p.incoming_risk.expense_cents)],
     ['Income waiting for an account choice', csvMoney(p.membership_risk.income_cents)],
     ['Expenses waiting for an account choice', csvMoney(p.membership_risk.expense_cents)],
+    ...(p.incoming_risk.count ? [
+      ['Income sent again after restoring, not decided', csvMoney(p.incoming_risk.income_cents)],
+      ['Expenses sent again after restoring, not decided', csvMoney(p.incoming_risk.expense_cents)],
+    ] : []),
     ['Income including at-risk amounts', csvMoney(p.including_at_risk.income_cents)],
     ['Expenses including at-risk amounts', csvMoney(p.including_at_risk.expense_cents)],
     ['Provisional', p.provisional ? 'yes' : 'no'],
@@ -2868,7 +2981,18 @@ export async function reportCsv(db: LedgerDb, ctx: ProfileContext, from: string,
       csvText(r.source), csvText(r.dup), csvText(r.review ? 'yes' : 'no'), csvCents(r.risk_income), csvCents(r.risk_expense),
     ].join(',');
   });
-  return { csv: [...profileHeader(ctx), ...block, '', head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: rows.length };
+  // 2A.1: rows sent again after a restore and not decided yet. Never counted; their amounts are at risk.
+  for (const i of (await incomingRows(db, ctx)).filter((i) => i.date >= from && i.date <= to)) {
+    const usd = i.currency_code === 'USD' && !i.pending;
+    const account = i.account_name ?? 'Account';
+    body.push([
+      csvText(i.date), csvText(i.merchant), csvText(i.description), csvText(account), csvMoney(-i.amount_cents),
+      csvText(null), csvText(null), csvText('undecided'), csvText(i.pending ? 'yes' : 'no'),
+      csvText('no'), csvText('sent_again_after_restore'), csvCents(0), csvCents(0), csvText(i.currency_code), csvText(usd ? 'confirmed_usd' : 'unknown'),
+      csvText('incoming'), csvText('none'), csvText('yes'), csvCents(usd && i.amount_cents < 0 ? -i.amount_cents : 0), csvCents(usd && i.amount_cents > 0 ? i.amount_cents : 0),
+    ].join(','));
+  }
+  return { csv: [...profileHeader(ctx), ...block, '', head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: body.length };
 }
 
 /** CSV of the ledger rows a filter shows (the current list). */
@@ -4473,4 +4597,277 @@ export async function masterFigures(db: LedgerDb, ctx: ProfileContext, now: Date
     out.push([from, to, await profitAndLoss(db, ctx, from, to, now), await cashFlow(db, ctx, from, to)]);
   }
   return JSON.stringify(out);
+}
+
+// ---- 2A.1 · transaction continuity ---------------------------------------------------------
+//
+// After a restore the live cursor is left behind, so the first sync downloads everything again.
+// Rows that come back with ids the books already have simply update those rows. Rows with ids the
+// books don't have, dated on or before an account's last row plus 10 days, are held as incoming
+// and matched to the rows already there; a match is one-to-one or not made at all. What can't be
+// matched waits in Review, isn't counted, and keeps the period Provisional. (Reconnect uses the
+// same logic in 2A.)
+
+/** Days after an account's last row that still count as the overlap. */
+export const CONTINUITY_WINDOW_DAYS = 10;
+/** A likely match: same amount, dates at most this many days apart, and descriptions this similar. */
+export const LIKELY_MATCH_DAYS = 5;
+export const LIKELY_MATCH_SIMILARITY = 0.6;
+
+async function matchedOld(db: LedgerDb, new_id: string): Promise<string | null> {
+  return (await db.get<{ old_id: string }>('SELECT old_id FROM transaction_matches WHERE new_id = ?', new_id))?.old_id ?? null;
+}
+
+async function isIncoming(db: LedgerDb, id: string) {
+  return !!(await db.get<{ x: number }>('SELECT 1 AS x FROM incoming_transactions WHERE transaction_id = ?', id));
+}
+
+async function holdIncoming(db: LedgerDb, t: PlaidTransaction) {
+  await db.run(
+    `INSERT INTO incoming_transactions (transaction_id, account_id, date, amount_cents, merchant, description, pending, currency_code, row_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(transaction_id) DO UPDATE SET date = excluded.date, amount_cents = excluded.amount_cents, merchant = excluded.merchant,
+       description = excluded.description, pending = excluded.pending, currency_code = excluded.currency_code, row_json = excluded.row_json`,
+    t.transaction_id, t.account_id, t.date, toCents(t.amount), t.merchant_name, t.name, t.pending ? 1 : 0,
+    currencyOf(t).state === 'confirmed_usd' ? 'USD' : currencyOf(t).code, JSON.stringify(t));
+}
+
+/**
+ * After a restore, opens a window on every bank account with rows: up to its last row's date plus
+ * 10 days. Runs once per restore (the restore records when it happened).
+ */
+export async function openRestoreWindows(db: LedgerDb) {
+  const restored = (await db.get<{ value: string }>("SELECT value FROM ledger_meta WHERE key = 'restored_at'"))?.value;
+  if (!restored) return;
+  const done = (await db.get<{ value: string }>("SELECT value FROM ledger_meta WHERE key = 'continuity_restore'"))?.value;
+  if (done === restored) return;
+  await db.run('DELETE FROM continuity_seen');
+  await db.run(
+    `INSERT OR REPLACE INTO continuity_windows (account_id, until_date, reason, opened_at, closed_at, hidden_at)
+     SELECT t.account_id, date(MAX(t.date), '+${CONTINUITY_WINDOW_DAYS} days'), 'restore', datetime('now'), NULL, NULL
+       FROM transactions t JOIN accounts a ON a.account_id = t.account_id
+      WHERE t.origin = 'bank' AND a.source = 'bank'
+      GROUP BY t.account_id`);
+  await db.run("INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('continuity_restore', ?)", restored);
+}
+
+/** Lowercase words and numbers that aren't only digits, so card numbers and reference codes don't count. */
+export function matchWords(s: string | null): string {
+  return (s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 1 && !/^\d+$/.test(w)).join(' ');
+}
+
+/** How alike two bank descriptions are, 0 to 1: the same merchant is 1, otherwise letter pairs in common (Dice). */
+export function descriptionSimilarity(a: { merchant: string | null; description: string | null }, b: { merchant: string | null; description: string | null }): number {
+  const ma = matchWords(a.merchant);
+  const mb = matchWords(b.merchant);
+  if (ma && ma === mb) return 1;
+  const da = matchWords(a.description).replace(/ /g, '');
+  const dbs = matchWords(b.description).replace(/ /g, '');
+  if (!da || !dbs) return 0;
+  if (da === dbs) return 1;
+  const pairs = (x: string) => {
+    const m = new Map<string, number>();
+    for (let i = 0; i < x.length - 1; i++) m.set(x.slice(i, i + 2), (m.get(x.slice(i, i + 2)) ?? 0) + 1);
+    return m;
+  };
+  const pa = pairs(da);
+  const pb = pairs(dbs);
+  let common = 0;
+  for (const [k, n] of pa) common += Math.min(n, pb.get(k) ?? 0);
+  const total = da.length - 1 + dbs.length - 1;
+  return total > 0 ? (2 * common) / total : 0;
+}
+
+type ContinuityRow = { transaction_id: string; ledger_account_id: number | null; account_id: string; date: string; amount_cents: number; merchant: string | null; description: string | null };
+
+const dayGap = (a: string, b: string) => Math.abs(Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000));
+const sameLedgerAccount = (i: ContinuityRow, a: ContinuityRow) =>
+  i.ledger_account_id != null ? i.ledger_account_id === a.ledger_account_id : i.account_id === a.account_id;
+
+/** Exact: same account, date, amount and description. */
+export function exactMatch(i: ContinuityRow, a: ContinuityRow) {
+  return sameLedgerAccount(i, a) && i.date === a.date && i.amount_cents === a.amount_cents && (i.description ?? '') === (a.description ?? '');
+}
+/** Likely: same account and amount, dates within 5 days, descriptions similar enough. */
+export function likelyMatch(i: ContinuityRow, a: ContinuityRow) {
+  return sameLedgerAccount(i, a) && i.amount_cents === a.amount_cents && dayGap(i.date, a.date) <= LIKELY_MATCH_DAYS
+    && descriptionSimilarity(i, a) >= LIKELY_MATCH_SIMILARITY;
+}
+
+/**
+ * One-to-one pairs only. Rows that could match each other form groups; a group is matched only when it
+ * has as many incoming rows as rows in the books, and pairing both sides in date order gives a valid
+ * match every time. Anything else is left for you (several identical purchases with different counts).
+ */
+export function pairUp(incoming: ContinuityRow[], books: ContinuityRow[], edge: (i: ContinuityRow, a: ContinuityRow) => boolean): [ContinuityRow, ContinuityRow][] {
+  const adj = incoming.map((i) => books.map((a, k) => (edge(i, a) ? k : -1)).filter((k) => k >= 0));
+  const back = books.map(() => [] as number[]);
+  adj.forEach((ks, n) => ks.forEach((k) => back[k].push(n)));
+  const seenI = new Set<number>();
+  const out: [ContinuityRow, ContinuityRow][] = [];
+  for (let start = 0; start < incoming.length; start++) {
+    if (seenI.has(start) || !adj[start].length) continue;
+    const I = new Set<number>([start]);
+    const A = new Set<number>();
+    const queue = [start];
+    seenI.add(start);
+    while (queue.length) {
+      const n = queue.shift()!;
+      for (const k of adj[n]) {
+        if (A.has(k)) continue;
+        A.add(k);
+        for (const m of back[k]) if (!seenI.has(m)) { seenI.add(m); I.add(m); queue.push(m); }
+      }
+    }
+    if (I.size !== A.size) continue;
+    const order = (x: ContinuityRow, y: ContinuityRow) => (x.date < y.date ? -1 : x.date > y.date ? 1 : x.transaction_id < y.transaction_id ? -1 : 1);
+    const is = [...I].map((n) => incoming[n]).sort(order);
+    const as = [...A].map((k) => books[k]).sort(order);
+    if (is.every((i, n) => edge(i, as[n]))) is.forEach((i, n) => out.push([i, as[n]]));
+  }
+  return out;
+}
+
+/** Rows in the books an incoming row could be: inside a window, not sent again with their own id, not already matched. */
+function unclaimedSql(extra = '') {
+  return `SELECT t.transaction_id, a.ledger_account_id, t.account_id, t.date, t.amount_cents, t.merchant, t.description
+            FROM transactions t JOIN accounts a ON a.account_id = t.account_id
+            JOIN continuity_windows w ON w.account_id = t.account_id
+           WHERE t.origin = 'bank' AND t.date <= w.until_date
+             AND NOT EXISTS (SELECT 1 FROM continuity_seen s WHERE s.transaction_id = t.transaction_id)
+             AND NOT EXISTS (SELECT 1 FROM transaction_matches m WHERE m.old_id = t.transaction_id) ${extra}`;
+}
+
+async function applyMatch(db: LedgerDb, incoming_id: string, old_id: string, method: 'exact' | 'likely' | 'you') {
+  const row = await db.get<{ row_json: string }>('SELECT row_json FROM incoming_transactions WHERE transaction_id = ?', incoming_id);
+  if (!row) return;
+  const t = JSON.parse(row.row_json) as PlaidTransaction;
+  // The row in the books keeps its id and your decisions; the bank's own fields are updated. A decision
+  // that depended on a changed field asks again (1A.3, through markDuplicates and recheckLinks).
+  await upsertBankRow(db, { ...t, transaction_id: old_id }, new Map());
+  await db.run('INSERT OR REPLACE INTO transaction_matches (new_id, old_id, method, status) VALUES (?, ?, ?, \'matched\')', incoming_id, old_id, method);
+  await db.run('DELETE FROM incoming_transactions WHERE transaction_id = ?', incoming_id);
+}
+
+/** Matches held rows to rows already in the books: exact matches first, then likely ones. Returns how many matched. */
+export async function matchIncoming(db: LedgerDb): Promise<number> {
+  let matched = 0;
+  for (const [stage, edge] of [['exact', exactMatch], ['likely', likelyMatch]] as const) {
+    const incoming = await db.all<ContinuityRow>(
+      `SELECT i.transaction_id, a.ledger_account_id, i.account_id, i.date, i.amount_cents, i.merchant, i.description
+         FROM incoming_transactions i LEFT JOIN accounts a ON a.account_id = i.account_id`);
+    if (!incoming.length) break;
+    const books = await db.all<ContinuityRow>(unclaimedSql());
+    for (const [i, a] of pairUp(incoming, books, edge)) {
+      await applyMatch(db, i.transaction_id, a.transaction_id, stage);
+      matched++;
+    }
+  }
+  return matched;
+}
+
+export type IncomingCandidate = { transaction_id: string; date: string; amount_cents: number; merchant: string | null; description: string | null };
+export type IncomingRow = {
+  transaction_id: string; account_id: string; account_name: string | null; date: string; amount_cents: number;
+  merchant: string | null; description: string | null; pending: boolean; currency_code: string | null;
+  /** The nearest rows already in the books that it could be: same account and amount, closest dates first. */
+  candidates: IncomingCandidate[];
+};
+
+function incomingScope(ctx: ProfileContext): string {
+  if (ctx.kind === 'master') return '1';
+  const ids = ctx.members.map((m) => m.ledger_account_id).filter((n) => Number.isSafeInteger(n));
+  return ids.length ? `a.ledger_account_id IN (${ids.join(', ')})` : '0';
+}
+
+/** Held rows waiting for you, in this profile, oldest first. */
+export async function incomingRows(db: LedgerDb, ctx: ProfileContext): Promise<IncomingRow[]> {
+  if (!(await hasContinuity(db))) return [];
+  const rows = await db.all<Omit<IncomingRow, 'candidates' | 'pending'> & { pending: number; ledger_account_id: number | null }>(
+    `SELECT i.transaction_id, i.account_id, a.name AS account_name, a.ledger_account_id, i.date, i.amount_cents, i.merchant, i.description, i.pending, i.currency_code
+       FROM incoming_transactions i LEFT JOIN accounts a ON a.account_id = i.account_id
+      WHERE ${incomingScope(ctx)} ORDER BY i.date, i.transaction_id`);
+  const out: IncomingRow[] = [];
+  for (const r of rows) {
+    const candidates = await db.all<IncomingCandidate>(
+      `SELECT transaction_id, date, amount_cents, merchant, description FROM (${unclaimedSql()})
+        WHERE amount_cents = ? AND ${r.ledger_account_id == null ? 'account_id = ?' : 'ledger_account_id = ?'}
+        ORDER BY ABS(julianday(date) - julianday(?)), transaction_id LIMIT 3`,
+      r.amount_cents, r.ledger_account_id ?? r.account_id, r.date);
+    const { ledger_account_id: _l, ...rest } = r;
+    out.push({ ...rest, pending: !!r.pending, candidates });
+  }
+  return out;
+}
+
+export type IncomingChoice = { kind: 'new' } | { kind: 'same'; transaction_id: string };
+
+/** Your answer for a held row: it's new (it goes into the books), or it's one already there (it's matched to it). */
+export function decideIncoming(db: LedgerDb, incoming_id: string, choice: IncomingChoice): Promise<void> {
+  return serialized(async () => {
+    await db.transaction(async () => {
+      const row = await db.get<{ row_json: string; account_id: string }>('SELECT row_json, account_id FROM incoming_transactions WHERE transaction_id = ?', incoming_id);
+      if (!row) throw new Error('That transaction was already decided. Refresh and try again.');
+      if (choice.kind === 'same') {
+        const inc = await db.get<ContinuityRow>(
+          `SELECT i.transaction_id, a.ledger_account_id, i.account_id, i.date, i.amount_cents, i.merchant, i.description
+             FROM incoming_transactions i LEFT JOIN accounts a ON a.account_id = i.account_id WHERE i.transaction_id = ?`, incoming_id);
+        const old = await db.get<ContinuityRow>(`SELECT * FROM (${unclaimedSql()}) WHERE transaction_id = ?`, choice.transaction_id);
+        if (!inc || !old || !sameLedgerAccount(inc, old)) throw new Error('That transaction can’t be matched any more. Refresh and try again.');
+        await applyMatch(db, incoming_id, choice.transaction_id, 'you');
+      } else {
+        const t = JSON.parse(row.row_json) as PlaidTransaction;
+        const defaults = new Map((await db.all<{ account_id: string; default_use: AccountUse }>(
+          'SELECT account_id, default_use FROM accounts WHERE account_id = ?', t.account_id)).map((a) => [a.account_id, a.default_use]));
+        await upsertBankRow(db, t, defaults);
+        await db.run('DELETE FROM incoming_transactions WHERE transaction_id = ?', incoming_id);
+        // You said it's new, so no other held row can be matched to it.
+        await db.run('INSERT OR IGNORE INTO continuity_seen (transaction_id) VALUES (?)', t.transaction_id);
+        await applyRules(db, new Set([t.transaction_id]));
+        await applyPlaidCategories(db, new Set([t.transaction_id]));
+      }
+      await recheckLinks(db);
+      await markDuplicates(db);
+      await findTransfers(db);
+      await findRefunds(db);
+    });
+  });
+}
+
+export type NotReturnedRow = { transaction_id: string; account_id: string; account_name: string | null; date: string; amount_cents: number; description: string | null };
+
+/**
+ * Rows in the books the bank didn't send again after a restore, once it said its history was complete.
+ * They stay counted (they happened); this list is for information.
+ */
+export function notReturned(db: LedgerDb, ctx: ProfileContext): Promise<NotReturnedRow[]> {
+  return db.all<NotReturnedRow>(
+    `SELECT u.transaction_id, u.account_id, a.name AS account_name, u.date, u.amount_cents, u.description
+       FROM (${unclaimedSql("AND w.reason = 'restore' AND w.closed_at IS NOT NULL AND w.hidden_at IS NULL")}) u
+       JOIN accounts a ON a.account_id = u.account_id
+      WHERE ${incomingScope(ctx)} ORDER BY u.date, u.transaction_id`);
+}
+
+/** Hides the not-sent-again list (the rows themselves don't change). */
+export function hideNotReturned(db: LedgerDb): Promise<void> {
+  return serialized(async () => {
+    await db.run("UPDATE continuity_windows SET hidden_at = datetime('now') WHERE closed_at IS NOT NULL AND hidden_at IS NULL");
+  });
+}
+
+/** Books before ledger version 8 (a safety copy, or the Master check on version 7) have no held rows. */
+async function hasContinuity(db: LedgerDb) {
+  return !!(await db.get<{ x: number }>("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'incoming_transactions'"));
+}
+
+/** Held rows in a period, in a profile: not counted, at risk, income and expenses apart (US dollars only). */
+export async function incomingRisk(db: LedgerDb, ctx: ProfileContext, from: string, to: string) {
+  if (!(await hasContinuity(db))) return { income_cents: 0, expense_cents: 0, count: 0 };
+  const r = await db.get<{ income_cents: number | null; expense_cents: number | null; count: number | null }>(
+    `SELECT SUM(CASE WHEN i.currency_code = 'USD' AND i.amount_cents < 0 THEN -i.amount_cents ELSE 0 END) AS income_cents,
+            SUM(CASE WHEN i.currency_code = 'USD' AND i.amount_cents > 0 THEN i.amount_cents ELSE 0 END) AS expense_cents,
+            COUNT(*) AS count
+       FROM incoming_transactions i LEFT JOIN accounts a ON a.account_id = i.account_id
+      WHERE i.pending = 0 AND i.date >= ? AND i.date <= ? AND ${incomingScope(ctx)}`, from, to);
+  return { income_cents: r?.income_cents ?? 0, expense_cents: r?.expense_cents ?? 0, count: r?.count ?? 0 };
 }
