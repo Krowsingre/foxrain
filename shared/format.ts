@@ -25,13 +25,17 @@ export const COLORS = {
 } as const;
 
 /** Cents to "$1,234.56" with a real minus sign for negatives. */
-export const money = (cents: number) =>
-  `${cents < 0 ? '−' : ''}$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const money = (cents: number, currency?: string | null) => {
+  const n = (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // Another currency is shown with its code, never a dollar sign and never converted (audit C7).
+  if (currency && currency !== 'USD') return `${cents < 0 ? '−' : ''}${n} ${currency}`;
+  return `${cents < 0 ? '−' : ''}$${n}`;
+};
 
 /** A transaction amount as money in (+) or out (−). Plaid amounts are positive for money out. */
-export const signed = (amount_cents: number) => {
+export const signed = (amount_cents: number, currency?: string | null) => {
   const v = -amount_cents;
-  return `${v > 0 ? '+' : ''}${money(v)}`;
+  return `${v > 0 ? '+' : ''}${money(v, currency)}`;
 };
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -320,13 +324,19 @@ export const MANUAL_KIND_LABEL: Record<'cash' | 'bank' | 'card', string> = { cas
 
 /** "12.34", "$1,234.5" or "-3" as cents; null when it isn't an amount. */
 export function parseCents(text: string): number | null {
-  const t = text.replace(/[$,\s]/g, '');
-  if (!/^-?\d+(\.\d{0,2})?$/.test(t)) return null;
-  const neg = t.startsWith('-');
-  const [whole, frac = ''] = t.replace('-', '').split('.');
-  const cents = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
-  return neg ? -cents : cents;
+  // A whole amount only: optional minus and dollar sign, digits with optional comma grouping in threes,
+  // and up to two decimals after a point. "5,00", "5$2" and "5 0" are refused, never guessed (audit C1).
+  const m = /^(-)?\$?(-)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{0,2}))?$/.exec(text.trim());
+  if (!m || (m[1] && m[2])) return null;
+  const whole = m[3].replace(/,/g, '');
+  if (whole.length > 13) return null; // keeps cents a safe integer
+  const cents = Number(whole) * 100 + Number(((m[4] ?? '') + '00').slice(0, 2));
+  if (!Number.isSafeInteger(cents)) return null;
+  return m[1] || m[2] ? -cents : cents;
 }
 
 /** A fresh key for one entry form, so saving it twice adds one entry. */
 export const entryKey = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+
+/** What an amount box says when it can't read the text (audit C1). */
+export const AMOUNT_HELP = 'Enter an amount like 1,234.56.';

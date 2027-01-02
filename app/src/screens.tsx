@@ -14,7 +14,7 @@ import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
-  MANUAL_KIND_LABEL, entryKey, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText,
+  MANUAL_KIND_LABEL, entryKey, AMOUNT_HELP, isoDate, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -141,7 +141,7 @@ function TxnItem({ row, ctx, cats }: { row: TxnRow; ctx: Ctx; cats: Map<number, 
     : row.pending ? 'Pending' : row.use !== 'business' ? `${cat?.name ?? 'Uncategorized'} · ${USE_LABEL[row.use]}` : cat?.name ?? 'Uncategorized';
   const income = -row.amount_cents > 0;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${name}, ${signed(row.amount_cents)}, ${shortDate(row.date)}, ${status}`}
+    <Pressable accessibilityRole="button" accessibilityLabel={`${name}, ${signed(row.amount_cents, row.currency_code)}, ${shortDate(row.date)}, ${status}`}
       onPress={() => ctx.open(row)}
       style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 69, paddingVertical: 12, borderTopWidth: 1, borderTopColor: C.line }, pressed && { backgroundColor: '#f6f5ef' }]}>
       <Tile name={name} />
@@ -151,7 +151,7 @@ function TxnItem({ row, ctx, cats }: { row: TxnRow; ctx: Ctx; cats: Map<number, 
           {shortDate(row.date)} · {status}
         </Text>
       </View>
-      <Text style={[s.num, { fontSize: 15, fontWeight: '600', color: income ? C.green : C.ink }]}>{signed(row.amount_cents)}</Text>
+      <Text style={[s.num, { fontSize: 15, fontWeight: '600', color: income ? C.green : C.ink }]}>{signed(row.amount_cents, row.currency_code)}</Text>
     </Pressable>
   );
 }
@@ -353,7 +353,7 @@ export function ReviewPage({ ctx }: { ctx: Ctx }) {
           {legacy.map((l) => (
             <View key={l.transaction_id} style={[s.line, s.lineSep]}>
               <View style={{ flex: 1 }}>
-                <P>{merchantName(l)} {signed(l.amount_cents)}</P>
+                <P>{merchantName(l)} {signed(l.amount_cents, l.currency_code)}</P>
                 <P small>{shortDate(l.date)} · {l.duplicate_status === 'legacy_both_real' ? 'You kept both' : 'You confirmed a copy'}</P>
               </View>
               <Btn label="Confirm" onPress={() => setPairing(l)} />
@@ -421,11 +421,11 @@ function LegacySheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; onCl
     ctx.toast('Decision confirmed');
   });
   return (
-    <Sheet visible title={`${merchantName(row)} ${signed(row.amount_cents)}`} onClose={onClose}>
+    <Sheet visible title={`${merchantName(row)} ${signed(row.amount_cents, row.currency_code)}`} onClose={onClose}>
       <P small>{longDate(row.date)} · {accountLabel(row)}</P>
       <P quiet style={{ marginTop: 14 }}>{row.duplicate_status === 'legacy_both_real' ? 'You kept both.' : 'You confirmed this is a copy.'} Pair it with:</P>
       {candidates?.map((c) => (
-        <Btn key={c.transaction_id} label={`${merchantName(c)} ${signed(c.amount_cents)} · ${shortDate(c.date)} · ${accountLabel(c)}`} style={{ marginTop: 8 }} onPress={() => confirm(c.transaction_id)} />
+        <Btn key={c.transaction_id} label={`${merchantName(c)} ${signed(c.amount_cents, c.currency_code)} · ${shortDate(c.date)} · ${accountLabel(c)}`} style={{ marginTop: 8 }} onPress={() => confirm(c.transaction_id)} />
       ))}
       {candidates && candidates.length === 0 && <P small style={{ marginTop: 8 }}>No matching transaction today.</P>}
       {candidates && <Btn label="Confirm without a pair" style={{ marginTop: 10 }} onPress={() => confirm(null)} />}
@@ -447,7 +447,7 @@ function TransferList({ ctx }: { ctx: Ctx }) {
     <View style={s.box}>
       {links.map((l, i) => (
         <View key={l.id} style={[{ paddingVertical: 14, gap: 8 }, i > 0 && s.lineSep]}>
-          <P>{merchantName(l.out)} {signed(l.out.amount_cents)}{l.in ? ` → ${merchantName(l.in)} ${signed(l.in.amount_cents)}` : ''}</P>
+          <P>{merchantName(l.out)} {signed(l.out.amount_cents, l.out.currency_code)}{l.in ? ` → ${merchantName(l.in)} ${signed(l.in.amount_cents, l.in.currency_code)}` : ''}</P>
           <P small>
             {shortDate(l.out.date)} {accountLabel(l.out)}{l.in ? ` → ${shortDate(l.in.date)} ${accountLabel(l.in)}` : ''}
             {l.status === 'needs_review' ? ' · Changed by the bank' : l.ambiguous ? ' · More than one match' : ''}
@@ -483,7 +483,7 @@ function RefundList({ ctx }: { ctx: Ctx }) {
     <View style={s.box}>
       {links.map((l, i) => (
         <View key={l.id} style={[{ paddingVertical: 14, gap: 8 }, i > 0 && s.lineSep]}>
-          <P>{merchantName(l.refund)} {signed(l.refund.amount_cents)}{l.purchase ? ` · refund of ${signed(l.purchase.amount_cents)} on ${shortDate(l.purchase.date)}${l.purchase_category ? ` (${l.purchase_category})` : ''}` : ''}</P>
+          <P>{merchantName(l.refund)} {signed(l.refund.amount_cents, l.refund.currency_code)}{l.purchase ? ` · refund of ${signed(l.purchase.amount_cents, l.purchase.currency_code)} on ${shortDate(l.purchase.date)}${l.purchase_category ? ` (${l.purchase_category})` : ''}` : ''}</P>
           <P small>
             {shortDate(l.refund.date)} · {accountLabel(l.refund)}{l.reason ? ` · ${REFUND_REASON[l.reason]}` : ''}{l.later_month ? ` · Reduces ${monthLabel(l.later_month)}` : ''}
           </P>
@@ -524,7 +524,7 @@ function StatementSheet({ ctx, item, onClose }: { ctx: Ctx; item: HistoryItem | 
   );
   const check = () => ctx.run('', async () => {
     const [opening, closing, moneyIn, moneyOut] = [f.opening, f.closing, f.in, f.out].map(parseCents);
-    if ([opening, closing, moneyIn, moneyOut].some((v) => v == null)) throw new Error('Enter each amount in dollars and cents.');
+    if ([opening, closing, moneyIn, moneyOut].some((v) => v == null)) throw new Error(AMOUNT_HELP);
     const count = f.count.trim() ? Number(f.count) : null;
     if (count != null && !Number.isInteger(count)) throw new Error('Enter the number of transactions as a whole number.');
     const r = await books.checkStatement({ ledger_account_id: item.ledger_account_id, from, to, opening_cents: opening!, closing_cents: closing!,
@@ -819,7 +819,7 @@ function CategoryEditSheet({ ctx, category, onClose }: { ctx: Ctx; category: Cat
     if (name.trim() !== category.name) await books.renameCategory(category.id, name);
     if (flexible) {
       const cents = parseCents(protectedText);
-      if (cents == null || cents < 0) throw new Error('Enter the protected amount in dollars and cents.');
+      if (cents == null || cents < 0) throw new Error(`Protected each month: ${AMOUNT_HELP}`);
       if (category.flexibility_source !== 'you' || flex !== category.flexibility || cents !== category.protected_cents) {
         await books.setCategoryFlexibility(category.id, flex, cents);
       }
@@ -956,9 +956,9 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
                 <Text style={s.h3}>{a.name}</Text>
                 <P small>
                   {MANUAL_KIND_LABEL[a.kind]}{a.currency_code !== 'USD' ? ` · ${a.currency_code}` : ''} · {a.transactions} {a.transactions === 1 ? 'transaction' : 'transactions'}
-                  {a.balance_cents != null ? ` · Balance ${money(a.balance_cents)}` : ''}
+                  {a.balance_cents != null ? ` · Balance ${money(a.balance_cents, a.currency_code)}` : ''}
                 </P>
-                {a.opening_balance_cents != null && <P small>Opening balance {money(a.opening_balance_cents)} on {longDate(a.opening_balance_date!)}</P>}
+                {a.opening_balance_cents != null && <P small>Opening balance {money(a.opening_balance_cents, a.currency_code)} on {longDate(a.opening_balance_date!)}</P>}
                 <P small>Never synced</P>
               </View>
               <Choice<AccountUse> label={`New transactions on ${a.name}`} value={a.default_use}
@@ -987,11 +987,11 @@ function ManualAccountSheet({ ctx, account, onClose }: { ctx: Ctx; account: Manu
   const [kind, setKind] = useState<ManualAccountKind>(account?.kind ?? 'cash');
   const [currency, setCurrency] = useState(account?.currency_code ?? 'USD');
   const [opening, setOpening] = useState(account?.opening_balance_cents != null ? (account.opening_balance_cents / 100).toFixed(2) : '');
-  const [openingDate, setOpeningDate] = useState(account?.opening_balance_date ?? new Date().toISOString().slice(0, 10));
+  const [openingDate, setOpeningDate] = useState(account?.opening_balance_date ?? isoDate(new Date()));
   const [use, setUse] = useState<AccountUse>(account?.default_use ?? 'ask');
   const save = () => ctx.run('', async () => {
     const cents = opening.trim() === '' ? null : parseCents(opening);
-    if (opening.trim() !== '' && cents == null) throw new Error('Opening balance is not an amount.');
+    if (opening.trim() !== '' && cents == null) throw new Error(`Opening balance: ${AMOUNT_HELP}`);
     const input = { name, kind, currency_code: currency, opening_balance_cents: cents, opening_balance_date: cents == null ? null : openingDate, default_use: use };
     if (account) await books.updateManualAccount(account.account_id, input);
     else await books.addManualAccount(input);
@@ -1041,7 +1041,7 @@ function EntrySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClose: 
     if (!open) return;
     setKey(entryKey());
     setDirection('out');
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(isoDate(new Date()));
     setAmount('');
     setDescription('');
     setCategory(null);
@@ -1061,7 +1061,8 @@ function EntrySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClose: 
   }
   const save = () => ctx.run('', async () => {
     const cents = parseCents(amount);
-    if (cents == null || cents <= 0) throw new Error('Amount must be more than 0.');
+    if (cents == null) throw new Error(AMOUNT_HELP);
+    if (cents <= 0) throw new Error('Amount must be more than 0.');
     await books.addManualEntry({
       entry_key: key, account_id: account, date, amount_cents: cents, direction, description,
       category_id: other ? null : category, use: use || undefined, note: note || null, transfer_account_id: other || null,
@@ -1103,7 +1104,8 @@ function EntryEditSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose:
   const [description, setDescription] = useState(row.description ?? '');
   const save = () => ctx.run('', async () => {
     const cents = parseCents(amount);
-    if (cents == null || cents <= 0) throw new Error('Amount must be more than 0.');
+    if (cents == null) throw new Error(AMOUNT_HELP);
+    if (cents <= 0) throw new Error('Amount must be more than 0.');
     await books.updateManualEntry(row.transaction_id, { date, amount_cents: cents, direction, description });
     onClose();
     await ctx.refresh();
@@ -1263,7 +1265,7 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
 
   return (
     <Sheet visible title={name} onClose={onClose}>
-      <Text style={[s.h2, s.num, { fontSize: 27 }, -row.amount_cents > 0 && { color: C.green }]}>{signed(row.amount_cents)}</Text>
+      <Text style={[s.h2, s.num, { fontSize: 27 }, -row.amount_cents > 0 && { color: C.green }]}>{signed(row.amount_cents, row.currency_code)}</Text>
       <P small style={{ marginTop: 4 }}>{detail(row)}</P>
       {row.description && row.description !== name && <P small>{row.description}</P>}
       {dup && (
@@ -1353,7 +1355,7 @@ export function PrefsSheet({ ctx, open, onClose, version }: { ctx: Ctx; open: bo
       <Text style={[s.h3, { marginTop: 22 }]}>Confirmed duplicates</Text>
       {dups.length === 0 && <P small>None</P>}
       {dups.map((d) => (
-        <Btn key={d.transaction_id} label={`${merchantName(d)} ${signed(d.amount_cents)} · ${shortDate(d.date)}`} style={{ marginTop: 8 }}
+        <Btn key={d.transaction_id} label={`${merchantName(d)} ${signed(d.amount_cents, d.currency_code)} · ${shortDate(d.date)}`} style={{ marginTop: 8 }}
           onPress={() => { onClose(); ctx.open(d); }} />
       ))}
       <Text style={[s.h3, { marginTop: 22 }]}>About</Text>

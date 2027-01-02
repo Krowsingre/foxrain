@@ -4,7 +4,7 @@ import type {
   FlowType, Flexibility, CategoryScope, HistoryItem, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
 } from '../../../../shared/ledger';
 import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -492,7 +492,7 @@ function TxnTable({ ctx, rows, total, more, sort, setSort, emptyText }: {
               )}
             </span>
             <span className="account">{accountLabel(r)}</span>
-            <span className={`am ${v > 0 ? 'plus' : ''}`}>{signed(r.amount_cents)}</span>
+            <span className={`am ${v > 0 ? 'plus' : ''}`}>{signed(r.amount_cents, r.currency_code)}</span>
           </button>
         );
       })}
@@ -815,7 +815,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
 
   return (
     <Dialog title={name} onClose={onClose} wide={dup}>
-      <h2 className={`amount ${-row.amount_cents > 0 ? 'plus' : ''}`}>{signed(row.amount_cents)}</h2>
+      <h2 className={`amount ${-row.amount_cents > 0 ? 'plus' : ''}`}>{signed(row.amount_cents, row.currency_code)}</h2>
       <small>{detail(row)}</small>
       {row.description && row.description !== name && <small>{row.description}</small>}
       {dup && (
@@ -831,7 +831,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
                     <small>{longDate(t.date)}</small>
                     <small>{accountLabel(t)}{t.institution_name ? ` · ${t.institution_name}` : ''}</small>
                     <small>{t.category_id == null ? 'Uncategorized' : cats.get(t.category_id)} · {USE_LABEL[t.use]}</small>
-                    <small>{t.pending ? 'Pending' : 'Posted'} · {signed(t.amount_cents)}</small>
+                    <small>{t.pending ? 'Pending' : 'Posted'} · {signed(t.amount_cents, t.currency_code)}</small>
                   </div>
                 );
               })}
@@ -986,7 +986,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
                 {legacy.map((r) => (
                   <div key={r.transaction_id} className="line">
                     <div>
-                      {merchantName(r)} {signed(r.amount_cents)}
+                      {merchantName(r)} {signed(r.amount_cents, r.currency_code)}
                       <small>{shortDate(r.date)} · {r.duplicate_status === 'legacy_both_real' ? 'You kept both' : 'You confirmed a copy'}</small>
                     </div>
                     <button className="btn" onClick={() => setPairing(r)}>Confirm</button>
@@ -1019,12 +1019,12 @@ function LegacyDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: (
     }
   };
   return (
-    <Dialog title={`${merchantName(row)} ${signed(row.amount_cents)}`} onClose={onClose}>
+    <Dialog title={`${merchantName(row)} ${signed(row.amount_cents, row.currency_code)}`} onClose={onClose}>
       <small>{longDate(row.date)} · {accountLabel(row)}</small>
       <p className="quiet sub">{row.duplicate_status === 'legacy_both_real' ? 'You kept both.' : 'You confirmed this is a copy.'} Pair it with:</p>
       {candidates?.map((c) => (
         <button key={c.transaction_id} className="btn wide" onClick={() => confirm(c.transaction_id)}>
-          {merchantName(c)} {signed(c.amount_cents)} · {shortDate(c.date)} · {accountLabel(c)}
+          {merchantName(c)} {signed(c.amount_cents, c.currency_code)} · {shortDate(c.date)} · {accountLabel(c)}
         </button>
       ))}
       {candidates && candidates.length === 0 && <p className="quiet">No matching transaction today.</p>}
@@ -1055,7 +1055,7 @@ function TransferList({ ctx }: { ctx: Ctx }) {
       {links.map((l) => (
         <div key={l.id} className="line">
           <div>
-            {merchantName(l.out)} {signed(l.out.amount_cents)} → {l.in ? `${merchantName(l.in)} ${signed(l.in.amount_cents)}` : ''}
+            {merchantName(l.out)} {signed(l.out.amount_cents, l.out.currency_code)} → {l.in ? `${merchantName(l.in)} ${signed(l.in.amount_cents, l.in.currency_code)}` : ''}
             <small>
               {shortDate(l.out.date)} {accountLabel(l.out)}{l.in ? ` → ${shortDate(l.in.date)} ${accountLabel(l.in)}` : ''}
               {l.status === 'needs_review' ? ' · Changed by the bank' : l.ambiguous ? ' · More than one match' : ''}
@@ -1100,8 +1100,8 @@ function RefundList({ ctx }: { ctx: Ctx }) {
       {links.map((l) => (
         <div key={l.id} className="line">
           <div>
-            {merchantName(l.refund)} {signed(l.refund.amount_cents)}
-            {l.purchase && <> · refund of {signed(l.purchase.amount_cents)} on {shortDate(l.purchase.date)}{l.purchase_category ? ` (${l.purchase_category})` : ''}</>}
+            {merchantName(l.refund)} {signed(l.refund.amount_cents, l.refund.currency_code)}
+            {l.purchase && <> · refund of {signed(l.purchase.amount_cents, l.purchase.currency_code)} on {shortDate(l.purchase.date)}{l.purchase_category ? ` (${l.purchase_category})` : ''}</>}
             <small>
               {shortDate(l.refund.date)} · {accountLabel(l.refund)}
               {l.reason ? ` · ${REFUND_REASON[l.reason]}` : ''}
@@ -1130,7 +1130,7 @@ function StatementDialog({ ctx, item, onClose }: { ctx: Ctx; item: HistoryItem; 
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   const check = async () => {
     const [opening, closing, moneyIn, moneyOut] = [f.opening, f.closing, f.in, f.out].map(parseCents);
-    if ([opening, closing, moneyIn, moneyOut].some((v) => v == null)) return ctx.toast('Enter each amount in dollars and cents');
+    if ([opening, closing, moneyIn, moneyOut].some((v) => v == null)) return ctx.toast(AMOUNT_HELP);
     const count = f.count.trim() ? Number(f.count) : null;
     if (count != null && !Number.isInteger(count)) return ctx.toast('Enter the number of transactions as a whole number');
     try {
@@ -1512,7 +1512,7 @@ function CategoryEditDialog({ ctx, category, onClose }: { ctx: Ctx; category: Ca
     if (name.trim() !== category.name) await fx.renameCategory(category.id, name);
     if (flexible) {
       const cents = parseCents(protectedText);
-      if (cents == null || cents < 0) throw new Error('Enter the protected amount in dollars and cents.');
+      if (cents == null || cents < 0) throw new Error(`Protected each month: ${AMOUNT_HELP}`);
       if (category.flexibility_source !== 'you' || flex !== category.flexibility || cents !== category.protected_cents) {
         await fx.setCategoryFlexibility(category.id, flex, cents);
       }
@@ -1663,9 +1663,9 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
                 <strong>{a.name}</strong>
                 <small>
                   {MANUAL_KIND_LABEL[a.kind]}{a.currency_code !== 'USD' ? ` · ${a.currency_code}` : ''} · {a.transactions} transaction{a.transactions === 1 ? '' : 's'}
-                  {a.balance_cents != null ? ` · Balance ${money(a.balance_cents)}` : ''}
+                  {a.balance_cents != null ? ` · Balance ${money(a.balance_cents, a.currency_code)}` : ''}
                 </small>
-                {a.opening_balance_cents != null && <small>Opening balance {money(a.opening_balance_cents)} on {longDate(a.opening_balance_date!)}</small>}
+                {a.opening_balance_cents != null && <small>Opening balance {money(a.opening_balance_cents, a.currency_code)} on {longDate(a.opening_balance_date!)}</small>}
                 <small>Never synced</small>
                 <div className="account-use">
                   <span>{a.name}</span>
@@ -1745,7 +1745,7 @@ function ManualAccountDialog({ ctx, account, onClose }: { ctx: Ctx; account: Man
   const [use, setUse] = useState<AccountUse>(account?.default_use ?? 'ask');
   const save = async () => {
     const cents = opening.trim() === '' ? null : parseCents(opening);
-    if (opening.trim() !== '' && cents == null) return ctx.toast('Opening balance is not an amount.');
+    if (opening.trim() !== '' && cents == null) return ctx.toast(`Opening balance: ${AMOUNT_HELP}`);
     const input = { name, kind, currency_code: currency, opening_balance_cents: cents, opening_balance_date: cents == null ? null : openingDate, default_use: use };
     try {
       if (account) await fx.updateManualAccount(account.account_id, input);
@@ -1817,7 +1817,8 @@ function EntryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   }
   const save = async () => {
     const cents = parseCents(amount);
-    if (cents == null || cents <= 0) return ctx.toast('Amount must be more than 0.');
+    if (cents == null) return ctx.toast(AMOUNT_HELP);
+    if (cents <= 0) return ctx.toast('Amount must be more than 0.');
     try {
       await fx.addManualEntry({
         entry_key: key, account_id: account, date, amount_cents: cents, direction, description,
@@ -1878,7 +1879,8 @@ function EntryEditDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose
   const [description, setDescription] = useState(row.description ?? '');
   const save = async () => {
     const cents = parseCents(amount);
-    if (cents == null || cents <= 0) return ctx.toast('Amount must be more than 0.');
+    if (cents == null) return ctx.toast(AMOUNT_HELP);
+    if (cents <= 0) return ctx.toast('Amount must be more than 0.');
     try {
       await fx.updateManualEntry(row.transaction_id, { date, amount_cents: cents, direction, description });
       onClose();
@@ -2048,7 +2050,7 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
                 ctx.open(r);
               }}
             >
-              {merchantName(r)} {signed(r.amount_cents)} · {shortDate(r.date)}
+              {merchantName(r)} {signed(r.amount_cents, r.currency_code)} · {shortDate(r.date)}
             </button>
           ))}
         </>
