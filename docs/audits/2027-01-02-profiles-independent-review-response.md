@@ -96,6 +96,6 @@ Fix (desktop 0.13.2):
 - If the copy is unknown, missing or changed, nothing is compared or replaced. The live books are kept, the check stays pending, and the books open read-only ("could not confirm your last upgrade").
 - The flagged copy is passed to the runner's pruning as `keep` while the check is pending.
 
-Tests: the review's three cases (current copy removed; an older copy sorting last; current copy changed after it was verified), each reopened twice. Also: the flag names a real copy with a 64-character digest; an unknown copy keeps the books read-only; and the earlier valid mismatch test still puts back the right copy. 315 tests pass on the encrypted driver.
+Tests: the review's three cases (current copy removed; an older copy sorting last; current copy changed after it was verified), each reopened twice. Also: the flag names a real copy with a 64-character digest; an unknown copy keeps the books read-only; and the earlier valid mismatch test still puts back the right copy. 310 tests pass on the encrypted driver.
 
 Gaps: as before, no real Windows install, no live bank and no personal books.
