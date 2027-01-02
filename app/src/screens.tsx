@@ -1337,13 +1337,14 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
   const [editing, setEditing] = useState(false);
-  const [fieldsSaved, setFieldsSaved] = useState(false);
+  // What is already in the books: the row as opened, then whatever a save that stopped at a stale rule wrote.
+  const [saved, setSaved] = useState<{ category: number | null; use: Use; flow: FlowType | ''; note: string } | null>(null);
   const ruleText = row ? row.merchant || row.description || merchantName(row) : '';
   const ruleOn = !!row && makeRule && category !== row.category_id && category != null;
   const rule = useRulePreview(ruleText, category, row?.transaction_id ?? null, ruleOn);
   useEffect(() => {
     if (!row) return;
-    setFieldsSaved(false);
+    setSaved({ category: row.category_id, use: row.use, flow: row.flow_type_source === 'you' ? row.flow_type : '', note: row.note ?? '' });
     setEditing(false);
     setCategory(row.category_id);
     setUse(row.use);
@@ -1364,18 +1365,17 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
   const suggested = row.scope_question ? scopeSuggestion(row, ctx.categories) : null;
 
   const saveFields = async () => {
-    if (!fieldsSaved) {
-      // Use first: the category you pick is checked against the use you pick (F4).
-      if (use !== row.use) await books.setUse(row.transaction_id, use);
-      if (category !== row.category_id) await books.setCategory(row.transaction_id, category);
-      if (flow !== (row.flow_type_source === 'you' ? row.flow_type : '')) await books.setFlowType(row.transaction_id, flow || null);
-      if (note !== (row.note ?? '')) await books.setNote(row.transaction_id, note);
-    }
+    const was = saved ?? { category: row.category_id, use: row.use, flow: row.flow_type_source === 'you' ? row.flow_type : '', note: row.note ?? '' };
+    // Use first: the category you pick is checked against the use you pick (F4).
+    if (use !== was.use) await books.setUse(row.transaction_id, use);
+    if (category !== was.category) await books.setCategory(row.transaction_id, category);
+    if (flow !== was.flow) await books.setFlowType(row.transaction_id, flow || null);
+    if (note !== was.note) await books.setNote(row.transaction_id, note);
+    setSaved({ category, use, flow, note });
     if (makeRule && changedCategory) {
       const r = await books.saveRule(ruleText, category!, rule.preview?.token ?? '', row.transaction_id);
       if (!r.saved) {
         // The other changes are in; only the rule waits for a second Save with the new count.
-        setFieldsSaved(true);
         rule.setPreview(r.preview);
         ctx.toast(RULE_CHANGED_AFTER_SAVE);
         return 'stale' as const;

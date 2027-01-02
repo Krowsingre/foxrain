@@ -839,22 +839,21 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   const suggested = row.scope_question ? scopeSuggestion(row, ctx.categories) : null;
   const ruleText = row.merchant || row.description || name;
   const rule = useRulePreview(ruleText, category, row.transaction_id, makeRule && changedCategory);
-  const [fieldsSaved, setFieldsSaved] = useState(false);
+  // What is already in the books: the row as opened, then whatever a save that stopped at a stale rule wrote.
+  const [saved, setSaved] = useState({ category: row.category_id, use: row.use, flow: row.flow_type_source === 'you' ? row.flow_type : '' as FlowType | '', note: row.note ?? '' });
   const [ruleError, setRuleError] = useState('');
 
   const saveFields = async () => {
-    if (!fieldsSaved) {
-      // Use first: the category you pick is checked against the use you pick (F4).
-      if (use !== row.use) await fx.setUse(row.transaction_id, use);
-      if (category !== row.category_id) await fx.setCategory(row.transaction_id, category);
-      if (flow !== (row.flow_type_source === 'you' ? row.flow_type : '')) await fx.setFlowType(row.transaction_id, flow || null);
-      if (note !== (row.note ?? '')) await fx.setNote(row.transaction_id, note);
-    }
+    // Use first: the category you pick is checked against the use you pick (F4).
+    if (use !== saved.use) await fx.setUse(row.transaction_id, use);
+    if (category !== saved.category) await fx.setCategory(row.transaction_id, category);
+    if (flow !== saved.flow) await fx.setFlowType(row.transaction_id, flow || null);
+    if (note !== saved.note) await fx.setNote(row.transaction_id, note);
+    setSaved({ category, use, flow, note });
     if (makeRule && changedCategory) {
       const r = await fx.saveRule(ruleText, category!, rule.preview.token, row.transaction_id);
       if (!r.saved) {
         // The other changes are in; only the rule waits for a second Save with the new count.
-        setFieldsSaved(true);
         rule.setPreview(r.preview);
         setRuleError(RULE_CHANGED_AFTER_SAVE);
         return 'stale' as const;

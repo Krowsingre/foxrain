@@ -57,10 +57,10 @@ Harness: the built renderer in Chromium with the real ledger behind it.
 
 - New rule "Shop" → Supplies showed "Apply to 1 uncategorized entry". The matching row was then categorized behind the dialog, and Save showed "The matches changed…" with "Apply to 0 uncategorized entries". No rule was added. The second Save added it. Screenshot: `profiles-walk/13-rule-matches-changed.png`. **Reproduced**.
 - A transaction's detail, with a new category and **Always put "Shop" in Supplies**, showed "Also fills 0 other uncategorized entries" (the other Shop row was already categorized), and Save closed the dialog. Screenshot: `profiles-walk/14-rule-shortcut-count.png`. **Reproduced**.
+- A transaction's detail with a stale rule: Save showed "Changes saved. The rule's matches changed…", and the dialog stayed open. A note typed afterwards and a second Save were both saved, the rule was added, and the dialog closed. Screenshot: `profiles-walk/15-rule-stale-then-edit.png`. **Reproduced**. This checks Codex's finding on PR 33: a later edit was skipped after a stale save. It is fixed on both apps by comparing each field with what was last saved, not with the row as opened.
 - No page errors.
 
 ## 6. Gaps
 
 - The iPhone screens are typechecked only, not run on a phone.
-- A walk of a stale shortcut save wasn't done. It is covered by the ledger test and uses the same save call as the walked dialog.
 - No real Windows install, live bank, or embre's own books.
