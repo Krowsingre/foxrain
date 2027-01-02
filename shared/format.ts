@@ -58,6 +58,8 @@ export const signed = (amount_cents: number, currency?: string | null) => {
 };
 /** A cash flow figure (money in is positive): + for in, − for out. */
 export const flowSigned = (cents: number) => signed(-cents);
+/** Cash change, or why a profile with a shared account has none (P2). */
+export const cashChangeText = (cents: number | null) => (cents == null ? 'Includes a shared account' : flowSigned(cents));
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const parse = (iso: string) => {

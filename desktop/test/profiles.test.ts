@@ -254,6 +254,8 @@ test('P1: merge with conflicting filters is provisional: rows at risk, not count
   const pnl = await L.profitAndLoss(db, ctx, ...DEC, NOW);
   assert.equal(pnl.expense_cents, 0);
   assert.equal(pnl.provisional_reasons.membership_conflicts, 2, 'both rows on the account');
+  // Codex on PR 31: the business row left out by the conflict is at risk in the P&L too, not lost.
+  assert.deepEqual([pnl.at_risk.count, pnl.at_risk.expense_cents, pnl.including_at_risk.expense_cents], [1, 2500, 2500]);
   assert.equal((await L.profileBalance(db, ctx)).reason, 'shared_account');
   // Choosing resolves it.
   await L.setProfileAccount(db, p, await lid(db, 'A'), 'business');
@@ -664,4 +666,42 @@ test('walk: cash flow shows money in as +, and long history gaps as runs', () =>
   assert.equal(historyTileText({ incomplete_months: ['2026-12'] } as never), 'Incomplete December 2026');
   assert.equal(historyTileText({ incomplete_months: months } as never), `Incomplete: ${months.length} months`);
   assert.equal(historyTileText({ incomplete_months: [] } as never), 'Complete');
+});
+
+// ---- Codex review of PR 31 ---------------------------------------------------------------
+
+test('review: a profile with a filtered account has no cash change of its own, like its balance', async () => {
+  const { db, business, close } = await mixed();
+  const cf = await L.cashFlow(db, await ctxOf(db, business), ...DEC);
+  assert.equal(cf.cash_change_cents, null, 'the card is Business only: no cash of its own');
+  const solo = await L.addProfile(db, 'Checking only');
+  await L.setProfileAccount(db, solo, await lid(db, 'chk'), 'all');
+  assert.equal((await L.cashFlow(db, await ctxOf(db, solo), ...DEC)).cash_change_cents, 98000, '+$1,000 in, $20 out');
+  await L.setProfileAccount(db, solo, await lid(db, 'chk'), 'business');
+  assert.equal((await L.cashFlow(db, await ctxOf(db, solo), ...DEC)).cash_change_cents, null, 'Business only on checking: no partial figure');
+  const m = await L.cashFlow(db, await L.profileContext(db, (await L.profiles(db)).find((p) => p.kind === 'master')!.id), ...DEC);
+  assert.equal(m.cash_change_cents, 98000, 'Master: every depository movement');
+  close();
+});
+
+test('review: removing an account after a merge stays removed when the merge is undone', async () => {
+  const { db, p, close } = await twoCopies();
+  await L.setProfileAccount(db, p, await lid(db, 'A'), 'all');
+  await L.decideAccounts(db, 'A', 'B', 'same');
+  await L.setProfileAccount(db, p, await lid(db, 'A'), null);
+  const preview = await L.accountSplitPreview(db, 'A', 'B');
+  assert.deepEqual([preview.restored.length, preview.choose.length], [0, 0], 'the removal is a change made after the merge');
+  await L.decideAccounts(db, 'A', 'B', 'different');
+  assert.deepEqual((await ctxOf(db, p)).members, [], 'the profile stays empty');
+  close();
+});
+
+test('review: whole-ledger reference figures appear only in Master', async () => {
+  const { db, s, business, close } = await mixed();
+  s.prepare("UPDATE transactions SET currency_state = 'unknown' WHERE transaction_id = 'inc'").run();
+  s.prepare("INSERT INTO report_reference (period, income_cents, expense_cents, net_cents, app_version) VALUES ('2026-12', 500000, 1000, 499000, '0.8.2')").run();
+  const master = (await L.profiles(db)).find((p) => p.kind === 'master')!.id;
+  assert.equal((await L.profitAndLoss(db, await L.profileContext(db, master), ...DEC, NOW)).reference?.income_cents, 500000);
+  assert.equal((await L.profitAndLoss(db, await ctxOf(db, business), ...DEC, NOW)).reference, null, 'taken across every account, so not this profile');
+  close();
 });

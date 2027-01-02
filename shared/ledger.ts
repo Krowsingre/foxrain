@@ -2491,7 +2491,8 @@ export type CashFlow = {
   /** P5: card payments made from an account outside the set ("Paid from outside this profile"). Not counted. */
   paid_from_outside_cents: number;
   /** Every posted row on the set's depository accounts. Card accounts are left out: their balance is money owed. */
-  cash_change_cents: number;
+  /** Null when the profile has a filtered or provisional member: like its balance (P2), it has no cash of its own. */
+  cash_change_cents: number | null;
   /** Counted rows whose type isn't confirmed. Spending here is never offered as a cut. */
   type_unconfirmed: { count: number; income_cents: number; expense_cents: number };
   /** Rows not counted because their type isn't known, or they may be duplicates, by direction. */
@@ -2553,7 +2554,7 @@ export async function cashFlow(db: LedgerDb, ctx: ProfileContext, from: string, 
     moved_in_cents: v('moved_in'),
     moved_out_cents: v('moved_out'),
     paid_from_outside_cents: v('paid_outside'),
-    cash_change_cents: v('cash'),
+    cash_change_cents: ctx.kind !== 'master' && ctx.members.some((m) => m.use_filter !== 'all' || m.provisional) ? null : v('cash'),
     type_unconfirmed: { count: v('tu_count'), income_cents: v('tu_in'), expense_cents: v('tu_out') },
     at_risk: { count: risk?.n ?? 0, money_in_cents: risk?.mi ?? 0, money_out_cents: risk?.mo ?? 0 },
     not_usd: nu?.n ?? 0,
@@ -2591,9 +2592,9 @@ export async function profitAndLoss(db: LedgerDb, ctx: ProfileContext, from: str
   const income = lines.filter((l) => l.kind === 'income').map((l) => ({ category_id: l.category_id, name: l.name, total_cents: l.income, count: l.count }));
   const expenses = lines.filter((l) => l.kind === 'expense').map((l) => ({ category_id: l.category_id, name: l.name, total_cents: l.expense, count: l.count }));
   const x = await db.get<Record<string, number | null>>(
-    `SELECT SUM(CASE WHEN ${AT_RISK} THEN ${INCOME_OF} ELSE 0 END) AS risk_income,
-            SUM(CASE WHEN ${AT_RISK} THEN ${EXPENSE_OF} ELSE 0 END) AS risk_expense,
-            SUM(CASE WHEN ${AT_RISK} THEN 1 ELSE 0 END) AS risk_count,
+    `SELECT SUM(CASE WHEN ${AT_RISK} OR (${INCLUDED} AND NOT ${counted}) THEN ${INCOME_OF} ELSE 0 END) AS risk_income,
+            SUM(CASE WHEN ${AT_RISK} OR (${INCLUDED} AND NOT ${counted}) THEN ${EXPENSE_OF} ELSE 0 END) AS risk_expense,
+            SUM(CASE WHEN ${AT_RISK} OR (${INCLUDED} AND NOT ${counted}) THEN 1 ELSE 0 END) AS risk_count,
             SUM(CASE WHEN ${POSSIBLE} THEN 1 ELSE 0 END) AS possible,
             SUM(CASE WHEN ${ORPHANED} THEN 1 ELSE 0 END) AS orphaned,
             SUM(CASE WHEN COALESCE(d.state, '') = 'needs_review' THEN 1 ELSE 0 END) AS changed,
@@ -2661,7 +2662,8 @@ export async function profitAndLoss(db: LedgerDb, ctx: ProfileContext, from: str
     provisional: Object.values(reasons).some((n) => n > 0),
     provisional_reasons: reasons,
     open,
-    reference: v('unverified_any') > 0 ? await referenceFigures(db, from, to) : null,
+    // The reference totals were taken across the whole ledger, so only Master can show them.
+    reference: ctx.kind === 'master' && v('unverified_any') > 0 ? await referenceFigures(db, from, to) : null,
     uncategorized: { count: v('u_count'), money_in_cents: v('u_in'), money_out_cents: v('u_out') },
     type_unconfirmed: { count: v('tu_count'), income_cents: v('tu_in'), expense_cents: v('tu_out') },
     incomplete_months: await incompleteMonths(db, ctx, from, to),
@@ -4157,6 +4159,9 @@ export async function setProfileAccount(db: LedgerDb, profile_id: number, ledger
       profile_id, ledger_account_id);
     if (use_filter == null) {
       await db.run('DELETE FROM profile_accounts WHERE profile_id = ? AND ledger_account_id = ?', profile_id, ledger_account_id);
+      // A removal is an event too (no filter, closed at once), so undoing a merge later keeps it.
+      await db.run("INSERT INTO profile_account_history (profile_id, ledger_account_id, use_filter, to_at) VALUES (?, ?, NULL, datetime('now'))",
+        profile_id, ledger_account_id);
     } else {
       await db.run(
         `INSERT INTO profile_accounts (profile_id, ledger_account_id, use_filter) VALUES (?, ?, ?)

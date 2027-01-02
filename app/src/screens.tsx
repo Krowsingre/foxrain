@@ -15,7 +15,7 @@ import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
-  MANUAL_KIND_LABEL, entryKey, AMOUNT_HELP, isoDate, moneyChecked, transferNote, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned,
+  MANUAL_KIND_LABEL, entryKey, AMOUNT_HELP, isoDate, moneyChecked, transferNote, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned, cashChangeText,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -676,7 +676,7 @@ function CashFlowView({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
   const { flow: f, balance } = useCashFlow(ctx, true);
   if (!f) return <ActivityIndicator style={{ marginTop: 30 }} />;
   const empty = [f.earned_income_cents, f.refunds_cents, f.spending_cents, f.interest_fees_cents, f.debt_principal_cents, f.financing_in_cents,
-    f.moved_in_cents, f.moved_out_cents, f.cash_change_cents, f.at_risk.count, f.paid_from_outside_cents].every((v) => v === 0);
+    f.moved_in_cents, f.moved_out_cents, f.cash_change_cents ?? 0, f.at_risk.count, f.paid_from_outside_cents].every((v) => v === 0);
   if (empty) return <P quiet style={{ marginTop: 24 }}>No transactions in this profile for this period</P>;
   const line = (label: string, value: string, bold = false) => (
     <View key={label} style={[s.line, s.lineSep]}>
@@ -710,7 +710,7 @@ function CashFlowView({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
         {line('Moved in', money(f.moved_in_cents))}
         {line('Moved out', money(f.moved_out_cents))}
         {f.paid_from_outside_cents > 0 && line('Paid from outside this profile', money(f.paid_from_outside_cents))}
-        {line('Cash change', flowSigned(f.cash_change_cents), true)}
+        {line('Cash change', cashChangeText(f.cash_change_cents), true)}
         {line('Balance', balanceText(balance))}
       </View>
       {f.not_usd > 0 && <P small quiet style={{ marginTop: 10 }}>{f.not_usd} {f.not_usd === 1 ? 'transaction is' : 'transactions are'} in another or unchecked currency and not added.</P>}

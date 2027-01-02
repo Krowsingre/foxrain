@@ -42,13 +42,24 @@ Labels: **Reproduced** = run against the real encrypted driver, or in the built 
 | Master CSV | `"Profile","Master"`, `"Profile id","1"`, `"Profile accounts","every account"`, `"Membership version","0"` |
 | Delete Personal | "Removes the profile, its account list and its preferences. Transactions and accounts stay in Master." Switcher then: Master, Business |
 
-**Tests, reproduced** on better-sqlite3-multiple-ciphers: `desktop/test/profiles.test.ts`, 32 tests, covering every test the plan lists for P1 to P5 (names in the file, one per plan bullet), plus the walk fixes below. Full suite 283 of 283 pass; desktop, iPhone and server typecheck.
+**Tests, reproduced** on better-sqlite3-multiple-ciphers: `desktop/test/profiles.test.ts`, 35 tests, covering every test the plan lists for P1 to P5 (names in the file, one per plan bullet), plus the walk fixes below. Full suite 286 of 286 pass; desktop, iPhone and server typecheck.
 
 ## 3. Findings from the walk (fixed in this branch)
 
 1. **Reproduced.** Cash flow showed money in with a minus and spending with a plus (Earned income −$1,000.00, Operating surplus −$240.00 against a Business net profit of $240.00). The screens used the bank-amount sign helper on figures that are already "money in is positive". Fixed with `flowSigned` in `shared/format.ts`, on both apps.
 2. **Reproduced.** With the period All time, "History incomplete" listed every month back to January 1900 (13,200 months). That line was merged with F2, and the new History tile would have done the same. Both now show runs: "History incomplete: before March 2025, May 2026 to July 2026", and the tile shows a count past two runs.
 3. **Reproduced.** The profile preferences were laid out as label, select, label on one line. Each is now a row.
+
+## 3a. Review findings (Codex on PR 31)
+
+All four were reproduced by a failing test first, then fixed (`desktop/test/profiles.test.ts`, "review:" tests).
+
+1. **Cash change on a filtered account.** It summed only the profile's use, so a Business only checking account left out its personal withdrawals. Cash change now follows the balance rule in P2: a profile with a Business only, Personal only or provisional member shows "Includes a shared account" instead of a partial figure. Master and All-only profiles are unchanged. (Codex suggested counting every movement on the account instead; that would put the other use's money into the profile, so the plan's balance rule was used.)
+2. **Conflicted merges missing from the P&L's at-risk figures.** A business row left out by a provisional membership was in the Provisional reasons but not in the amounts. It's now in income or expenses at risk, and in the totals including them.
+3. **A removal after a merge came back when the merge was undone.** Removals are now recorded in the membership history, so the preview treats them as a change made after the merge and leaves them alone.
+4. **Whole-ledger reference figures in custom profiles.** The "Before the currency check" totals were taken across every account, so only Master shows them now.
+
+The walk's Business cash flow (+$50.00 cash change) now reads "Includes a shared account", because its card is Business only.
 
 ## 4. Checked against earlier decisions
 

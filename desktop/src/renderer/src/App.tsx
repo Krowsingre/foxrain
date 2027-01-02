@@ -5,7 +5,7 @@ import type {
   CashFlow, Profile, ProfileContext, ProfileAccountRow, UseFilter, AskPrompt, ProfileBalance, SplitChoice, SplitPreview,
 } from '../../../../shared/ledger';
 import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion, USE_FILTER_LABEL, REMOVE_BANK_UNAVAILABLE } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned, cashChangeText } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -1452,7 +1452,7 @@ function CashFlowReport({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
   ];
   const empty = f.earned_income_cents === 0 && f.refunds_cents === 0 && f.spending_cents === 0 && f.interest_fees_cents === 0
     && f.debt_principal_cents === 0 && f.financing_in_cents === 0 && f.moved_in_cents === 0 && f.moved_out_cents === 0
-    && f.cash_change_cents === 0 && f.at_risk.count === 0 && f.paid_from_outside_cents === 0;
+    && !f.cash_change_cents && f.at_risk.count === 0 && f.paid_from_outside_cents === 0;
   if (empty) return <div className="empty">No transactions in this profile for this period</div>;
   return (
     <>
@@ -1479,7 +1479,7 @@ function CashFlowReport({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
           <div className="line"><span>Moved in</span><strong>{money(f.moved_in_cents)}</strong></div>
           <div className="line"><span>Moved out</span><strong>{money(f.moved_out_cents)}</strong></div>
           {f.paid_from_outside_cents > 0 && <div className="line"><span>Paid from outside this profile</span><strong>{money(f.paid_from_outside_cents)}</strong></div>}
-          <div className="line"><span><b>Cash change</b></span><strong>{flowSigned(f.cash_change_cents)}</strong></div>
+          <div className="line"><span><b>Cash change</b></span><strong>{cashChangeText(f.cash_change_cents)}</strong></div>
           <div className="line"><span>Balance</span><strong>{balanceText(balance)}</strong></div>
         </section>
       </div>
