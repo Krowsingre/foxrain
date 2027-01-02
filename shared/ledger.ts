@@ -393,6 +393,7 @@ CREATE TABLE IF NOT EXISTS ledger_meta (
 );
 ${SCHEMA_V4_TABLES}
 ${SCHEMA_V6_TABLES}`;
+// SCHEMA_V7_TABLES is added by upgradeToVersion7 (the iPhone) and migration 7 (Windows).
 
 /** The item that manual accounts belong to. It is never synced, listed as a bank, or removed. */
 export const MANUAL_ITEM = 'manual';
@@ -626,8 +627,8 @@ export type TxnFilter = {
   limit?: number;
 };
 
-function filterSql(f: TxnFilter) {
-  const where: string[] = [];
+function filterSql(ctx: ProfileContext, f: TxnFilter) {
+  const where: string[] = [profileScope(ctx, f.reportOnly ? 'counted' : f.review ? 'review' : 'ledger')];
   const params: SqlValue[] = [];
   if (f.search?.trim()) {
     where.push("(COALESCE(t.merchant, '') || ' ' || COALESCE(t.description, '')) LIKE ?");
@@ -689,8 +690,8 @@ const TXN_COLUMNS = `t.transaction_id, t.date, t.amount_cents, t.merchant, t.des
             CASE WHEN ${SCOPE_QUESTION} THEN 1 ELSE 0 END AS scope_question,
             CASE WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'confirmed' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id)) THEN 1 ELSE 0 END AS in_transfer_pair`;
 
-export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]> {
-  const { sql, params } = filterSql(f);
+export function transactions(db: LedgerDb, ctx: ProfileContext, f: TxnFilter = {}): Promise<TxnRow[]> {
+  const { sql, params } = filterSql(ctx, f);
   const dir = (f.descending ?? (f.sort === undefined || f.sort === 'date' || f.sort === 'amount')) ? 'DESC' : 'ASC';
   const order = {
     date: `t.date ${dir}`,
@@ -711,14 +712,15 @@ export function transactions(db: LedgerDb, f: TxnFilter = {}): Promise<TxnRow[]>
 }
 
 /** How many rows a filter matches, without the display limit. */
-export async function transactionCount(db: LedgerDb, f: TxnFilter = {}): Promise<number> {
-  const { sql, params } = filterSql(f);
+export async function transactionCount(db: LedgerDb, ctx: ProfileContext, f: TxnFilter = {}): Promise<number> {
+  const { sql, params } = filterSql(ctx, f);
   const r = await db.get<{ n: number }>(`SELECT COUNT(*) AS n ${TXN_FROM} ${sql}`, ...params);
   return r?.n ?? 0;
 }
 
 /** Items waiting in Review for a period. Transfers and Refunds count pairs; total counts each row once, even when it has several questions. */
-export async function reviewCounts(db: LedgerDb, from: string, to: string) {
+export async function reviewCounts(db: LedgerDb, ctx: ProfileContext, from: string, to: string) {
+  const scope = profileScope(ctx, 'review');
   const r = await db.get<Record<string, number | null>>(
     `SELECT SUM(CASE WHEN ${NEEDS_CATEGORY} THEN 1 ELSE 0 END) AS uncategorized,
             SUM(CASE WHEN ${DUPLICATE_QUESTION} THEN 1 ELSE 0 END) AS duplicates,
@@ -729,16 +731,16 @@ export async function reviewCounts(db: LedgerDb, from: string, to: string) {
             SUM(CASE WHEN ${TYPE_QUESTION} THEN 1 ELSE 0 END) AS type,
             SUM(CASE WHEN ${SCOPE_QUESTION} THEN 1 ELSE 0 END) AS scope,
             SUM(CASE WHEN ${ANY_QUESTION} THEN 1 ELSE 0 END) AS total
-       ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?`,
+       ${TXN_FROM} WHERE ${scope} AND t.date >= ? AND t.date <= ?`,
     from,
     to,
   );
   // Transfers and Refunds count pairs, exactly as their lists show them (embre, 1 January 2027).
   const pairs = await db.get<{ transfers: number; refunds: number }>(
     `SELECT (SELECT COUNT(*) FROM transfer_links l WHERE l.status IN ('suggested', 'needs_review')
-               AND EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id IN (l.out_id, l.in_id) AND t.date >= ? AND t.date <= ?)) AS transfers,
+               AND EXISTS (SELECT 1 ${TXN_FROM} WHERE t.transaction_id IN (l.out_id, l.in_id) AND ${scope} AND t.date >= ? AND t.date <= ?)) AS transfers,
             (SELECT COUNT(*) FROM refund_links l WHERE l.status IN ('suggested', 'needs_review')
-               AND EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = l.refund_id AND t.date >= ? AND t.date <= ?)) AS refunds`,
+               AND EXISTS (SELECT 1 ${TXN_FROM} WHERE t.transaction_id = l.refund_id AND ${scope} AND t.date >= ? AND t.date <= ?)) AS refunds`,
     from, to, from, to);
   const v = (k: string) => r?.[k] ?? 0;
   return {
@@ -753,14 +755,14 @@ export async function transactionById(db: LedgerDb, id: string): Promise<TxnRow 
 }
 
 /** Dates in the ledger, newest first, for the period picker. */
-export async function ledgerMonths(db: LedgerDb): Promise<string[]> {
-  const rows = await db.all<{ m: string }>("SELECT DISTINCT substr(date, 1, 7) AS m FROM transactions ORDER BY m DESC");
+export async function ledgerMonths(db: LedgerDb, ctx: ProfileContext): Promise<string[]> {
+  const rows = await db.all<{ m: string }>(`SELECT DISTINCT substr(t.date, 1, 7) AS m ${TXN_FROM} WHERE ${profileScope(ctx, 'review')} ORDER BY m DESC`);
   return rows.map((r) => r.m);
 }
 
 /** iPhone list. Shows duplicates until the iPhone app has a "Not a duplicate" control. */
-export function recentTransactions(db: LedgerDb, limit = 100): Promise<TxnRow[]> {
-  return transactions(db, { limit, showDuplicates: true });
+export function recentTransactions(db: LedgerDb, ctx: ProfileContext, limit = 100): Promise<TxnRow[]> {
+  return transactions(db, ctx, { limit, showDuplicates: true });
 }
 
 /** Plaid amounts are positive for money out; show money in as positive. */
@@ -1344,6 +1346,16 @@ async function upgradeToVersion6(db: LedgerDb) {
   }
 }
 
+/** iPhone only: version 7 (profiles). New tables and the Master profile; no existing row changes. */
+async function upgradeToVersion7(db: LedgerDb) {
+  await db.transaction(async () => {
+    await db.exec(SCHEMA_V7_TABLES);
+    await db.run(MASTER_SQL);
+    const v = await db.get<{ user_version: number }>('PRAGMA user_version');
+    if ((v?.user_version ?? 0) < 7) await db.exec('PRAGMA user_version = 7');
+  });
+}
+
 export const MANUAL_INDEXES = `
 CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_entry_key ON transactions(entry_key) WHERE entry_key IS NOT NULL;`;
 
@@ -1356,6 +1368,7 @@ export async function prepareLedger(db: LedgerDb) {
   await upgradeToVersion4(db);
   await upgradeToVersion5(db);
   await upgradeToVersion6(db);
+  await upgradeToVersion7(db);
   await markDuplicates(db);
   await findTransfers(db);
   await findRefunds(db);
@@ -1901,7 +1914,7 @@ const asciiLower = (v: string) => v.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
  */
 export async function planRules(
   db: LedgerDb,
-  opts: { extraRule?: { match_text: string; category_id: number | null } } = {},
+  opts: { extraRule?: { match_text: string; category_id: number | null }; only?: Set<string> } = {},
 ): Promise<{ plan: RulePlanEntry[]; extraLost: string[] }> {
   const saved = await db.all<{ id: number; match_text: string; category_id: number; priority: number; scope: CategoryScope; kind: CategoryKind; archived: number }>(
     `SELECT r.id, r.match_text, r.category_id, r.priority, c.scope, c.kind, c.archived FROM rules r JOIN categories c ON c.id = r.category_id
@@ -1923,6 +1936,7 @@ export async function planRules(
   const plan: RulePlanEntry[] = [];
   const extraLost: string[] = [];
   for (const row of rows) {
+    if (opts.only && !opts.only.has(row.transaction_id)) continue;
     const text = asciiLower(row.text);
     // F4: a rule never crosses scopes or fills in an archived category; the next rule that fits can.
     const matches = list.filter((x) => x.text && text.includes(x.text) && !x.archived && (!x.cat || categoryFits(row.use, x.cat)));
@@ -1962,8 +1976,8 @@ export async function deleteRule(db: LedgerDb, id: number) {
 }
 
 /** Categorizes eligible blanks from the rules. Never overrides a choice already made. Runs inside the caller's transaction. */
-export async function applyRules(db: LedgerDb): Promise<number> {
-  return writeRulePlan(db, await planRules(db));
+export async function applyRules(db: LedgerDb, only?: Set<string>): Promise<number> {
+  return writeRulePlan(db, await planRules(db, { only }));
 }
 
 export type RulePreview = {
@@ -1971,15 +1985,22 @@ export type RulePreview = {
   wins: number;
   /** Rows it matches that a higher-priority rule fills instead. */
   lostToOtherRules: number;
+  /** Of wins, rows outside the profile the preview was made in (rules apply in every profile). */
+  outsideProfile: number;
   /** Exactly what adding it would write (for the parity test). */
   plan: RulePlanEntry[];
 };
 
 /** What adding a rule would do, computed by the same engine that applies it. */
-export async function rulePreview(db: LedgerDb, match_text: string, category_id: number | null = null): Promise<RulePreview> {
-  if (!match_text.trim()) return { wins: 0, lostToOtherRules: 0, plan: [] };
+export async function rulePreview(db: LedgerDb, ctx: ProfileContext, match_text: string, category_id: number | null = null): Promise<RulePreview> {
+  if (!match_text.trim()) return { wins: 0, lostToOtherRules: 0, outsideProfile: 0, plan: [] };
   const r = await planRules(db, { extraRule: { match_text, category_id: category_id ?? -1 } });
-  return { wins: r.plan.filter((e) => e.winning_rule_id === null).length, lostToOtherRules: r.extraLost.length, plan: r.plan };
+  const mine = r.plan.filter((e) => e.winning_rule_id === null);
+  // P3: rules apply in every profile; the preview says how many of its rows are outside this one.
+  const inside = ctx.kind === 'master' ? null : new Set((await db.all<{ id: string }>(
+    `SELECT t.transaction_id AS id ${TXN_FROM} WHERE ${profileScope(ctx, 'review')} AND t.transaction_id IN (SELECT value FROM json_each(?))`,
+    JSON.stringify(mine.map((e) => e.transaction_id)))).map((x) => x.id));
+  return { wins: mine.length, lostToOtherRules: r.extraLost.length, outsideProfile: inside ? mine.filter((e) => !inside.has(e.transaction_id)).length : 0, plan: r.plan };
 }
 
 // ---- duplicates ----------------------------------------------------------------
@@ -2090,13 +2111,13 @@ export function decideDuplicate(db: LedgerDb, transaction_id: string, action: Du
 }
 
 /** Copies you confirmed, for Preferences (to undo one). */
-export function confirmedDuplicates(db: LedgerDb): Promise<TxnRow[]> {
-  return db.all<TxnRow>(`SELECT ${TXN_COLUMNS} ${TXN_FROM} WHERE ${CONFIRMED_COPY} ORDER BY t.date DESC`);
+export function confirmedDuplicates(db: LedgerDb, ctx: ProfileContext): Promise<TxnRow[]> {
+  return db.all<TxnRow>(`SELECT ${TXN_COLUMNS} ${TXN_FROM} WHERE ${CONFIRMED_COPY} AND ${profileScope(ctx, 'review')} ORDER BY t.date DESC`);
 }
 
 /** Rows left out as duplicates: possible, confirmed and orphaned. */
-export function duplicateCount(db: LedgerDb): Promise<number> {
-  return db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM transactions t ${DUP_JOIN} WHERE NOT ${REAL}`).then((r) => r?.n ?? 0);
+export function duplicateCount(db: LedgerDb, ctx: ProfileContext): Promise<number> {
+  return db.get<{ n: number }>(`SELECT COUNT(*) AS n ${TXN_FROM} WHERE NOT ${REAL} AND ${profileScope(ctx, 'review')}`).then((r) => r?.n ?? 0);
 }
 
 /** "Not a duplicate" keeps both; false sends it back to Review. */
@@ -2105,8 +2126,8 @@ export async function setNotDuplicate(db: LedgerDb, transaction_id: string, notD
 }
 
 /** Legacy decisions (made before this release), for Review's optional "confirm each" list. */
-export function legacyDecisions(db: LedgerDb): Promise<TxnRow[]> {
-  return db.all<TxnRow>(`SELECT ${TXN_COLUMNS} ${TXN_FROM} WHERE d.source = 'legacy' ORDER BY t.date DESC`);
+export function legacyDecisions(db: LedgerDb, ctx: ProfileContext): Promise<TxnRow[]> {
+  return db.all<TxnRow>(`SELECT ${TXN_COLUMNS} ${TXN_FROM} WHERE d.source = 'legacy' AND ${profileScope(ctx, 'review')} ORDER BY t.date DESC`);
 }
 
 /** Rows that match this one on the same account today: the possible counterparts for a decision. */
@@ -2187,7 +2208,7 @@ export function plaidCategoryName(code: string | null): string | null {
 }
 
 /** Fills uncategorized transactions from Plaid's guess. Never overrides a choice already made. */
-export async function applyPlaidCategories(db: LedgerDb): Promise<number> {
+export async function applyPlaidCategories(db: LedgerDb, only?: Set<string>): Promise<number> {
   // The map names business categories; a personal row is never given one (F4).
   const cats = await db.all<{ id: number; name: string; kind: CategoryKind; scope: CategoryScope }>(
     "SELECT id, name, kind, scope FROM categories WHERE scope = 'business' AND archived = 0");
@@ -2198,6 +2219,7 @@ export async function applyPlaidCategories(db: LedgerDb): Promise<number> {
   );
   let n = 0;
   for (const r of rows) {
+    if (only && !only.has(r.transaction_id)) continue;
     const c = byName.get(plaidCategoryName(r.plaid_detailed ?? r.plaid_primary) ?? '');
     if (!c || (c.kind === 'income' && r.amount_cents >= 0) || !categoryFits(r.use, c)) continue;
     await db.run("UPDATE transactions SET category_id = ?, category_source = 'plaid' WHERE transaction_id = ? AND category_id IS NULL", c.id, r.transaction_id);
@@ -2311,11 +2333,13 @@ async function applyHistory(db: LedgerDb, item_id: string, pages: SyncResult[], 
  * and matching runs again; that step can fail or time out without undoing the
  * local results. sorted counts the rows this run filled, never a difference of totals.
  */
-export async function autoSort(db: LedgerDb, api: Api | null): Promise<AutoSortResult> {
-  const blank = (await db.all<{ id: string }>('SELECT transaction_id AS id FROM transactions WHERE category_id IS NULL')).map((r) => r.id);
+export async function autoSort(db: LedgerDb, ctx: ProfileContext, api: Api | null): Promise<AutoSortResult> {
+  // P3: a bulk action acts only on the profile's own rows.
+  const blank = (await db.all<{ id: string }>(`SELECT t.transaction_id AS id ${TXN_FROM} WHERE t.category_id IS NULL AND ${profileScope(ctx, 'review')}`)).map((r) => r.id);
+  const only = new Set(blank);
   const local = () => serialized(() => db.transaction(async () => {
-    await applyRules(db);
-    await applyPlaidCategories(db);
+    await applyRules(db, only);
+    await applyPlaidCategories(db, only);
   }));
   await local();
   const stale = await db.all<{ item_id: string }>(
@@ -2372,6 +2396,8 @@ export type Pnl = {
   provisional_reasons: {
     possible_duplicates: number; orphaned_duplicates: number; changed_decisions: number; uncategorized: number; stale_banks: number;
     needs_decision: number; possible_transfers: number; unknown_currency: number; changed_links: number; undetermined: number;
+    /** P1: rows on an account whose filter in this profile you haven't chosen since a merge. At risk, not counted. */
+    membership_conflicts: number;
   };
   /** Everything unresolved in the period, each row once, with separate income and expense amounts (1B.4). */
   open: OpenItem[];
@@ -2407,6 +2433,8 @@ export type CashFlow = {
   /** Transfers and owner draws whose other side is outside the set. Internal ones are left out. */
   moved_in_cents: number;
   moved_out_cents: number;
+  /** P5: card payments made from an account outside the set ("Paid from outside this profile"). Not counted. */
+  paid_from_outside_cents: number;
   /** Every posted row on the set's depository accounts. Card accounts are left out: their balance is money owed. */
   cash_change_cents: number;
   /** Counted rows whose type isn't confirmed. Spending here is never offered as a cut. */
@@ -2417,8 +2445,11 @@ export type CashFlow = {
   not_usd: number;
 };
 
-export async function cashFlow(db: LedgerDb, from: string, to: string, accountIds?: string[]): Promise<CashFlow> {
-  const ids = accountIds ?? (await db.all<{ account_id: string }>('SELECT account_id FROM accounts')).map((r) => r.account_id);
+export async function cashFlow(db: LedgerDb, ctx: ProfileContext, from: string, to: string): Promise<CashFlow> {
+  // P5: the profile's accounts (any filter) decide what's internal; P2: the filter decides what's counted.
+  const ids = await profileAccountIds(db, ctx);
+  const counted = profileScope(ctx, 'counted');
+  const seen = profileScope(ctx, 'review');
   const inSet = (col: string) => (ids.length ? `${col} IN (${ids.map(() => '?').join(', ')})` : '0');
   // The other side of a confirmed pair, if any: inside the set means the money never left it.
   const other = `(SELECT CASE WHEN k.out_id = t.transaction_id THEN (SELECT o.account_id FROM transactions o WHERE o.transaction_id = k.in_id)
@@ -2433,24 +2464,25 @@ export async function cashFlow(db: LedgerDb, from: string, to: string, accountId
             ${sum('interest_fees', 't.amount_cents')} AS fees,
             ${sum('debt_principal', 't.amount_cents')} AS principal,
             ${sum('financing_in', '-t.amount_cents')} AS financing,
-            SUM(CASE WHEN ${f} IN ('transfer', 'owner_draw') AND t.amount_cents < 0 AND COALESCE(${inSet(other)}, 0) = 0 THEN -t.amount_cents ELSE 0 END) AS moved_in,
+            SUM(CASE WHEN ${f} IN ('transfer', 'owner_draw') AND t.amount_cents < 0 AND COALESCE(${inSet(other)}, 0) = 0 AND COALESCE(a.type, '') <> 'credit' THEN -t.amount_cents ELSE 0 END) AS moved_in,
+            SUM(CASE WHEN ${f} IN ('transfer', 'owner_draw') AND t.amount_cents < 0 AND COALESCE(${inSet(other)}, 0) = 0 AND a.type = 'credit' THEN -t.amount_cents ELSE 0 END) AS paid_outside,
             SUM(CASE WHEN ${f} IN ('transfer', 'owner_draw') AND t.amount_cents > 0 AND COALESCE(${inSet(other)}, 0) = 0 THEN t.amount_cents ELSE 0 END) AS moved_out,
             SUM(CASE WHEN a.type = 'depository' THEN -t.amount_cents ELSE 0 END) AS cash,
             SUM(CASE WHEN ${TYPE_UNCONFIRMED} THEN 1 ELSE 0 END) AS tu_count,
             SUM(CASE WHEN ${TYPE_UNCONFIRMED} AND ${f} IN ('earned_income', 'refund') THEN -t.amount_cents ELSE 0 END) AS tu_in,
             SUM(CASE WHEN ${TYPE_UNCONFIRMED} AND ${f} IN ('spending', 'interest_fees', 'debt_principal') THEN t.amount_cents ELSE 0 END) AS tu_out
        ${TXN_FROM}
-      WHERE t.pending = 0 AND ${REAL} AND ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}`,
-    ...ids, ...ids, from, to, ...ids,
+      WHERE t.pending = 0 AND ${REAL} AND ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')} AND ${counted}`,
+    ...ids, ...ids, ...ids, from, to, ...ids,
   );
   const risk = await db.get<Record<string, number | null>>(
     `SELECT COUNT(*) AS n, SUM(CASE WHEN t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS mi, SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS mo
        ${TXN_FROM}
-      WHERE t.pending = 0 AND ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}
-        AND ((${REAL} AND ${f} = 'undetermined') OR (${POSSIBLE}) OR (${ORPHANED}))`,
+      WHERE t.pending = 0 AND ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')} AND ${seen}
+        AND ((${REAL} AND ${f} = 'undetermined') OR (${POSSIBLE}) OR (${ORPHANED}) OR (${REAL} AND NOT ${counted} AND ${f} NOT IN ('transfer', 'owner_draw')))`,
     from, to, ...ids);
   const nu = await db.get<{ n: number }>(
-    `SELECT COUNT(*) AS n ${TXN_FROM} WHERE t.pending = 0 AND ${REAL} AND NOT ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')}`,
+    `SELECT COUNT(*) AS n ${TXN_FROM} WHERE t.pending = 0 AND ${REAL} AND NOT ${USD} AND t.date >= ? AND t.date <= ? AND ${inSet('t.account_id')} AND ${seen}`,
     from, to, ...ids);
   const v = (k: string) => r?.[k] ?? 0;
   const operating = v('earned') + v('refunds') - v('spending') - v('fees') - v('principal');
@@ -2465,6 +2497,7 @@ export async function cashFlow(db: LedgerDb, from: string, to: string, accountId
     operating_surplus_lower_cents: operating - v('tu_in'),
     moved_in_cents: v('moved_in'),
     moved_out_cents: v('moved_out'),
+    paid_from_outside_cents: v('paid_outside'),
     cash_change_cents: v('cash'),
     type_unconfirmed: { count: v('tu_count'), income_cents: v('tu_in'), expense_cents: v('tu_out') },
     at_risk: { count: risk?.n ?? 0, money_in_cents: risk?.mi ?? 0, money_out_cents: risk?.mo ?? 0 },
@@ -2489,11 +2522,13 @@ export const OPEN_LABELS: Record<OpenKind, string> = {
 export const STALE_DAYS = 3;
 
 /** Profit and loss for business transactions dated from..to (inclusive). Pending ones are left out. */
-export async function profitAndLoss(db: LedgerDb, from: string, to: string, now: Date = new Date()): Promise<Pnl> {
+export async function profitAndLoss(db: LedgerDb, ctx: ProfileContext, from: string, to: string, now: Date = new Date()): Promise<Pnl> {
+  const counted = profileScope(ctx, 'counted');
+  const seen = profileScope(ctx, 'review');
   const lines = await db.all<{ category_id: number; name: string; kind: CategoryKind; income: number; expense: number; count: number }>(
     `SELECT c.id AS category_id, c.name, c.kind, SUM(${INCOME_OF}) AS income, SUM(${EXPENSE_OF}) AS expense, COUNT(*) AS count
        ${TXN_FROM}
-      WHERE ${INCLUDED} AND t.date >= ? AND t.date <= ?
+      WHERE ${INCLUDED} AND ${counted} AND t.date >= ? AND t.date <= ?
       GROUP BY c.id ORDER BY c.name`,
     from,
     to,
@@ -2523,20 +2558,21 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
             SUM(CASE WHEN ${REAL} AND t.pending = 0 AND ${CURRENCY_UNVERIFIED} AND t.use <> 'personal' THEN 1 ELSE 0 END) AS unverified_any,
             SUM(CASE WHEN EXISTS (SELECT 1 FROM transfer_links k WHERE k.status = 'needs_review' AND (k.out_id = t.transaction_id OR k.in_id = t.transaction_id))
                        OR EXISTS (SELECT 1 FROM refund_links r WHERE r.status = 'needs_review' AND r.reason = 'changed' AND r.refund_id = t.transaction_id)
-                     THEN 1 ELSE 0 END) AS changed_links
+                     THEN 1 ELSE 0 END) AS changed_links,
+            SUM(CASE WHEN NOT ${counted} AND ${REAL} AND t.use <> 'undecided' THEN 1 ELSE 0 END) AS membership
        ${TXN_FROM}
-      WHERE t.date >= ? AND t.date <= ?`,
+      WHERE ${seen} AND t.date >= ? AND t.date <= ?`,
     from,
     to,
   );
   const v = (k: string) => x?.[k] ?? 0;
-  const stale = (await freshness(db, now)).needsAttention.length;
+  const stale = (await freshness(db, ctx, now)).needsAttention.length;
   const openRows = await db.all<OpenItem>(
     `SELECT reason AS kind, COUNT(*) AS count, SUM(oin) AS income_cents, SUM(oout) AS expense_cents, SUM(nu) AS not_usd FROM (
        SELECT reason, CASE WHEN reason = 'undetermined' THEN (CASE WHEN usd = 1 AND am < 0 THEN -am ELSE 0 END) ELSE oin END AS oin,
               CASE WHEN reason = 'undetermined' THEN (CASE WHEN usd = 1 AND am > 0 THEN am ELSE 0 END) ELSE oout END AS oout, 1 - usd AS nu FROM (
          SELECT ${OPEN_REASON} AS reason, ${OPEN_IN} AS oin, ${OPEN_OUT} AS oout, t.amount_cents AS am, CASE WHEN ${USD} THEN 1 ELSE 0 END AS usd
-           ${TXN_FROM} WHERE t.date >= ? AND t.date <= ?)
+           ${TXN_FROM} WHERE ${seen} AND t.date >= ? AND t.date <= ?)
      ) WHERE reason IS NOT NULL GROUP BY reason`, from, to);
   const open = OPEN_KINDS.map((k) => openRows.find((r) => r.kind === k)).filter((r): r is OpenItem => !!r);
   const openCount = (k: OpenKind) => open.find((o) => o.kind === k)?.count ?? 0;
@@ -2553,6 +2589,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
     unknown_currency: openCount('unknown_currency'),
     changed_links: v('changed_links'),
     undetermined: openCount('undetermined'),
+    membership_conflicts: v('membership'),
   };
   return {
     income,
@@ -2572,7 +2609,7 @@ export async function profitAndLoss(db: LedgerDb, from: string, to: string, now:
     reference: v('unverified_any') > 0 ? await referenceFigures(db, from, to) : null,
     uncategorized: { count: v('u_count'), money_in_cents: v('u_in'), money_out_cents: v('u_out') },
     type_unconfirmed: { count: v('tu_count'), income_cents: v('tu_in'), expense_cents: v('tu_out') },
-    incomplete_months: await incompleteMonths(db, from, to),
+    incomplete_months: await incompleteMonths(db, ctx, from, to),
     excluded: {
       personal: v('personal'), pending: v('pending'), duplicates: v('duplicates'), transfers: v('transfers'),
       undecided: v('undecided'), foreign_currency: v('foreign_currency'),
@@ -2594,6 +2631,7 @@ export function provisionalText(p: Pnl): string[] {
     ...n(r.changed_links, 'transfer or refund changed by the bank', 'transfers or refunds changed by the bank'),
     ...n(r.unknown_currency, 'transaction whose currency isn’t checked', 'transactions whose currency isn’t checked'),
     ...n(r.undetermined, 'transfer whose type isn’t known', 'transfers whose type isn’t known'),
+    ...n(r.membership_conflicts, 'transaction on an account whose filter you need to choose', 'transactions on an account whose filter you need to choose'),
     ...n(r.stale_banks, 'bank needs attention', 'banks need attention'),
   ];
 }
@@ -2601,11 +2639,11 @@ export function provisionalText(p: Pnl): string[] {
 export type DayTotals = { date: string; income_cents: number; expense_cents: number };
 
 /** Income and expenses per day (profit and loss rows only), for the summary charts. */
-export function dailyTotals(db: LedgerDb, from: string, to: string): Promise<DayTotals[]> {
+export function dailyTotals(db: LedgerDb, ctx: ProfileContext, from: string, to: string): Promise<DayTotals[]> {
   return db.all<DayTotals>(
     `SELECT t.date, SUM(${INCOME_OF}) AS income_cents, SUM(${EXPENSE_OF}) AS expense_cents
        ${TXN_FROM}
-      WHERE ${INCLUDED} AND t.date >= ? AND t.date <= ?
+      WHERE ${INCLUDED} AND ${profileScope(ctx, 'counted')} AND t.date >= ? AND t.date <= ?
       GROUP BY t.date ORDER BY t.date`,
     from,
     to,
@@ -2620,8 +2658,8 @@ function csvText(v: string | null) {
 const csvMoney = (cents: number) => `"${(cents / 100).toFixed(2)}"`;
 const csvCents = (cents: number) => `"${cents}"`;
 
-async function csvOf(db: LedgerDb, f: TxnFilter): Promise<{ csv: string; count: number }> {
-  const rows = await transactions(db, { ...f, sort: 'date', descending: false, limit: 1_000_000 });
+async function csvOf(db: LedgerDb, ctx: ProfileContext, f: TxnFilter): Promise<{ csv: string; count: number }> {
+  const rows = await transactions(db, ctx, { ...f, sort: 'date', descending: false, limit: 1_000_000 });
   const cats = new Map((await categories(db)).map((c) => [c.id, c]));
   const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax line', 'Use', 'Pending', 'Status', 'Currency'];
   const body = rows.map((r) => {
@@ -2634,7 +2672,14 @@ async function csvOf(db: LedgerDb, f: TxnFilter): Promise<{ csv: string; count: 
       csvText(c?.name ?? null), csvText(c?.tax_line ?? null), csvText(r.use),
       csvText(r.pending ? 'yes' : 'no'), csvText(status), csvText(r.currency_code ?? r.currency_state)].join(',');
   });
-  return { csv: [head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: rows.length };
+  return { csv: [...profileHeader(ctx), head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: rows.length };
+}
+
+/** P3: exports name the profile and the memberships they were made with. */
+function profileHeader(ctx: ProfileContext): string[] {
+  const members = ctx.kind === 'master' ? 'every account' : ctx.members.map((m) => `${m.ledger_account_id}:${m.use_filter}${m.provisional ? ':provisional' : ''}`).join(' ') || 'none';
+  return [`${csvText('Profile')},${csvText(ctx.name)}`, `${csvText('Profile id')},${csvText(String(ctx.profile_id))}`,
+    `${csvText('Profile accounts')},${csvText(members)}`, `${csvText('Membership version')},${csvText(String(ctx.version))}`, ''];
 }
 
 /** The report CSV's columns after the basic ones (1A.2a). Defined next to the policy so they can't drift. */
@@ -2648,8 +2693,9 @@ export const REPORT_CSV_COLUMNS = [
  * row in the period, counted or not, with why. Contributions are exact signed
  * cents; summing them rebuilds the report.
  */
-export async function reportCsv(db: LedgerDb, from: string, to: string, now: Date = new Date()): Promise<{ csv: string; count: number }> {
-  const p = await profitAndLoss(db, from, to, now);
+export async function reportCsv(db: LedgerDb, ctx: ProfileContext, from: string, to: string, now: Date = new Date()): Promise<{ csv: string; count: number }> {
+  const p = await profitAndLoss(db, ctx, from, to, now);
+  const counted = profileScope(ctx, 'counted');
   const rows = await db.all<{
     date: string; merchant: string | null; description: string | null; account_name: string; account_mask: string | null;
     amount_cents: number; category: string | null; tax_line: string | null; is_business: number; pending: number;
@@ -2659,10 +2705,10 @@ export async function reportCsv(db: LedgerDb, from: string, to: string, now: Dat
   }>(
     `SELECT t.date, t.merchant, t.description, a.name AS account_name, a.mask AS account_mask, t.amount_cents,
             c.name AS category, c.tax_line, t.is_business, t.pending,
-            CASE WHEN ${INCLUDED} THEN 1 ELSE 0 END AS included,
-            ${EXCLUSION_REASON} AS reason,
-            CASE WHEN ${INCLUDED} THEN ${INCOME_OF} ELSE 0 END AS income,
-            CASE WHEN ${INCLUDED} THEN ${EXPENSE_OF} ELSE 0 END AS expense,
+            CASE WHEN ${INCLUDED} AND ${counted} THEN 1 ELSE 0 END AS included,
+            CASE WHEN NOT ${counted} AND ${EXCLUSION_REASON} = '' THEN 'profile_membership' ELSE ${EXCLUSION_REASON} END AS reason,
+            CASE WHEN ${INCLUDED} AND ${counted} THEN ${INCOME_OF} ELSE 0 END AS income,
+            CASE WHEN ${INCLUDED} AND ${counted} THEN ${EXPENSE_OF} ELSE 0 END AS expense,
             'category=' || CASE WHEN t.category_id IS NULL AND t.category_source IS NULL THEN 'none' ELSE COALESCE(t.category_source, 'legacy') END
               || ';use=' || COALESCE(t.use_source, 'none') AS source,
             ${DUP_STATUS} AS dup,
@@ -2671,7 +2717,7 @@ export async function reportCsv(db: LedgerDb, from: string, to: string, now: Dat
             CASE WHEN ${AT_RISK} THEN ${INCOME_OF} ELSE 0 END AS risk_income,
             CASE WHEN ${AT_RISK} THEN ${EXPENSE_OF} ELSE 0 END AS risk_expense
        ${TXN_FROM}
-      WHERE t.date >= ? AND t.date <= ?
+      WHERE ${profileScope(ctx, 'review')} AND t.date >= ? AND t.date <= ?
       ORDER BY t.date, t.transaction_id`,
     from,
     to,
@@ -2709,17 +2755,17 @@ export async function reportCsv(db: LedgerDb, from: string, to: string, now: Dat
       csvText(r.source), csvText(r.dup), csvText(r.review ? 'yes' : 'no'), csvCents(r.risk_income), csvCents(r.risk_expense),
     ].join(',');
   });
-  return { csv: [...block, '', head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: rows.length };
+  return { csv: [...profileHeader(ctx), ...block, '', head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: rows.length };
 }
 
 /** CSV of the ledger rows a filter shows (the current list). */
-export function filteredCsv(db: LedgerDb, f: TxnFilter) {
-  return csvOf(db, f);
+export function filteredCsv(db: LedgerDb, ctx: ProfileContext, f: TxnFilter) {
+  return csvOf(db, ctx, f);
 }
 
 /** CSV of every transaction dated from..to except duplicates, for an accountant or a spreadsheet. */
-export async function transactionsCsv(db: LedgerDb, from: string, to: string): Promise<string> {
-  return (await csvOf(db, { from, to })).csv;
+export async function transactionsCsv(db: LedgerDb, ctx: ProfileContext, from: string, to: string): Promise<string> {
+  return (await csvOf(db, ctx, { from, to })).csv;
 }
 
 // ---- linked banks --------------------------------------------------------------
@@ -2770,9 +2816,15 @@ export type Freshness = {
 const sqliteTime = (t: string) => new Date(t.replace(' ', 'T') + 'Z');
 
 /** Which banks are current. One bank syncing never makes another look current. */
-export async function freshness(db: LedgerDb, now: Date = new Date()): Promise<Freshness> {
-  const rows = await db.all<{ item_id: string; institution_name: string | null; last_success_at: string | null; last_error: string | null }>(
-    "SELECT item_id, institution_name, last_success_at, last_error FROM bank_items WHERE item_id <> 'manual' ORDER BY linked_at");
+export async function freshness(db: LedgerDb, ctx: ProfileContext, now: Date = new Date()): Promise<Freshness> {
+  const ids = await profileAccountIds(db, ctx);
+  const rows = (await db.all<{ item_id: string; institution_name: string | null; last_success_at: string | null; last_error: string | null }>(
+    "SELECT item_id, institution_name, last_success_at, last_error FROM bank_items WHERE item_id <> 'manual' ORDER BY linked_at"))
+    .filter(() => true);
+  if (ctx.kind !== 'master') {
+    const items = new Set((await db.all<{ item_id: string; account_id: string }>('SELECT item_id, account_id FROM accounts')).filter((a) => ids.includes(a.account_id)).map((a) => a.item_id));
+    rows.splice(0, rows.length, ...rows.filter((r) => items.has(r.item_id)));
+  }
   const limit = now.getTime() - STALE_DAYS * 86_400_000;
   const needsAttention = rows.filter((b) => !b.last_success_at || sqliteTime(b.last_success_at).getTime() < limit);
   return { total: rows.length, updated: rows.length - needsAttention.length, needsAttention };
@@ -2859,7 +2911,8 @@ export function onAccountMerge(hook: AccountMergeHook) {
  * rows are matched as duplicates; the previous identity is kept for a reversal.
  * different: remembered through later syncs. Changing a same to different reverses it.
  */
-export function decideAccounts(db: LedgerDb, accountA: string, accountB: string, decision: 'same' | 'different'): Promise<void> {
+export function decideAccounts(db: LedgerDb, accountA: string, accountB: string, decision: 'same' | 'different',
+  splitChoices?: Record<number, SplitChoice>): Promise<void> {
   const [a, b] = accountA < accountB ? [accountA, accountB] : [accountB, accountA];
   return serialized(() => db.transaction(async () => {
     const la = await db.get<{ id: number }>('SELECT ledger_account_id AS id FROM accounts WHERE account_id = ?', a);
@@ -2883,6 +2936,8 @@ export function decideAccounts(db: LedgerDb, accountA: string, accountB: string,
     if (decision === 'different' && prev?.decision === 'same' && prevId != null && moved.length) {
       // Move exactly the accounts this answer moved back to their own permanent account.
       const now = await db.get<{ id: number }>('SELECT ledger_account_id AS id FROM accounts WHERE account_id = ?', moved[0]);
+      // Profiles follow from the previewed snapshot (P1); refused here if the preview wasn't confirmed.
+      await restoreSplit(db, now?.id ?? la.id, prevId, splitChoices);
       await db.run(
         `UPDATE accounts SET ledger_account_id = ? WHERE account_id IN (SELECT value FROM json_each(?))`, prevId, JSON.stringify(moved));
       for (const h of accountMergeHooks) await h(db, { from_ledger_account_id: now?.id ?? la.id, to_ledger_account_id: prevId, reversed: true });
@@ -3090,13 +3145,15 @@ export type TransferLink = {
 
 /** Open transfer questions (suggested and changed pairs), or all links with a status. */
 /** With a period, only pairs with a side dated in it, as Review counts them; the other side is shown as context. */
-export async function transferLinks(db: LedgerDb, statuses: string[] = ['suggested', 'needs_review'], period?: { from: string; to: string }): Promise<TransferLink[]> {
+export async function transferLinks(db: LedgerDb, ctx: ProfileContext, statuses: string[] = ['suggested', 'needs_review'], period?: { from: string; to: string }): Promise<TransferLink[]> {
+  const inProfile = profileScope(ctx, 'review');
   const links = await db.all<{ id: number; status: TransferLink['status']; evidence: string | null; out_id: string; in_id: string; shared: number }>(
     `SELECT l.id, l.status, l.evidence, l.out_id, l.in_id,
             (SELECT COUNT(*) FROM transfer_links k WHERE k.id <> l.id AND k.status IN ('suggested', 'needs_review')
                AND (k.out_id IN (l.out_id, l.in_id) OR k.in_id IN (l.out_id, l.in_id))) AS shared
        FROM transfer_links l WHERE l.status IN (SELECT value FROM json_each(?))
         AND (? IS NULL OR EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id IN (l.out_id, l.in_id) AND t.date >= ? AND t.date <= ?))
+        AND (${inProfile === '1' ? '1' : `EXISTS (SELECT 1 ${TXN_FROM} WHERE t.transaction_id IN (l.out_id, l.in_id) AND ${inProfile})`})
       ORDER BY l.out_id, l.id`, JSON.stringify(statuses), period?.from ?? null, period?.from ?? null, period?.to ?? null);
   const out: TransferLink[] = [];
   for (const l of links) {
@@ -3298,10 +3355,12 @@ export type RefundLink = {
 };
 
 /** With a period, only refunds dated in it, as Review counts them. */
-export async function refundLinks(db: LedgerDb, statuses: string[] = ['suggested', 'needs_review'], period?: { from: string; to: string }): Promise<RefundLink[]> {
+export async function refundLinks(db: LedgerDb, ctx: ProfileContext, statuses: string[] = ['suggested', 'needs_review'], period?: { from: string; to: string }): Promise<RefundLink[]> {
+  const inProfile = profileScope(ctx, 'review');
   const links = await db.all<{ id: number; status: RefundLink['status']; reason: RefundLink['reason']; amount_cents: number; refund_id: string; purchase_id: string }>(
     `SELECT id, status, reason, amount_cents, refund_id, purchase_id FROM refund_links l WHERE status IN (SELECT value FROM json_each(?))
         AND (? IS NULL OR EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = l.refund_id AND t.date >= ? AND t.date <= ?))
+        AND (${inProfile === '1' ? '1' : `EXISTS (SELECT 1 ${TXN_FROM} WHERE t.transaction_id = l.refund_id AND ${inProfile})`})
       ORDER BY id`,
     JSON.stringify(statuses), period?.from ?? null, period?.from ?? null, period?.to ?? null);
   const out: RefundLink[] = [];
@@ -3472,35 +3531,14 @@ export function allAccounts(db: LedgerDb) {
  * and transactions here. If the server no longer knows the bank, the local
  * copy is still removed.
  */
+/** P1 (P01): Remove bank deletes history, so it's refused in every case until it returns as Disconnect (next-phase 2A). */
+export const REMOVE_BANK_UNAVAILABLE = 'Remove bank isn’t available yet. It will come back as Disconnect, which keeps your history.';
+
 export function removeBank(db: LedgerDb, api: Api, item_id: string): Promise<void> {
-  return serialized(async () => {
-    if (item_id === MANUAL_ITEM) throw new Error('Manual accounts are not a bank.');
-    try {
-      await api.removeItem(item_id);
-    } catch (e) {
-      if (!(e instanceof Error && e.message.includes('unknown item'))) throw e;
-    }
-    await db.transaction(async () => {
-      await db.run(
-        `DELETE FROM transaction_splits WHERE transaction_id IN (
-           SELECT t.transaction_id FROM transactions t JOIN accounts a ON a.account_id = t.account_id WHERE a.item_id = ?)`,
-        item_id,
-      );
-      await db.run(
-        `DELETE FROM receipts WHERE transaction_id IN (
-           SELECT t.transaction_id FROM transactions t JOIN accounts a ON a.account_id = t.account_id WHERE a.item_id = ?)`,
-        item_id,
-      );
-      const gone = await db.all<{ transaction_id: string }>(
-        'SELECT transaction_id FROM transactions WHERE account_id IN (SELECT account_id FROM accounts WHERE item_id = ?)', item_id);
-      for (const g of gone) await markOrphaned(db, g.transaction_id);
-      await db.run('DELETE FROM transactions WHERE account_id IN (SELECT account_id FROM accounts WHERE item_id = ?)', item_id);
-      await db.run('DELETE FROM accounts WHERE item_id = ?', item_id);
-      await db.run('DELETE FROM bank_items WHERE item_id = ?', item_id);
-      await markDuplicates(db); // a copy kept by the removed bank hands over to the survivor
-      await recheckLinks(db); // a transfer or refund that lost one side goes back to Review
-    });
-  });
+  // The old delete (accounts, transactions, splits, receipts) is gone from this release on purpose:
+  // refused here, in the backend, whatever the caller, with Master only or any number of profiles.
+  void db; void api; void item_id;
+  return Promise.reject(new Error(REMOVE_BANK_UNAVAILABLE));
 }
 
 // ---- F2 · account coverage ------------------------------------------------------------------
@@ -3703,8 +3741,10 @@ export async function monthQualifies(db: LedgerDb, ledgerAccountIds: number[], m
 }
 
 /** Months in a period whose history isn't complete on every account (F2), for the report's note. */
-export async function incompleteMonths(db: LedgerDb, from: string, to: string): Promise<string[]> {
-  const ids = (await db.all<{ id: number }>('SELECT DISTINCT ledger_account_id AS id FROM accounts WHERE ledger_account_id IS NOT NULL')).map((r) => r.id);
+export async function incompleteMonths(db: LedgerDb, ctx: ProfileContext, from: string, to: string): Promise<string[]> {
+  const ids = ctx.kind === 'master'
+    ? (await db.all<{ id: number }>('SELECT DISTINCT ledger_account_id AS id FROM accounts WHERE ledger_account_id IS NOT NULL')).map((r) => r.id)
+    : ctx.members.map((m) => m.ledger_account_id);
   if (!ids.length) return [];
   const out: string[] = [];
   for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = addDays(`${m}-28`, 7).slice(0, 7)) {
@@ -3845,4 +3885,467 @@ export async function savingsEligible(db: LedgerDb, account_id: string): Promise
   if (!a || a.type !== 'depository') return false;
   if (a.source === 'manual') return (a.currency_code ?? 'USD') === 'USD';
   return (await latestBalance(db, account_id))?.currency_code === 'USD';
+}
+
+// ---- profiles (P1 to P5) ----------------------------------------------------------
+
+/** Tables added in ledger version 7 (profiles). Windows creates them in desktop/src/main/migrations.ts (frozen copy). */
+export const SCHEMA_V7_TABLES = `
+-- P1: named views over the one ledger. Master is built in and holds every account.
+CREATE TABLE IF NOT EXISTS profiles (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  name                TEXT NOT NULL,
+  kind                TEXT NOT NULL CHECK (kind IN ('master', 'custom')),
+  status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+  template            TEXT CHECK (template IN ('business', 'personal')),
+  sort_order          INTEGER NOT NULL DEFAULT 0,
+  membership_version  INTEGER NOT NULL DEFAULT 0,
+  created_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_master ON profiles(kind) WHERE kind = 'master';
+-- P1: a custom profile's accounts, by permanent identity. conflict_with is set while a merge left two filters to choose from.
+CREATE TABLE IF NOT EXISTS profile_accounts (
+  profile_id         INTEGER NOT NULL REFERENCES profiles(id),
+  ledger_account_id  INTEGER NOT NULL REFERENCES ledger_accounts(id),
+  use_filter         TEXT NOT NULL DEFAULT 'all' CHECK (use_filter IN ('all', 'business', 'personal')),
+  added_at           TEXT NOT NULL DEFAULT (datetime('now')),
+  conflict_with      TEXT,
+  PRIMARY KEY (profile_id, ledger_account_id)
+);
+-- P1: what changed and when, for the record and for stored plans. Reports use current membership for all dates.
+CREATE TABLE IF NOT EXISTS profile_account_history (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  profile_id         INTEGER NOT NULL,
+  ledger_account_id  INTEGER NOT NULL,
+  use_filter         TEXT,
+  from_at            TEXT NOT NULL DEFAULT (datetime('now')),
+  to_at              TEXT
+);
+-- P1: memberships of both accounts just before a merge, so a reversal can restore them.
+CREATE TABLE IF NOT EXISTS identity_merge_snapshots (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_ledger_id     INTEGER NOT NULL,
+  to_ledger_id       INTEGER NOT NULL,
+  memberships_json   TEXT NOT NULL,
+  created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+  reversed_at        TEXT
+);
+-- P4: per-profile preferences. Device settings stay on the device.
+CREATE TABLE IF NOT EXISTS profile_prefs (
+  profile_id  INTEGER NOT NULL REFERENCES profiles(id),
+  key         TEXT NOT NULL,
+  value       TEXT,
+  PRIMARY KEY (profile_id, key)
+);
+`;
+export const MASTER_SQL = "INSERT INTO profiles (name, kind, sort_order) SELECT 'Master', 'master', 0 WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE kind = 'master')";
+
+export type UseFilter = 'all' | 'business' | 'personal';
+export type ProfileMember = { ledger_account_id: number; use_filter: UseFilter; provisional: boolean };
+/**
+ * P3: which accounts a request is about. Resolved once when a request starts and used
+ * until it ends. version is the profile's membership version when it was resolved.
+ */
+export type ProfileContext = { profile_id: number; kind: 'master' | 'custom'; name: string; version: number; members: ProfileMember[] };
+export type Profile = {
+  id: number; name: string; kind: 'master' | 'custom'; status: 'active' | 'archived'; template: 'business' | 'personal' | null;
+  sort_order: number; membership_version: number; accounts: number;
+};
+export const USE_FILTER_LABEL: Record<UseFilter, string> = { all: 'All transactions', business: 'Business only', personal: 'Personal only' };
+
+/** Every profile, Master first. */
+export function profiles(db: LedgerDb, includeArchived = true): Promise<Profile[]> {
+  return db.all<Profile>(
+    `SELECT p.id, p.name, p.kind, p.status, p.template, p.sort_order, p.membership_version,
+            CASE WHEN p.kind = 'master' THEN (SELECT COUNT(*) FROM ledger_accounts l WHERE EXISTS (SELECT 1 FROM accounts a WHERE a.ledger_account_id = l.id))
+                 ELSE (SELECT COUNT(*) FROM profile_accounts m WHERE m.profile_id = p.id) END AS accounts
+       FROM profiles p ${includeArchived ? '' : "WHERE p.status = 'active'"}
+      ORDER BY p.kind = 'custom', p.sort_order, p.id`);
+}
+
+export async function masterProfileId(db: LedgerDb): Promise<number> {
+  const r = await db.get<{ id: number }>("SELECT id FROM profiles WHERE kind = 'master'");
+  if (!r) throw new Error('Master profile missing.');
+  return r.id;
+}
+
+/** P3: the snapshot a request runs with. An unknown id falls back to nothing: a request can't see another profile by mistake. */
+export async function profileContext(db: LedgerDb, profile_id: number): Promise<ProfileContext> {
+  const p = await db.get<{ id: number; kind: 'master' | 'custom'; name: string; membership_version: number }>(
+    'SELECT id, kind, name, membership_version FROM profiles WHERE id = ?', profile_id);
+  if (!p) throw new Error('That profile no longer exists.');
+  const members = p.kind === 'master' ? [] : (await db.all<{ ledger_account_id: number; use_filter: UseFilter; conflict_with: string | null }>(
+    'SELECT ledger_account_id, use_filter, conflict_with FROM profile_accounts WHERE profile_id = ? ORDER BY ledger_account_id', profile_id))
+    .map((m) => ({ ledger_account_id: m.ledger_account_id, use_filter: m.use_filter, provisional: m.conflict_with != null }));
+  return { profile_id: p.id, kind: p.kind, name: p.name, version: p.membership_version, members };
+}
+
+export async function masterContext(db: LedgerDb): Promise<ProfileContext> {
+  return profileContext(db, await masterProfileId(db));
+}
+
+const TRANSFERISH = () => `${FLOW_TYPE} IN ('transfer', 'owner_draw')`;
+const FILTERS: UseFilter[] = ['all', 'business', 'personal'];
+/**
+ * P2 as SQL over t (transactions), a (accounts) and c (categories), with no parameters:
+ * - ledger: what the profile's lists show (the filter, transfers always, a provisional member in full);
+ * - review: also rows waiting for Business or Personal that the filter might include;
+ * - counted: what adds into totals (a provisional member adds nothing until you choose).
+ */
+export function profileScope(ctx: ProfileContext, mode: 'ledger' | 'review' | 'counted'): string {
+  if (ctx.kind === 'master') return '1';
+  if (!ctx.members.length) return '0';
+  const parts = ctx.members.map((m) => {
+    if (!Number.isSafeInteger(m.ledger_account_id) || !FILTERS.includes(m.use_filter)) throw new Error('Bad profile member.');
+    let cond: string;
+    if (m.provisional) cond = mode === 'counted' ? '0' : '1';
+    else if (m.use_filter === 'all') cond = '1';
+    else if (mode === 'review') cond = `(t.use IN ('${m.use_filter}', 'undecided') OR ${TRANSFERISH()})`;
+    else cond = `(t.use = '${m.use_filter}' OR ${TRANSFERISH()})`;
+    return `(a.ledger_account_id = ${m.ledger_account_id} AND ${cond})`;
+  });
+  return `(${parts.join(' OR ')})`;
+}
+
+/** The Plaid accounts in a profile, any filter: the set transfers are judged against (P5). */
+export async function profileAccountIds(db: LedgerDb, ctx: ProfileContext): Promise<string[]> {
+  if (ctx.kind === 'master') return (await db.all<{ account_id: string }>('SELECT account_id FROM accounts')).map((r) => r.account_id);
+  const ids = ctx.members.map((m) => m.ledger_account_id);
+  if (!ids.length) return [];
+  return (await db.all<{ account_id: string }>(
+    `SELECT account_id FROM accounts WHERE ledger_account_id IN (${ids.map(() => '?').join(', ')})`, ...ids)).map((r) => r.account_id);
+}
+
+async function bumpMembership(db: LedgerDb, profile_id: number) {
+  await db.run('UPDATE profiles SET membership_version = membership_version + 1 WHERE id = ?', profile_id);
+}
+
+async function customProfile(db: LedgerDb, profile_id: number) {
+  const p = await db.get<{ kind: string }>('SELECT kind FROM profiles WHERE id = ?', profile_id);
+  if (!p) throw new Error('That profile no longer exists.');
+  if (p.kind === 'master') throw new Error('Master always holds every account. It can’t be changed.');
+}
+
+function checkProfileName(name: string) {
+  const n = name.trim();
+  if (!n) throw new Error('Enter a name.');
+  if (n.length > 60) throw new Error('Keep the name under 60 characters.');
+  if (n.toLowerCase() === 'master') throw new Error('Master is the built-in profile. Choose another name.');
+  return n;
+}
+
+/** A new profile, empty or from a template. A template only names it; you still choose the accounts. */
+export async function addProfile(db: LedgerDb, name: string, template: 'business' | 'personal' | null = null): Promise<number> {
+  const n = checkProfileName(name);
+  let id = 0;
+  await db.transaction(async () => {
+    await db.run(
+      "INSERT INTO profiles (name, kind, template, sort_order) VALUES (?, 'custom', ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM profiles))",
+      n, template);
+    id = (await db.get<{ id: number }>('SELECT last_insert_rowid() AS id'))!.id;
+  });
+  return id;
+}
+
+export async function renameProfile(db: LedgerDb, profile_id: number, name: string) {
+  await customProfile(db, profile_id);
+  await db.run('UPDATE profiles SET name = ? WHERE id = ?', checkProfileName(name), profile_id);
+}
+
+/** Moves a custom profile up (-1) or down (+1) in the switcher. */
+export async function moveProfile(db: LedgerDb, profile_id: number, step: -1 | 1) {
+  await customProfile(db, profile_id);
+  await db.transaction(async () => {
+    const list = (await db.all<{ id: number }>("SELECT id FROM profiles WHERE kind = 'custom' ORDER BY sort_order, id")).map((r) => r.id);
+    const i = list.indexOf(profile_id);
+    const j = i + step;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    for (let k = 0; k < list.length; k++) await db.run('UPDATE profiles SET sort_order = ? WHERE id = ?', k + 1, list[k]);
+  });
+}
+
+/** Archiving hides a profile from the switcher and keeps everything. */
+export async function setProfileArchived(db: LedgerDb, profile_id: number, archived: boolean) {
+  await customProfile(db, profile_id);
+  await db.run('UPDATE profiles SET status = ? WHERE id = ?', archived ? 'archived' : 'active', profile_id);
+}
+
+/** Tables that will reference a profile (goals, saved paydays). A profile any of them use can only be archived. */
+const PROFILE_REFERENCES: string[] = [];
+
+/** Deleting removes only memberships and preferences. Transactions and decisions are never touched (P01). */
+export async function deleteProfile(db: LedgerDb, profile_id: number) {
+  await customProfile(db, profile_id);
+  await db.transaction(async () => {
+    for (const table of PROFILE_REFERENCES)
+      if (await db.get(`SELECT 1 AS x FROM ${table} WHERE profile_id = ?`, profile_id))
+        throw new Error('This profile has goal history. Archive it instead.');
+    await db.run("UPDATE profile_account_history SET to_at = datetime('now') WHERE profile_id = ? AND to_at IS NULL", profile_id);
+    await db.run('DELETE FROM profile_accounts WHERE profile_id = ?', profile_id);
+    await db.run('DELETE FROM profile_prefs WHERE profile_id = ?', profile_id);
+    await db.run('DELETE FROM profiles WHERE id = ?', profile_id);
+  });
+}
+
+export type ProfileAccountRow = {
+  ledger_account_id: number; name: string; mask: string | null; institution_name: string | null; source: 'bank' | 'manual';
+  archived: boolean; member: boolean; use_filter: UseFilter | null; provisional: boolean; conflict_with: UseFilter[];
+  default_use: AccountUse; also_in: string[];
+};
+
+/** Every permanent account, with whether it's in this profile and which other profiles it's in. */
+export async function profileAccounts(db: LedgerDb, profile_id: number): Promise<ProfileAccountRow[]> {
+  const rows = await db.all<{
+    ledger_account_id: number; name: string; mask: string | null; institution_name: string | null; source: 'bank' | 'manual';
+    default_use: AccountUse; use_filter: UseFilter | null; conflict_with: string | null; also_in: string | null; live: number;
+  }>(
+    `SELECT l.id AS ledger_account_id, a.name, a.mask, b.institution_name, a.source, a.default_use,
+            m.use_filter, m.conflict_with,
+            (SELECT group_concat(p.name, '|') FROM profile_accounts o JOIN profiles p ON p.id = o.profile_id
+              WHERE o.ledger_account_id = l.id AND o.profile_id <> ? AND p.status = 'active') AS also_in,
+            1 AS live
+       FROM ledger_accounts l
+       JOIN accounts a ON a.account_id = (SELECT account_id FROM accounts x WHERE x.ledger_account_id = l.id ORDER BY x.rowid DESC LIMIT 1)
+       JOIN bank_items b ON b.item_id = a.item_id
+       LEFT JOIN profile_accounts m ON m.profile_id = ? AND m.ledger_account_id = l.id
+      ORDER BY a.source, lower(a.name), a.mask`, profile_id, profile_id);
+  return rows.map((r) => ({
+    ledger_account_id: r.ledger_account_id, name: r.name, mask: r.mask, institution_name: r.institution_name, source: r.source,
+    archived: false, member: r.use_filter != null, use_filter: r.use_filter, provisional: r.conflict_with != null,
+    conflict_with: r.conflict_with ? (JSON.parse(r.conflict_with) as UseFilter[]) : [], default_use: r.default_use,
+    also_in: r.also_in ? r.also_in.split('|') : [],
+  }));
+}
+
+/**
+ * Puts an account in a profile with a filter, changes its filter, or (null) takes it out.
+ * Membership only: no transaction, default or decision changes (P02). Choosing a filter
+ * also settles a provisional membership left by a merge.
+ */
+export async function setProfileAccount(db: LedgerDb, profile_id: number, ledger_account_id: number, use_filter: UseFilter | null) {
+  await customProfile(db, profile_id);
+  if (use_filter != null && !FILTERS.includes(use_filter)) throw new Error('Unknown filter.');
+  await db.transaction(async () => {
+    if (!(await db.get('SELECT 1 AS x FROM ledger_accounts WHERE id = ?', ledger_account_id))) throw new Error('Account not found.');
+    const cur = await db.get<{ use_filter: UseFilter; conflict_with: string | null }>(
+      'SELECT use_filter, conflict_with FROM profile_accounts WHERE profile_id = ? AND ledger_account_id = ?', profile_id, ledger_account_id);
+    if (cur && cur.use_filter === use_filter && cur.conflict_with == null) return;
+    if (!cur && use_filter == null) return;
+    await db.run("UPDATE profile_account_history SET to_at = datetime('now') WHERE profile_id = ? AND ledger_account_id = ? AND to_at IS NULL",
+      profile_id, ledger_account_id);
+    if (use_filter == null) {
+      await db.run('DELETE FROM profile_accounts WHERE profile_id = ? AND ledger_account_id = ?', profile_id, ledger_account_id);
+    } else {
+      await db.run(
+        `INSERT INTO profile_accounts (profile_id, ledger_account_id, use_filter) VALUES (?, ?, ?)
+         ON CONFLICT(profile_id, ledger_account_id) DO UPDATE SET use_filter = excluded.use_filter, conflict_with = NULL`,
+        profile_id, ledger_account_id, use_filter);
+      await db.run('INSERT INTO profile_account_history (profile_id, ledger_account_id, use_filter) VALUES (?, ?, ?)',
+        profile_id, ledger_account_id, use_filter);
+    }
+    await bumpMembership(db, profile_id);
+  });
+}
+
+export type AskPrompt = { ledger_account_id: number; account_id: string; name: string; mask: string | null; filters: string[]; default_use: AccountUse };
+
+/**
+ * P02: an account in profiles with different filters whose default isn't Ask. Foxrain asks
+ * "Set new transactions to Ask?"; nothing changes until you answer. Keep is remembered
+ * until the filters change.
+ */
+export async function askPrompts(db: LedgerDb): Promise<AskPrompt[]> {
+  const rows = await db.all<{ ledger_account_id: number; filters: string }>(
+    `SELECT m.ledger_account_id, group_concat(DISTINCT m.use_filter) AS filters
+       FROM profile_accounts m JOIN profiles p ON p.id = m.profile_id
+      WHERE p.status = 'active' AND m.use_filter <> 'all' AND m.conflict_with IS NULL
+      GROUP BY m.ledger_account_id HAVING COUNT(DISTINCT m.use_filter) > 1`);
+  const out: AskPrompt[] = [];
+  for (const r of rows) {
+    const sig = r.filters.split(',').sort().join(',');
+    const kept = await db.get<{ value: string }>('SELECT value FROM ledger_meta WHERE key = ?', `ask_kept:${r.ledger_account_id}`);
+    if (kept?.value === sig) continue;
+    const accts = await db.all<{ account_id: string; name: string; mask: string | null; default_use: AccountUse }>(
+      "SELECT account_id, name, mask, default_use FROM accounts WHERE ledger_account_id = ? AND default_use <> 'ask'", r.ledger_account_id);
+    for (const a of accts) out.push({ ledger_account_id: r.ledger_account_id, ...a, filters: sig.split(',').map((f) => USE_FILTER_LABEL[f as UseFilter]) });
+  }
+  return out;
+}
+
+/** Your answer to an Ask prompt. Only Set to Ask changes anything, and only the default for new transactions. */
+export async function answerAskPrompt(db: LedgerDb, ledger_account_id: number, answer: 'ask' | 'keep') {
+  await db.transaction(async () => {
+    if (answer === 'ask') {
+      await db.run("UPDATE accounts SET default_use = 'ask' WHERE ledger_account_id = ?", ledger_account_id);
+      await db.run('DELETE FROM ledger_meta WHERE key = ?', `ask_kept:${ledger_account_id}`);
+      return;
+    }
+    const r = await db.get<{ filters: string | null }>(
+      `SELECT group_concat(DISTINCT m.use_filter) AS filters FROM profile_accounts m JOIN profiles p ON p.id = m.profile_id
+        WHERE p.status = 'active' AND m.use_filter <> 'all' AND m.ledger_account_id = ?`, ledger_account_id);
+    const sig = (r?.filters ?? '').split(',').filter(Boolean).sort().join(',');
+    await db.run('INSERT INTO ledger_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', `ask_kept:${ledger_account_id}`, sig);
+  });
+}
+
+/** Per-profile preferences (P4). */
+export async function profilePrefs(db: LedgerDb, profile_id: number): Promise<Record<string, string>> {
+  const rows = await db.all<{ key: string; value: string | null }>('SELECT key, value FROM profile_prefs WHERE profile_id = ?', profile_id);
+  return Object.fromEntries(rows.filter((r) => r.value != null).map((r) => [r.key, r.value as string]));
+}
+
+export const PROFILE_PREF_KEYS = ['headline', 'period', 'color'] as const;
+export async function setProfilePref(db: LedgerDb, profile_id: number, key: (typeof PROFILE_PREF_KEYS)[number], value: string | null) {
+  if (!PROFILE_PREF_KEYS.includes(key)) throw new Error('Unknown preference.');
+  if (!(await db.get('SELECT 1 AS x FROM profiles WHERE id = ?', profile_id))) throw new Error('That profile no longer exists.');
+  if (value == null) await db.run('DELETE FROM profile_prefs WHERE profile_id = ? AND key = ?', profile_id, key);
+  else await db.run('INSERT INTO profile_prefs (profile_id, key, value) VALUES (?, ?, ?) ON CONFLICT(profile_id, key) DO UPDATE SET value = excluded.value',
+    profile_id, key, value);
+}
+
+export type ProfileBalance = { cents: number | null; reason: 'ok' | 'shared_account' | 'no_eligible_balance' | 'empty' };
+
+/**
+ * P2: a combined balance only when every member shows all its transactions and has an
+ * eligible balance (F3). One balance per permanent account: the newest by the bank's time,
+ * never two added together.
+ */
+export async function profileBalance(db: LedgerDb, ctx: ProfileContext): Promise<ProfileBalance> {
+  let ledgerIds: number[];
+  if (ctx.kind === 'master') ledgerIds = (await db.all<{ id: number }>('SELECT DISTINCT ledger_account_id AS id FROM accounts WHERE ledger_account_id IS NOT NULL')).map((r) => r.id);
+  else {
+    if (ctx.members.some((m) => m.use_filter !== 'all' || m.provisional)) return { cents: null, reason: 'shared_account' };
+    ledgerIds = ctx.members.map((m) => m.ledger_account_id);
+  }
+  if (!ledgerIds.length) return { cents: null, reason: 'empty' };
+  let total = 0;
+  for (const id of ledgerIds) {
+    const accts = await db.all<{ account_id: string; source: string; type: string | null }>('SELECT account_id, source, type FROM accounts WHERE ledger_account_id = ?', id);
+    let best: { cents: number; at: string } | null = null;
+    for (const a of accts) {
+      if (!(await savingsEligible(db, a.account_id))) continue;
+      if (a.source === 'manual') {
+        const m = (await manualAccounts(db)).find((x) => x.account_id === a.account_id);
+        if (m?.balance_cents != null) best = { cents: m.balance_cents, at: '9999' };
+        continue;
+      }
+      const b = await latestBalance(db, a.account_id);
+      if (b?.current_cents == null) continue;
+      const at = b.source_as_of ?? '';
+      if (!best || at > best.at) best = { cents: b.current_cents, at };
+    }
+    if (!best) return { cents: null, reason: 'no_eligible_balance' };
+    total += best.cents;
+  }
+  return { cents: total, reason: 'ok' };
+}
+
+/**
+ * P1 (P06, R03): profiles follow an account merge or its reversal in the same transaction.
+ * A merge keeps a snapshot, moves memberships to the surviving identity, joins equal
+ * filters and marks conflicting ones provisional (never the union).
+ */
+onAccountMerge(async (db, { from_ledger_account_id: from, to_ledger_account_id: to, reversed }) => {
+  if (!(await db.get("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'profile_accounts'"))) return;
+  if (reversed) return; // reversals run through splitAccounts, which restores the snapshot
+  const snap = await db.all<{ profile_id: number; ledger_account_id: number; use_filter: UseFilter; conflict_with: string | null; added_at: string }>(
+    'SELECT profile_id, ledger_account_id, use_filter, conflict_with, added_at FROM profile_accounts WHERE ledger_account_id IN (?, ?)', from, to);
+  const mark = (await db.get<{ n: number | null }>('SELECT MAX(id) AS n FROM profile_account_history'))?.n ?? 0;
+  await db.run('INSERT INTO identity_merge_snapshots (from_ledger_id, to_ledger_id, memberships_json) VALUES (?, ?, ?)', from, to, JSON.stringify({ members: snap, mark }));
+  for (const m of snap.filter((s) => s.ledger_account_id === from)) {
+    const there = snap.find((s) => s.ledger_account_id === to && s.profile_id === m.profile_id);
+    await db.run('DELETE FROM profile_accounts WHERE profile_id = ? AND ledger_account_id = ?', m.profile_id, from);
+    if (!there) {
+      await db.run('INSERT INTO profile_accounts (profile_id, ledger_account_id, use_filter, added_at, conflict_with) VALUES (?, ?, ?, ?, ?)',
+        m.profile_id, to, m.use_filter, m.added_at, m.conflict_with);
+    } else if (there.use_filter !== m.use_filter || m.conflict_with) {
+      const both = [...new Set([there.use_filter, m.use_filter, ...(there.conflict_with ? JSON.parse(there.conflict_with) : []), ...(m.conflict_with ? JSON.parse(m.conflict_with) : [])])].sort();
+      await db.run('UPDATE profile_accounts SET conflict_with = ? WHERE profile_id = ? AND ledger_account_id = ?', JSON.stringify(both), m.profile_id, to);
+    }
+    await bumpMembership(db, m.profile_id);
+  }
+});
+
+export type SplitChoice = 'survivor' | 'split' | 'both';
+export type SplitPreview = {
+  /** Memberships that go back to how they were before the merge. */
+  restored: { profile: string; account: string; use_filter: UseFilter }[];
+  /** Memberships added or changed after the merge: you choose which account each applies to. Keyed by profile id. */
+  choose: { profile_id: number; profile: string; use_filter: UseFilter }[];
+  survivor_name: string; split_name: string;
+};
+
+type MergeSnap = { id: number; created_at: string; members: { profile_id: number; ledger_account_id: number; use_filter: UseFilter; conflict_with: string | null; added_at: string }[]; mark: number };
+
+async function latestSnapshot(db: LedgerDb, split: number, survivor: number): Promise<MergeSnap | null> {
+  const r = await db.get<{ id: number; created_at: string; memberships_json: string }>(
+    'SELECT id, created_at, memberships_json FROM identity_merge_snapshots WHERE from_ledger_id = ? AND to_ledger_id = ? AND reversed_at IS NULL ORDER BY id DESC LIMIT 1',
+    split, survivor);
+  if (!r) return null;
+  const j = JSON.parse(r.memberships_json);
+  return Array.isArray(j) ? { id: r.id, created_at: r.created_at, members: j, mark: 0 } : { id: r.id, created_at: r.created_at, members: j.members, mark: j.mark };
+}
+
+async function splitPlan(db: LedgerDb, survivor: number, split: number) {
+  const snap = await latestSnapshot(db, split, survivor);
+  const current = await db.all<{ profile_id: number; use_filter: UseFilter; conflict_with: string | null }>(
+    'SELECT profile_id, use_filter, conflict_with FROM profile_accounts WHERE ledger_account_id = ?', survivor);
+  const live = new Set((await db.all<{ id: number }>('SELECT id FROM profiles')).map((r) => r.id));
+  const changed = new Set((await db.all<{ profile_id: number }>(
+    'SELECT DISTINCT profile_id FROM profile_account_history WHERE ledger_account_id = ? AND id > ?', survivor, snap?.mark ?? 0)).map((r) => r.profile_id));
+  const restore = (snap?.members ?? []).filter((m) => live.has(m.profile_id) && !changed.has(m.profile_id));
+  const choose = current.filter((c) => changed.has(c.profile_id) && c.conflict_with == null);
+  return { snap, restore, choose };
+}
+
+/** P1 reversal preview: what a split restores and what needs your choice. Nothing changes. */
+export async function accountSplitPreview(db: LedgerDb, accountA: string, accountB: string): Promise<SplitPreview> {
+  const [a, b] = accountA < accountB ? [accountA, accountB] : [accountB, accountA];
+  const prev = await db.get<{ decision: string; prev_ledger_account_id: number | null }>(
+    'SELECT decision, prev_ledger_account_id FROM account_identity_decisions WHERE plaid_account_a = ? AND plaid_account_b = ?', a, b);
+  const la = await db.get<{ id: number }>('SELECT ledger_account_id AS id FROM accounts WHERE account_id = ?', a);
+  const empty = { restored: [], choose: [], survivor_name: '', split_name: '' };
+  if (prev?.decision !== 'same' || prev.prev_ledger_account_id == null || !la) return empty;
+  const { restore, choose } = await splitPlan(db, la.id, prev.prev_ledger_account_id);
+  const pname = async (id: number) => (await db.get<{ name: string }>('SELECT name FROM profiles WHERE id = ?', id))?.name ?? '';
+  const aname = async (id: number) => (await db.get<{ display_name: string }>('SELECT display_name FROM ledger_accounts WHERE id = ?', id))?.display_name ?? '';
+  return {
+    restored: await Promise.all(restore.map(async (m) => ({ profile: await pname(m.profile_id), account: await aname(m.ledger_account_id), use_filter: m.use_filter }))),
+    choose: await Promise.all(choose.map(async (c) => ({ profile_id: c.profile_id, profile: await pname(c.profile_id), use_filter: c.use_filter }))),
+    survivor_name: await aname(la.id), split_name: await aname(prev.prev_ledger_account_id),
+  };
+}
+
+/** Applies a previewed split inside decideAccounts' transaction. */
+async function restoreSplit(db: LedgerDb, survivor: number, split: number, choices: Record<number, SplitChoice> | undefined) {
+  if (!(await db.get("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'profile_accounts'"))) return;
+  const { snap, restore, choose } = await splitPlan(db, survivor, split);
+  if ((restore.length || choose.length) && !choices) throw new Error('Check the preview before splitting these accounts.');
+  for (const c of choose) if (!choices?.[c.profile_id]) throw new Error('Choose which account each changed membership applies to.');
+  const touched = new Set<number>();
+  const current = await db.all<{ profile_id: number; use_filter: UseFilter; added_at: string }>(
+    'SELECT profile_id, use_filter, added_at FROM profile_accounts WHERE ledger_account_id = ?', survivor);
+  for (const c of current) if (!choose.some((x) => x.profile_id === c.profile_id)) {
+    await db.run('DELETE FROM profile_accounts WHERE profile_id = ? AND ledger_account_id = ?', c.profile_id, survivor);
+    touched.add(c.profile_id);
+  }
+  for (const m of restore) {
+    await db.run(
+      `INSERT INTO profile_accounts (profile_id, ledger_account_id, use_filter, added_at, conflict_with) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(profile_id, ledger_account_id) DO UPDATE SET use_filter = excluded.use_filter, conflict_with = excluded.conflict_with`,
+      m.profile_id, m.ledger_account_id, m.use_filter, m.added_at, m.conflict_with);
+    touched.add(m.profile_id);
+  }
+  for (const c of choose) {
+    const ch = choices![c.profile_id];
+    if (ch === 'split' || ch === 'both')
+      await db.run(
+        `INSERT INTO profile_accounts (profile_id, ledger_account_id, use_filter) VALUES (?, ?, ?)
+         ON CONFLICT(profile_id, ledger_account_id) DO UPDATE SET use_filter = excluded.use_filter, conflict_with = NULL`, c.profile_id, split, c.use_filter);
+    if (ch === 'split') await db.run('DELETE FROM profile_accounts WHERE profile_id = ? AND ledger_account_id = ?', c.profile_id, survivor);
+    touched.add(c.profile_id);
+  }
+  for (const p of touched) await bumpMembership(db, p);
+  if (snap) await db.run("UPDATE identity_merge_snapshots SET reversed_at = datetime('now') WHERE id = ?", snap.id);
 }
