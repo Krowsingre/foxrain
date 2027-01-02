@@ -269,3 +269,20 @@ test('P4 review 2: the flag names the verified copy and its digest, and that cop
   books.db!.close();
   assert.doesNotMatch(readFileSync(join(__dirname, '..', 'src', 'main', 'ledger-startup.ts'), 'utf8'), /baselineSnapshot|reverse\(\)/);
 });
+
+test('P4 review 2 (Codex): three copies that sort after this attempt\'s copy do not get it pruned', async (t) => {
+  const dir = dirOf();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeLedger(dir, { version: 6 });
+  counted(dir);
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(dir, 'snapshots'), { recursive: true });
+  for (const n of ['zzzz-a.db', 'zzzz-b.db', 'zzzz-c.db']) writeFileSync(join(dir, 'snapshots', n), 'older copy');
+  const books = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
+  assert.equal(books.state, 'ready');
+  assert.equal(existsSync(join(dir, 'master-check.json')), false);
+  books.db!.close();
+  const again = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
+  assert.equal(again.state, 'ready');
+  again.db!.close();
+});

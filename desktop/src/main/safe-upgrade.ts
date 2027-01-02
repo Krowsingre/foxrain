@@ -297,12 +297,12 @@ function snapshotFiles(o: Options): string[] {
 }
 
 /** Keep the newest few; never remove one a marker names. */
-function pruneSnapshots(o: Options) {
+function pruneSnapshots(o: Options, handedOver?: string) {
   const keep = o.keepSnapshots ?? 3;
   const m = readMarker(o.dir);
   const named = m && m !== 'damaged' ? m.snapshot : undefined;
   const all = snapshotFiles(o);
-  const kept = new Set((o.keep ?? []).map((k) => basename(k)));
+  const kept = new Set([...(o.keep ?? []), ...(handedOver ? [handedOver] : [])].map((k) => basename(k)));
   for (const f of all.slice(0, Math.max(0, all.length - keep))) if (f !== named && !kept.has(basename(f))) rmSync(f, { force: true });
 }
 
@@ -506,7 +506,8 @@ function finish(o: Options, ledger: string, upgraded: { from: number; to: number
 function cleanUp(o: Options, m: Marker) {
   o.onVerified?.({ ...m, stage: 'verified' });
   deleteMarker(o);
-  pruneSnapshots(o);
+  // A copy handed over to onVerified is still needed by the caller, so it is never pruned here.
+  pruneSnapshots(o, o.onVerified ? m.snapshot : undefined);
 }
 
 /** Returns a result, or null to carry on with a normal open (and upgrade). */
