@@ -51,7 +51,7 @@ embre chose "Keep all six" on 2 January 2027, before this review arrived.
   - If they differ, or the check can't run, `restoreLatestSnapshot` (safe-upgrade.ts) puts back the version-6 copy through the runner's staged, resumable restore, and the books open read-only with the usual "put back the copy it made first" notice.
   - The file stays until the check has run, so a crash between the step to 7 and the check runs it on the next open.
   - Tests (`master-check.test.ts`, 4 tests): a 0.8.2-era ledger (version 2) passes, with no file left and Master equal to the version-6 copy; a faulty step to 7 that changes one amount is rolled back to version 6, read-only; a crash before the check runs it on the next open; books already at 7 and new books skip it.
-  - **iPhone: not built.** The iPhone has no protected upgrade and no safety copy yet (Phase 0 there waits for its driver check), so it couldn't put anything back. embre is asked whether it should block opening instead, or wait for the iPhone's Phase 0.
+  - **iPhone: not built.** The iPhone has no protected upgrade and no safety copy yet (Phase 0 there waits for its driver check), so it couldn't put anything back. embre chose "Wait for iPhone safe upgrades" (2 January 2027): the iPhone gets the check together with its safety copies.
 
 ## 4. Tests
 
@@ -84,4 +84,4 @@ All three findings reproduced or confirmed against the code. All are fixed.
 
 Tests: 305 pass on the encrypted driver, with 5 new in `master-check.test.ts` (crash cases in a child process with a real kill) and 2 new in `profiles-independent.test.ts`.
 
-The review doesn't mention the iPhone Master check question, which is still open for embre.
+embre has since decided the iPhone question: wait for iPhone safe upgrades.
