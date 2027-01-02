@@ -3691,7 +3691,14 @@ async function logSync(db: LedgerDb, e: { item_id: string; started_at: string; r
 async function deriveCoverage(db: LedgerDb, ledger_account_id: number, now: Date): Promise<CoverageInterval[]> {
   const today = toDay(now);
   const out: CoverageInterval[] = [];
-  const push = (from: string, to: string, state: CoverageState, evidence: object, source: 'sync' | 'you' = 'sync') => {
+  // 2B: after a restore, intervals that rest only on syncs from before it are marked restored.
+  // They keep their state; only a sync made after the restore can verify anything new.
+  const mark = Number((await db.get<{ value: string }>("SELECT value FROM ledger_meta WHERE key = 'restored_log_mark'"))?.value ?? NaN);
+  const logIds = (e: Record<string, unknown>) => [...((e.sync_log as number[]) ?? []), ...((e.failed as number[]) ?? []),
+    ...(typeof e.closed_by === 'number' ? [e.closed_by] : []), ...(typeof e.restarted_by === 'number' ? [e.restarted_by] : [])];
+  const push = (from: string, to: string, state: CoverageState, evidence: Record<string, unknown>, source: 'sync' | 'you' = 'sync') => {
+    const ids = logIds(evidence);
+    if (Number.isFinite(mark) && ids.length && ids.every((i) => i <= mark)) evidence = { ...evidence, restored: true };
     if (from <= to) out.push({ ledger_account_id, from_date: from, to_date: to, state, evidence: JSON.stringify(evidence), source });
   };
   // The account first linked holds the evidence. A later link of the same account (a reconnect)

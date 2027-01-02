@@ -9,7 +9,7 @@
 // The crypto and compression come from the app (`BackupCrypto`): Node's on Windows, pure-JS
 // libraries on iPhone. Both must produce the same bytes for the same input; a test checks that.
 
-import type { LedgerDb, SqlValue } from './ledger';
+import { refreshCoverage, type LedgerDb, type SqlValue } from './ledger';
 
 export const BACKUP_FORMAT = 1;
 export const BACKUP_MAGIC = 'FOXRAIN-BACKUP 1\n';
@@ -328,7 +328,10 @@ export async function restoreInto(db: LedgerDb, parsed: { header: BackupHeader; 
     }
     await db.run("INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('restored_from', ?)", header.created_at);
     await db.run("INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('restored_at', datetime('now'))");
+    // Coverage resting only on syncs up to here is marked restored (deriveCoverage).
+    await db.run("INSERT OR REPLACE INTO ledger_meta (key, value) SELECT 'restored_log_mark', COALESCE(MAX(id), 0) FROM sync_log");
   });
+  await refreshCoverage(db);
 }
 
 /** Figures a round trip must keep the same (the plan's "identical gross income, gross expenses, rules and decisions"). */
