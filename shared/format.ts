@@ -32,6 +32,25 @@ export const money = (cents: number, currency?: string | null) => {
   return `${cents < 0 ? '−' : ''}$${n}`;
 };
 
+/** An amount whose currency may not be checked yet: dollars only when confirmed, never a $ on anything else. */
+export const moneyChecked = (cents: number, code: string | null, state: string) => {
+  if (state === 'confirmed_usd') return money(cents);
+  if (state === 'confirmed_foreign') return money(cents, code);
+  const n = (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${cents < 0 ? '−' : ''}${n}${code ? ` ${code}` : ''} (currency not checked)`;
+};
+
+/** A transfer question's note: a missing side is said plainly, and a manual edit isn't blamed on the bank (0.12.1 follow-up, C2). */
+/** Who changed a pair is read from its rows' origin, not from how the pair was found: two manual rows can be matched too. */
+export function transferNote(l: { status: string; out: { origin: string }; in: { origin: string } | null; ambiguous: boolean }): string {
+  if (!l.in) return 'The other side is no longer in your books. Only this side is left.';
+  if (l.status === 'needs_review') {
+    const manual = [l.out.origin, l.in.origin].filter((o) => o === 'manual').length;
+    return manual === 2 ? 'Changed since you entered it' : manual === 0 ? 'Changed by the bank' : 'Changed since you confirmed it';
+  }
+  return l.ambiguous ? 'More than one match' : '';
+}
+
 /** A transaction amount as money in (+) or out (−). Plaid amounts are positive for money out. */
 export const signed = (amount_cents: number, currency?: string | null) => {
   const v = -amount_cents;
@@ -273,9 +292,9 @@ export function categoryChoices(cats: Category[], use?: Use, current?: number | 
 /** F3: a bank account's last balance, as one line. Null when none has been received. */
 export function balanceLine(b: BalanceRecord | null): string | null {
   if (!b) return null;
-  const parts = [b.current_cents == null ? 'Balance not given' : `Balance ${money(b.current_cents)}`];
-  if (b.available_cents != null) parts.push(`Available ${money(b.available_cents)}`);
-  if (b.currency_code && b.currency_code !== 'USD') parts.push(b.currency_code);
+  const code = b.currency_code ?? 'USD';
+  const parts = [b.current_cents == null ? 'Balance not given' : `Balance ${money(b.current_cents, code)}`];
+  if (b.available_cents != null) parts.push(`Available ${money(b.available_cents, code)}`);
   parts.push(b.source_as_of ? `as of ${shortDate(b.source_as_of.slice(0, 10))}` : 'Bank didn’t say how current this is');
   return parts.join(' · ');
 }

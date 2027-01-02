@@ -14,7 +14,7 @@ import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
-  MANUAL_KIND_LABEL, entryKey, AMOUNT_HELP, isoDate, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText,
+  MANUAL_KIND_LABEL, entryKey, AMOUNT_HELP, isoDate, moneyChecked, transferNote, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -450,10 +450,10 @@ function TransferList({ ctx }: { ctx: Ctx }) {
           <P>{merchantName(l.out)} {signed(l.out.amount_cents, l.out.currency_code)}{l.in ? ` → ${merchantName(l.in)} ${signed(l.in.amount_cents, l.in.currency_code)}` : ''}</P>
           <P small>
             {shortDate(l.out.date)} {accountLabel(l.out)}{l.in ? ` → ${shortDate(l.in.date)} ${accountLabel(l.in)}` : ''}
-            {l.status === 'needs_review' ? ' · Changed by the bank' : l.ambiguous ? ' · More than one match' : ''}
+            {transferNote(l) ? ` · ${transferNote(l)}` : ''}
           </P>
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Btn label="Transfer" style={{ flex: 1 }} onPress={() => decide(l.id, 'confirm')} />
+            {l.in && <Btn label="Transfer" style={{ flex: 1 }} onPress={() => decide(l.id, 'confirm')} />}
             <Btn label="Not a transfer" style={{ flex: 1 }} onPress={() => decide(l.id, 'reject')} />
           </View>
         </View>
@@ -590,7 +590,7 @@ function CurrencySheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClos
       <TextInput style={s.input} value={to} onChangeText={setTo} placeholder="YYYY-MM-DD" autoCorrect={false} />
       {preview?.groups.map((g) => (
         <P key={`${g.state}-${g.code}`} small style={{ marginTop: 8 }}>
-          {currencyStateLabel(g.state, g.code)}: {g.count} · {money(g.money_in_cents)} in · {money(g.money_out_cents)} out · {g.will_change ? `${g.will_change} will change` : 'Left alone'}
+          {currencyStateLabel(g.state, g.code)}: {g.count} · {moneyChecked(g.money_in_cents, g.code, g.state)} in · {moneyChecked(g.money_out_cents, g.code, g.state)} out · {g.will_change ? `${g.will_change} will change` : 'Left alone'}
         </P>
       ))}
       {preview && preview.groups.length === 0 && <P small style={{ marginTop: 8 }}>No transactions in this range.</P>}
@@ -1170,8 +1170,8 @@ function UseReviewSheet({ ctx, account, onClose }: { ctx: Ctx; account: { accoun
         <Switch value={includeMine} onValueChange={setIncludeMine} />
       </View>
       {preview?.groups.map((g) => (
-        <P key={`${g.use}-${g.source}`} small style={{ marginTop: 8 }}>
-          {USE_LABEL[g.use]} · {USE_SOURCE_LABEL[g.source] ?? g.source}: {g.count} · {money(g.money_in_cents)} in · {money(g.money_out_cents)} out · {g.will_change ? `${g.will_change} will change` : 'Left alone'}
+        <P key={JSON.stringify([g.use, g.source, g.currency_state, g.currency_code])} small style={{ marginTop: 8 }}>
+          {USE_LABEL[g.use]} · {USE_SOURCE_LABEL[g.source] ?? g.source}: {g.count} · {moneyChecked(g.money_in_cents, g.currency_code, g.currency_state)} in · {moneyChecked(g.money_out_cents, g.currency_code, g.currency_state)} out · {g.will_change ? `${g.will_change} will change` : 'Left alone'}
         </P>
       ))}
       {preview && preview.groups.length === 0 && <P small style={{ marginTop: 8 }}>No transactions in this range.</P>}
@@ -1272,7 +1272,7 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
         <>
           <P quiet style={{ marginTop: 14 }}>{dv!.text}</P>
           {kept && row.duplicate_status === 'possible' && (
-            <P small style={{ marginTop: 6 }}>Other charge: {merchantName(kept)} {money(Math.abs(kept.amount_cents))} · {accountLabel(kept)} · {shortDate(kept.date)}</P>
+            <P small style={{ marginTop: 6 }}>Other charge: {merchantName(kept)} {money(Math.abs(kept.amount_cents), kept.currency_code)} · {accountLabel(kept)} · {shortDate(kept.date)}</P>
           )}
           {kept && kept.category_id !== row.category_id && (
             <P small style={{ marginTop: 6 }}>Kept copy: {kept.category_id == null ? 'Uncategorized' : cats.get(kept.category_id)} · {USE_LABEL[kept.use]}</P>
