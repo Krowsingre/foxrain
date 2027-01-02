@@ -1974,8 +1974,9 @@ export async function planRules(
   const extraText = opts.extraRule?.match_text.trim();
   if (extraText) {
     const ec = opts.extraRule!.category_id;
-    const cat = ec == null || ec < 0 ? null : await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', ec);
-    const extra: R = { id: null, text: asciiLower(extraText), category_id: ec, priority: 0, cat, archived: false };
+    const cat = ec == null || ec < 0 ? null : await db.get<{ scope: CategoryScope; kind: CategoryKind; archived: number }>('SELECT scope, kind, archived FROM categories WHERE id = ?', ec);
+    // An archived category fills nothing, for a proposed rule as for a saved one.
+    const extra: R = { id: null, text: asciiLower(extraText), category_id: ec, priority: 0, cat, archived: cat?.archived === 1 };
     // Newest at its priority: before every saved rule of the same or lower priority.
     const at = list.findIndex((x) => x.priority <= 0);
     list.splice(at < 0 ? list.length : at, 0, extra);
@@ -2060,9 +2061,10 @@ export async function rulePreview(
   const inside = ctx.kind === 'master' ? null : new Set((await db.all<{ id: string }>(
     `SELECT t.transaction_id AS id ${TXN_FROM} WHERE ${profileScope(ctx, 'review')} AND t.transaction_id IN (SELECT value FROM json_each(?))`,
     JSON.stringify(mine.map((e) => e.transaction_id)))).map((x) => x.id));
+  // Each row with its category and whether it is outside this profile: a change to any of them needs a new confirmation.
   const token = JSON.stringify({
     p: ctx.profile_id, v: ctx.version, t: match_text.trim(), c: category_id ?? null, x: except_id,
-    e: mine.map((e) => [e.transaction_id, e.category_id]),
+    e: mine.map((e) => [e.transaction_id, e.category_id, inside && !inside.has(e.transaction_id) ? 1 : 0]),
   });
   return { wins: mine.length, lostToOtherRules: r.extraLost.length, outsideProfile: inside ? mine.filter((e) => !inside.has(e.transaction_id)).length : 0, plan: r.plan, token };
 }
@@ -2083,6 +2085,8 @@ export async function saveRule(
   let out: RuleSave = { saved: false, preview: EMPTY_PREVIEW };
   await db.transaction(async () => {
     const now = await rulePreview(db, await profileContext(db, ctx.profile_id), text, category_id, except_id);
+    const target = await db.get<{ archived: number }>('SELECT archived FROM categories WHERE id = ?', category_id);
+    if (!target || target.archived === 1) throw new Error('That category is archived. Pick another one.');
     if (!token || now.token !== token) {
       out = { saved: false, preview: now };
       return;

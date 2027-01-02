@@ -1,7 +1,8 @@
 // P4: the Master check around the profiles upgrade (ledger version 7), on the encrypted driver.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
@@ -13,6 +14,22 @@ import { KEY, makeLedger } from './upgrade-fixtures';
 
 const version = (db: InstanceType<typeof Database>) => db.pragma('user_version', { simple: true }) as number;
 const dirOf = () => mkdtempSync(join(tmpdir(), 'foxrain-mcheck-'));
+const child = (script: string, env: Record<string, string>) => spawnSync(process.execPath, ['--import', 'tsx', join(__dirname, script)], {
+  cwd: join(__dirname, '..'), env: { ...process.env, ...env }, encoding: 'utf8',
+});
+/** The review's faulty step to 7: it changes one counted amount, so only the Master check can catch it. */
+const faulty = () => MIGRATIONS.map((m) => m.to !== PROFILES_VERSION ? m : {
+  ...m, changesRowsIn: ['transactions'],
+  up: (d: InstanceType<typeof Database>) => { m.up(d); d.exec("UPDATE transactions SET amount_cents = amount_cents - 1 WHERE transaction_id = 't1'"); },
+});
+/** Makes t1 a counted row (confirmed USD, Business) in books at version 3 or later. */
+function counted(dir: string) {
+  const s = new Database(join(dir, 'foxrain.db'));
+  s.pragma(`key='${KEY}'`);
+  s.exec("UPDATE transactions SET currency_code = 'USD', currency_state = 'confirmed_usd', use = 'business'");
+  s.close();
+}
+const t1 = (db: InstanceType<typeof Database>) => (db.prepare("SELECT amount_cents AS a FROM transactions WHERE transaction_id = 't1'").get() as { a: number }).a;
 
 test('P4: upgrading 0.8.2-era books runs the Master check, which passes and leaves no check file', async (t) => {
   const dir = dirOf();
@@ -92,4 +109,64 @@ test('P4: books already past the profiles upgrade, and new books, skip the check
   assert.equal(n.state, 'ready');
   n.db!.close();
   assert.equal(existsSync(join(fresh, 'master-check.json')), false);
+});
+
+for (const point of ['after-marker', 'after-commit', 'after-verified']) {
+  test(`P4 review: an earlier step interrupted at ${point} is finished at 6, then the check still runs`, async (t) => {
+    const dir = dirOf();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    makeLedger(dir, { version: 2 });
+    const c = child('upgrade-child.ts', { DIR: dir, SET: 'to-6', FOXRAIN_TEST_CRASH_AT: point });
+    assert.equal(c.status === 0 && !c.signal, false, `child was not killed at ${point}`);
+    assert.ok(existsSync(join(dir, 'foxrain-upgrade.json')), 'the marker is left for the checked open');
+    // A faulty step to 7 that takes a category off a row (these rows' currency isn't checked
+    // yet, so amounts don't count, but the Uncategorized count does). Only the Master check sees it.
+    const bad = MIGRATIONS.map((m) => m.to !== PROFILES_VERSION ? m : {
+      ...m, changesRowsIn: ['transactions'],
+      up: (d: InstanceType<typeof Database>) => { m.up(d); d.exec("UPDATE transactions SET category_id = NULL WHERE transaction_id = 't1'"); },
+    });
+    const books = await openBooksChecked({ dir, key: KEY, migrations: bad });
+    assert.equal(books.state, 'read-only', point);
+    assert.equal(version(books.db!), PROFILES_VERSION - 1);
+    assert.equal((books.db!.prepare("SELECT category_id AS c FROM transactions WHERE transaction_id = 't1'").get() as { c: number }).c, 1);
+    books.db!.close();
+  });
+}
+
+test('P4 review: the step to 7 interrupted mid-way is checked before use', async (t) => {
+  for (const point of ['after-marker', 'after-commit', 'after-verified']) {
+    const dir = dirOf();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    makeLedger(dir, { version: PROFILES_VERSION - 1 });
+    const c = child('checked-child.ts', { DIR: dir, FOXRAIN_TEST_CRASH_AT: point });
+    assert.equal(c.status === 0 && !c.signal, false, `child was not killed at ${point}`);
+    const books = await openBooksChecked({ dir, key: KEY, migrations: MIGRATIONS });
+    assert.equal(books.state, 'ready', point);
+    assert.equal(existsSync(join(dir, 'master-check.json')), false, point);
+    books.db!.close();
+  }
+});
+
+test('P4 review: a damaged check file still means the check runs, and no figures are written to disk', async (t) => {
+  const dir = dirOf();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeLedger(dir, { version: PROFILES_VERSION - 1 });
+  counted(dir);
+  writeFileSync(join(dir, 'master-check.json'), '{');
+  const seen: string[] = [];
+  const books = await openBooksChecked({ dir, key: KEY, migrations: faulty() });
+  assert.equal(books.state, 'read-only');
+  assert.equal(t1(books.db!), -100000);
+  books.db!.close();
+  // The flag holds no report data, at any point.
+  const d2 = dirOf();
+  t.after(() => rmSync(d2, { recursive: true, force: true }));
+  makeLedger(d2, { version: PROFILES_VERSION - 1 });
+  const c = child('checked-child.ts', { DIR: d2, FOXRAIN_TEST_CRASH_AT: 'after-commit' });
+  assert.equal(c.status === 0 && !c.signal, false);
+  for (const f of ['master-check.json', 'master-check.json.tmp']) {
+    if (existsSync(join(d2, f))) seen.push(readFileSync(join(d2, f), 'utf8'));
+  }
+  assert.ok(seen.length >= 1, 'the flag is there after the crash');
+  for (const text of seen) assert.doesNotMatch(text, /Sales|100000|income|2026/);
 });

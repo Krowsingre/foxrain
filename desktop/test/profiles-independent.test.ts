@@ -255,3 +255,39 @@ test('P2: duplicate and account-choice risk get separate lines and add up to at_
   assert.match(csv,/"Possible duplicate expenses","0\.00"/);
   assert.match(csv,/"Expenses waiting for an account choice","25\.00"/);
 });
+
+// ---- Added with the PR 33 review ---------------------------------------------------------
+
+test('P3 (PR 33 review): a match moving out of the profile needs a new confirmation', async t => {
+  const {db,business,close} = await mixed();
+  t.after(close);
+  const personalCat = await personalExpense(db);
+  await L.syncItem(db,bank({i2:[tx('cab',{account_id:'card',name:'Town Cab'})]},ACCOUNTS),'i2');
+  await L.setUse(db,'cab','undecided');
+  const ctx = await ctxOf(db,business);
+  const preview = await L.rulePreview(db,ctx,'Town Cab',personalCat);
+  assert.deepEqual([preview.wins,preview.outsideProfile],[1,0]);
+  await L.setUse(db,'cab','personal');
+  const now = await L.rulePreview(db,await ctxOf(db,business),'Town Cab',personalCat);
+  assert.deepEqual([now.wins,now.outsideProfile],[1,1]);
+  const r = await L.saveRule(db,ctx,'Town Cab',personalCat,preview.token);
+  assert.equal(r.saved,false);
+  assert.equal((await L.transactionById(db,'cab'))?.category_id,null);
+  // Confirmed again with the new count, the global rule is saved as approved.
+  assert.deepEqual(await L.saveRule(db,ctx,'Town Cab',personalCat,now.token),{saved:true,changed:1});
+});
+
+test('P3 (PR 33 review): an archived category is never assigned by a new rule', async t => {
+  const {db,business,close} = await mixed();
+  t.after(close);
+  const supplies = await catId(db,'Supplies');
+  await L.syncItem(db,bank({i1:[tx('ride',{name:'Town Cab'})]},ACCOUNTS),'i1');
+  const ctx = await ctxOf(db,business);
+  const preview = await L.rulePreview(db,ctx,'Town Cab',supplies);
+  assert.equal(preview.wins,1);
+  await L.setCategoryArchived(db,supplies,true);
+  await assert.rejects(L.saveRule(db,ctx,'Town Cab',supplies,preview.token),/archived/);
+  assert.equal((await L.transactionById(db,'ride'))?.category_id,null);
+  assert.equal((await L.rulePreview(db,ctx,'Town Cab',supplies)).wins,0);
+  assert.equal((await L.rules(db)).length,0);
+});

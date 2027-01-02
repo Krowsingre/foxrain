@@ -876,9 +876,11 @@ function useRulePreview(text: string, category: number | null, exceptId: string 
 function NewRuleSheet({ ctx, open, onClose, onSaved }: { ctx: Ctx; open: boolean; onClose: () => void; onSaved: () => void }) {
   const [text, setText] = useState('');
   const [cat, setCat] = useState<number | null>(null);
+  const [error, setError] = useState('');
   useEffect(() => {
-    if (!open) { setText(''); setCat(null); }
+    if (!open) { setText(''); setCat(null); setError(''); }
   }, [open]);
+  useEffect(() => setError(''), [text, cat]);
   const { preview, pending, setPreview } = useRulePreview(text, cat, null, open);
   return (
     <Sheet visible={open} title="New rule" onClose={onClose}>
@@ -888,12 +890,14 @@ function NewRuleSheet({ ctx, open, onClose, onSaved }: { ctx: Ctx; open: boolean
       {preview != null && preview.lostToOtherRules > 0 && <P small>{preview.lostToOtherRules} more match but another rule fills them</P>}
       {preview != null && preview.outsideProfile > 0 && <P small>{preview.outsideProfile} of them {preview.outsideProfile === 1 ? 'is' : 'are'} outside this profile</P>}
       <P small>Rules apply in every profile</P>
+      {!!error && <Text style={s.warn}>{error}</Text>}
       <Choice label="Category" value={cat} options={[{ value: null, label: 'Choose a category' }, ...categoryOptions(ctx.categories, undefined, null)]} onChange={setCat} />
       <Btn kind="primary" label="Save rule" disabled={!text.trim() || cat == null || pending || preview == null} style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
         const r = await books.saveRule(text.trim(), cat!, preview?.token ?? '');
         if (!r.saved) {
+          // Shown in the sheet, next to the new count, rather than as a toast behind it.
           setPreview(r.preview);
-          ctx.toast(RULE_CHANGED);
+          setError(RULE_CHANGED);
           return;
         }
         onClose();
@@ -1342,9 +1346,11 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
   const ruleText = row ? row.merchant || row.description || merchantName(row) : '';
   const ruleOn = !!row && makeRule && category !== row.category_id && category != null;
   const rule = useRulePreview(ruleText, category, row?.transaction_id ?? null, ruleOn);
+  const [ruleError, setRuleError] = useState('');
   useEffect(() => {
     if (!row) return;
     setSaved({ category: row.category_id, use: row.use, flow: row.flow_type_source === 'you' ? row.flow_type : '', note: row.note ?? '' });
+    setRuleError('');
     setEditing(false);
     setCategory(row.category_id);
     setUse(row.use);
@@ -1377,7 +1383,7 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
       if (!r.saved) {
         // The other changes are in; only the rule waits for a second Save with the new count.
         rule.setPreview(r.preview);
-        ctx.toast(RULE_CHANGED_AFTER_SAVE);
+        setRuleError(RULE_CHANGED_AFTER_SAVE);
         return 'stale' as const;
       }
       return r.changed;
@@ -1453,6 +1459,7 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
       {ruleOn && !rule.pending && rule.preview && rule.preview.outsideProfile > 0 && (
         <P small>{rule.preview.outsideProfile} of them {rule.preview.outsideProfile === 1 ? 'is' : 'are'} outside this profile</P>
       )}
+      {!!ruleError && <Text style={s.warn}>{ruleError}</Text>}
       <Choice<Use> label="Use" value={use} options={(['business', 'personal', 'undecided'] as const).map((u) => ({ value: u, label: USE_LABEL[u] }))} onChange={setUse} />
       {row.currency_state !== 'confirmed_usd' && <P small style={{ marginTop: 6 }}>Currency: {currencyStateLabel(row.currency_state, row.currency_code)}</P>}
       <Choice<FlowType | ''> label="Type" value={flow}

@@ -71,3 +71,17 @@ Harness: the built renderer in Chromium with the real ledger behind it.
 
 - The iPhone screens are typechecked only, not run on a phone.
 - No real Windows install, live bank, or embre's own books.
+
+## 7. The follow-up review on PR 33 (at c0becce)
+
+All three findings reproduced or confirmed against the code. All are fixed.
+
+1. **An interrupted earlier step could skip the Master check.** Reproduced: tests 5 to 7 in `master-check.test.ts` fail on c0becce and pass now. `openBooksChecked` now finishes an interrupted step first with the target it had (capped below 7), then works out the version again. A marker from the step to 7 itself sets the check as pending before recovery. A damaged or half-written flag counts as pending.
+2. **Report figures were written in clear text.** Confirmed in the code. `master-check.json` now holds only `{"from":6}` and is a flag. The baseline figures are worked out when the check runs, from the encrypted version-6 safety copy that the step to 7 made. If that copy can't be found, the books open read-only ("could not confirm your last upgrade") and the flag stays. A test kills the checked open after the commit and reads the flag and its `.tmp`: no category, amount or date.
+3. **Rule token and outside-profile status.** Reproduced with the review's case (test "a match moving out of the profile needs a new confirmation"). The token now holds, for each row, whether it is outside the profile.
+   - **Archived category:** the proposed rule no longer fills an archived category, and `saveRule` refuses one with "That category is archived. Pick another one."
+   - **iPhone messages:** now shown inside the New rule sheet and the transaction sheet, not as a toast behind them. This is typechecked only, not run on a phone.
+
+Tests: 305 pass on the encrypted driver, with 5 new in `master-check.test.ts` (crash cases in a child process with a real kill) and 2 new in `profiles-independent.test.ts`.
+
+The review doesn't mention the iPhone Master check question, which is still open for embre.
