@@ -381,7 +381,7 @@ test('P3: every query and report function that reads transactions takes the prof
 test('P3: every ledger, report and export IPC handler carries the profile, except the global ones', () => {
   const src = readFileSync(join(__dirname, '../src/main/index.ts'), 'utf8');
   // Global: one transaction, categories, rules and account settings apply in every profile (P3).
-  const GLOBAL = new Set(['ledger:status', 'ledger:transaction', 'ledger:decideDuplicate', 'ledger:duplicateCandidates', 'ledger:confirmLegacyDecision',
+  const GLOBAL = new Set(['ledger:status', 'ledger:decideIncoming', 'ledger:hideNotReturned', 'ledger:transaction', 'ledger:decideDuplicate', 'ledger:duplicateCandidates', 'ledger:confirmLegacyDecision',
     'ledger:releaseCategory', 'ledger:setNote', 'ledger:categories', 'ledger:addCategory', 'ledger:renameCategory', 'ledger:setCategoryArchived',
     'ledger:deleteCategory', 'ledger:categoryUse', 'ledger:setCategoryFlexibility', 'ledger:setCategory', 'ledger:setNotDuplicate', 'ledger:setBusiness',
     'ledger:setUse', 'ledger:historyItems', 'ledger:checkStatement', 'ledger:setFlowType', 'ledger:decideTransfer', 'ledger:decideRefund',

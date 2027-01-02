@@ -220,11 +220,13 @@ export function provisionalLines(p: Pnl): string[] {
   const out: string[] = [];
   // Duplicates and account choices are different questions, so they get their own lines (P1).
   const m = p.membership_risk;
-  const di = p.at_risk.income_cents - m.income_cents;
-  const de = p.at_risk.expense_cents - m.expense_cents;
+  const r = p.incoming_risk;
+  const di = p.at_risk.income_cents - m.income_cents - r.income_cents;
+  const de = p.at_risk.expense_cents - m.expense_cents - r.expense_cents;
   if (di) out.push(`Possible duplicate income: ${money(di)} · Income including them: ${money(p.income_cents + di)}`);
   if (de) out.push(`Possible duplicate expenses: ${money(de)} · Expenses including them: ${money(p.expense_cents + de)}`);
   if (m.income_cents || m.expense_cents) out.push(`Waiting for an account choice: ${money(m.income_cents)} income · ${money(m.expense_cents)} expenses`);
+  if (r.count) out.push(`Sent again after restoring, not decided: ${money(r.income_cents)} income · ${money(r.expense_cents)} expenses`);
   return out;
 }
 
@@ -420,3 +422,12 @@ export const RULE_CHANGED = 'The matches changed. Check the new count and save a
 export const RULE_CHANGED_AFTER_SAVE = 'Changes saved. The rule’s matches changed, so it was not added. Check the new count and save again.';
 /** The rule shortcut's count line. */
 export const ruleAlsoText = (n: number) => `Also fills ${n} other uncategorized ${n === 1 ? 'entry' : 'entries'}`;
+
+// ---- 2A.1 and 2B.1 labels, shared by both apps ----------------------------------------------
+
+/** The question on a row the bank sent again after a restore that isn't matched (2A.1). */
+export const INCOMING_QUESTION = 'New after reconnecting. Is this already in your books?';
+export const NOT_RETURNED_NOTE = 'The bank didn’t send these again after the restore. They stay counted.';
+/** Shown where the backup password is set (2B.1). */
+export const LOST_PASSWORD_NOTE = 'There’s no way to recover a lost backup password. Keep it in a password manager. Your books on this device aren’t affected.';
+export const RESTORE_NOTE = 'Your current books are replaced by the backup. Foxrain keeps a safety copy of them first.';

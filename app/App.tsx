@@ -115,7 +115,7 @@ function Shell({ profile, profiles, prefs: profilePrefs, reload }: {
   const [periodId, setPeriodId] = useState(() => (profilePrefs.period && profilePrefs.period !== 'latest' ? profilePrefs.period : isoDate(new Date()).slice(0, 7)));
   const [months, setMonths] = useState<string[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [review, setReview] = useState<Ctx['review']>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 0, scope: 0, total: 0 });
+  const [review, setReview] = useState<Ctx['review']>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 0, scope: 0, incoming: 0, total: 0 });
   const [assessment, setAssessment] = useState<AssessmentRow[]>([]);
   useEffect(() => { books.currencyAssessment().then(setAssessment).catch(() => setAssessment([])); }, []);
   const [lastSync, setLastSync] = useState<string | null>(null);

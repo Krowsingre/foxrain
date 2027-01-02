@@ -2,10 +2,11 @@
 // handles cross this bridge.
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { UpdateState } from '../main';
+import type { RestorePreview } from '../main/backup-restore';
 import type {
   AccountSuggestion, AccountUse, AssessmentRow, AutoSortResult, BankRow, Category, CategoryScope, Flexibility, FlowType, HistoryItem, StatementCheck, StatementResult, CategoryKind, CurrencyGroup, CurrencyRequest,
   DayTotals, DuplicateAction, Freshness, ManualAccount, ManualAccountInput, ManualEntryInput, Pnl, RefundLink, Rule, RulePreview, RuleSave, SyncSummary, TransferLink, TxnFilter, TxnRow, Use,
-  UseReview, UseReviewPreview, UseReviewRequest, CashFlow, Profile, ProfileContext, ProfileAccountRow, UseFilter, AskPrompt, ProfileBalance, SplitChoice, SplitPreview,
+  UseReview, UseReviewPreview, UseReviewRequest, CashFlow, IncomingRow, IncomingChoice, NotReturnedRow, Profile, ProfileContext, ProfileAccountRow, UseFilter, AskPrompt, ProfileBalance, SplitChoice, SplitPreview,
 } from '../../../shared/ledger';
 
 type ReviewCounts = Awaited<ReturnType<typeof import('../../../shared/ledger').reviewCounts>>;
@@ -115,6 +116,19 @@ const foxrain = {
   daily: (from: string, to: string) => scoped<DayTotals[]>('report:daily', from, to),
   exportCsv: (kind: 'report' | 'list', filter: TxnFilter, label: string) =>
     scoped<{ path: string; count: number } | null>('export:csv', kind, filter, label),
+
+  incoming: () => scoped<IncomingRow[]>('ledger:incoming'),
+  decideIncoming: (id: string, c: IncomingChoice) => call<void>('ledger:decideIncoming', id, c),
+  notReturned: () => scoped<NotReturnedRow[]>('ledger:notReturned'),
+  hideNotReturned: () => call<void>('ledger:hideNotReturned'),
+
+  /** 2B.1: returns the saved file's path, or null if you cancelled. */
+  saveBackup: (password: string) => call<string | null>('backup:save', password),
+  /** Returns the chosen file's name, or null if you cancelled. */
+  chooseBackup: () => call<string | null>('backup:choose'),
+  backupPreview: (password: string) => call<RestorePreview>('backup:preview', password),
+  restoreBackup: () => call<{ state: string; message: string | null }>('backup:restore'),
+  cancelBackup: () => call<void>('backup:cancel'),
 
   appVersion: () => call<string>('app:version'),
   ledgerStatus: () => call<{ state: 'upgrading' | 'ready' | 'read-only' | 'newer' | 'failed'; message: string | null }>('ledger:status'),

@@ -4,7 +4,7 @@
 
 1 January 2027 · Krowsingre Publishing · Written for another LLM picking up this project with no earlier context.
 
-Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A), 0.10.0 (Phase 1B), 0.11.0 (Phase 1C) 0.12.0 (profiles foundations F1 to F4), 0.12.1 and 0.12.2 (fixes from the independent audits of 0.11.0 and 0.12.1) and 0.13.0 (profiles P1 to P5), none released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
+Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A), 0.10.0 (Phase 1B), 0.11.0 (Phase 1C) 0.12.0 (profiles foundations F1 to F4), 0.12.1 and 0.12.2 (fixes from the independent audits of 0.11.0 and 0.12.1), 0.13.0 to 0.13.2 (profiles P1 to P5 and their audit fixes) and 0.14.0 (backup and restore on Windows), none released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
 
 This document has two parts that must not be confused:
 
@@ -175,6 +175,22 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - **CSV exports** start with the profile's name, id, account list and membership version.
 - Both apps. The iPhone has the same through a profile button in its header; not run on a phone.
 
+### Backup and restore (2B.0 and 2B.1, desktop 0.14.0, ledger version 8)
+Code: `shared/backup.ts` (the file format, both apps), `desktop/src/main/backup-restore.ts` (Windows), the continuity section at the end of `shared/ledger.ts`.
+
+- **The file** (`.foxrain-backup`) is a logical export, not a copy of the database: a header, then each table's rows as JSON lines, compressed and encrypted with AES-256-GCM under a key made from the backup password with scrypt. It doesn't depend on the device key, so the password alone opens it.
+- **What's in it** is a versioned list in code: every table and column is either included or left out with a reason, and a test fails if a new table or column has no entry. Left out: the live sync cursor of each bank. Plaid tokens, the app token and the device key aren't in the ledger at all.
+- **Back Up Books** (Preferences): backup password twice, then **Choose Where to Save**. The file is written under a temporary name, opened again in memory and compared with its header (every table's row count and hash), and only then takes its name. The dialog says there's no way to recover a lost backup password.
+- **Restore from Backup** (Preferences): **Choose Backup File**, the password, **Open Backup**, then a table comparing the backup with These Books (Made, Dates, Banks, Accounts, Transactions, Rules, Last Change) and **Restore**. Foxrain then:
+  1. refuses if an upgrade of the books is unfinished;
+  2. makes a safety copy of the current books (Phase 0's way) and checks it;
+  3. builds the restored books next to them with Foxrain's own schema for the backup's ledger version (never a schema from the file), inserts the rows, upgrades them if the backup is older, and checks every table against the header;
+  4. writes a marker, then swaps the files by rename. If Foxrain stops partway, the next launch finishes the swap or leaves the current books as they were.
+- **After a restore** every bank starts with no cursor, so its next sync is a full download. History coverage from the backup is marked restored: it still counts for months already complete, and nothing becomes newly complete except through a sync made after the restore.
+- **The first download after a restore (2A.1 matching):** rows with ids already in the books update them. Other rows dated up to 10 days after an account's last row are held, not counted. Once the bank says its history download is complete (so a row already in the books can't still be on its way under its own id), they're matched to rows already in the books on the same account: **exact** (same date, amount and description) or **likely** (same amount, dates within 5 days, and the same merchant or descriptions at least 0.6 alike). Matching is one to one; a group of identical amounts matches only when both sides have the same count and their order by date agrees. A matched row keeps its id, category, use, note and decisions; the bank's new id is recorded so later changes and removals reach it. Rows after the window import as usual.
+- **Review › After Restoring** (shown only while there's something in it) lists held rows with "New after reconnecting. Is this already in your books?" (the plan's wording), a **Yes** button for each of up to 3 nearest rows already in the books, and **No, It’s New**. While any are held the report is provisional and their amounts are at risk, and the Report CSV lists them. Once a bank's history download is complete, rows it didn't send again are listed under "Not Sent Again by the Bank" (they stay counted), with **Hide This List**.
+- Windows only. The iPhone gets backup and restore with its own safe upgrades (embre's decision, 2 January 2027). It already runs ledger version 8, so the matching above works there too.
+
 ### Tables that exist but have no interface
 - `transaction_splits` and `receipts` exist in the schema, and sync maintains them. No screen creates or shows splits or receipts.
 
@@ -203,7 +219,7 @@ The left menu starts with the profile menu and a Profiles link, then holds Ledge
   - Period picker (months or a custom range), Sync all, Export CSV.
 - **Add entry** opens the manual entry form (or offers **Add manual account** when there is none).
 - **Transaction dialog:** category, Use (Business, Personal or Needs a decision), Type (with where it came from, and a Confirm link when it isn't confirmed), note, the currency when it isn't confirmed USD, and the duplicate actions. Then **Save changes**.
-- **Review:** tabs for All, Uncategorized, Duplicates, Needs a decision, Transfers, Refunds, Currency, Type, Category use and History, with search and Auto sort. Transfers and Refunds list the suggested pairs for the chosen period with their two buttons, and their tab counts count pairs. Currency has **Confirm currency**.
+- **Review:** tabs for All, Uncategorized, Duplicates, Needs a decision, Transfers, Refunds, Currency, Type, Category use and History (and After Restoring, after a restore), with search and Auto sort. Transfers and Refunds list the suggested pairs for the chosen period with their two buttons, and their tab counts count pairs. Currency has **Confirm currency**.
 - **Reports:** tabs Business P&L and Cash flow (see Profiles). Business P&L has the summary and lines, the Provisional box with open items, the Type not confirmed and History incomplete lines, Export CSV, and a link to unresolved Review items.
 - **Rules:** your rules, and categories grouped as Business income, Business expenses, Personal income, Personal expenses and Not income or expense. Clicking a category opens Rename, Archive (or Restore), Delete when unused, and for personal expenses Flexibility and Protected each month. **New rule** (with its preview count) and **New category** (with Business or Personal).
 - **Banks:**
@@ -215,6 +231,7 @@ The left menu starts with the profile menu and a Profiles link, then holds Ledge
   - Updates: **Update on launch** and **Check for updates**, showing "Current version".
   - Server: the saved address with **Change server**, or **Set up server** when none is set. Setup refuses a blank address or token.
   - Confirmed duplicates, each with a Restore button (keeps both charges).
+  - Backup: **Back Up Books** and **Restore from Backup** (see Backup and restore).
   - About.
 
 ### Updates
@@ -269,8 +286,8 @@ Code: `desktop/src/main/safe-upgrade.ts`, `migrations.ts`, `ledger-startup.ts`.
 
 These aren't in the code. Some of them are planned (Part 2).
 
-- There's no sync between devices, and no backup. Each device keeps its own books, and both apps say so.
-- There's no import, export or backup to iCloud, OneDrive or any file except CSV.
+- There's no sync between devices. Each device keeps its own books, and both apps say so.
+- There's no backup on the iPhone. On Windows the only backup is the `.foxrain-backup` file you save; nothing goes to iCloud or OneDrive.
 - There's no CSV or OFX import.
 - There's no bank reconciliation against statements.
 - There's no transaction splitting and no receipts in the interface.
@@ -287,7 +304,7 @@ These plans are written and audited by a separate reviewer LLM. The owner, embre
 
 | Plan | File | Status |
 | --- | --- | --- |
-| Next-phase plan, revision 5 | [`docs/plans/2026-12-25-next-phase-plan.md`](plans/2026-12-25-next-phase-plan.md) on `main` | Merged. Phase 0, R1, 1A, 1B and 1C built. The rest isn't built. |
+| Next-phase plan, revision 5 | [`docs/plans/2026-12-25-next-phase-plan.md`](plans/2026-12-25-next-phase-plan.md) on `main` | Merged. Phase 0, R1, 1A, 1B, 1C, and 2B.0/2B.1 with 2A.1 matching (Windows) built. The rest isn't built. |
 | Profiles plan | [`docs/plans/2026-12-29-profiles-plan.md`](plans/2026-12-29-profiles-plan.md) on `main` | Merged. F1 to F4 and P1 to P5 built. |
 | Savings goals plan | [`docs/plans/2026-12-28-savings-goals-plan.md`](plans/2026-12-28-savings-goals-plan.md) on `main` | Merged. Not built. |
 
@@ -301,7 +318,7 @@ The plans are the authority. What follows is a summary. Where it differs from a 
 3a. Phase 1C, manual accounts and entries. **Built in desktop 0.11.0** (described in Part 1).
 4. Profiles foundations F1 to F4. **Built in desktop 0.12.0** (described in Part 1). Profiles P1 to P5. **Built in desktop 0.13.0** (described in Part 1).
 5. Savings goals G2 to G4.
-6. Alongside or after those: Phase 2B backup, then 2A disconnect, then the Phase 3 bookkeeping releases. 2C cross-device sync is research only.
+6. Alongside or after those: Phase 2B backup (**built for Windows in desktop 0.14.0**, with 2A.1 matching; iPhone later), then 2A disconnect, then the Phase 3 bookkeeping releases. 2C cross-device sync is research only.
 
 ## Phase 1A · Fix wrong totals
 - **Permanent account identity.** Accounts are matched by Plaid account ID, then by persistent ID. Name and last four digits are only a suggestion you confirm.

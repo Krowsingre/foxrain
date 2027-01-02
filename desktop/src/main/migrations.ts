@@ -646,6 +646,50 @@ export const MIGRATIONS: Migration[] = [
         throw new Error('the upgrade invented a profile');
     },
   },
+  {
+    // Version 8 (2A.1 transaction continuity): new tables only. No existing row changes.
+    to: 8,
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS continuity_windows (
+          account_id  TEXT PRIMARY KEY,
+          until_date  TEXT NOT NULL,
+          reason      TEXT NOT NULL CHECK (reason IN ('restore', 'reconnect')),
+          opened_at   TEXT NOT NULL DEFAULT (datetime('now')),
+          closed_at   TEXT,
+          hidden_at   TEXT
+        );
+        CREATE TABLE IF NOT EXISTS continuity_seen (
+          transaction_id  TEXT PRIMARY KEY
+        );
+        CREATE TABLE IF NOT EXISTS incoming_transactions (
+          transaction_id  TEXT PRIMARY KEY,
+          account_id      TEXT NOT NULL,
+          date            TEXT NOT NULL,
+          amount_cents    INTEGER NOT NULL,
+          merchant        TEXT,
+          description     TEXT,
+          pending         INTEGER NOT NULL DEFAULT 0,
+          currency_code   TEXT,
+          row_json        TEXT NOT NULL,
+          received_at     TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS transaction_matches (
+          new_id      TEXT PRIMARY KEY,
+          old_id      TEXT NOT NULL,
+          method      TEXT NOT NULL CHECK (method IN ('exact', 'likely', 'you')),
+          status      TEXT NOT NULL DEFAULT 'matched' CHECK (status IN ('matched')),
+          decided_at  TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_matches_old ON transaction_matches(old_id);
+      `);
+    },
+    check: (db) => {
+      const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+      if (n('SELECT (SELECT COUNT(*) FROM continuity_windows) + (SELECT COUNT(*) FROM incoming_transactions) + (SELECT COUNT(*) FROM transaction_matches) AS n') > 0)
+        throw new Error('the upgrade invented continuity rows');
+    },
+  },
 ];
 
 /** The personal categories ledger version 6 adds (frozen copy of PERSONAL_CATEGORIES in shared/ledger.ts). */
