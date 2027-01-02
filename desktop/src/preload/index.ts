@@ -14,7 +14,7 @@ type AccountChoice = Awaited<ReturnType<typeof import('../../../shared/ledger').
 
 const call = <T,>(channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args) as Promise<T>;
 
-import { profileGate } from './profile-gate';
+import { profileGate } from '../../../shared/profile-gate';
 const gate = profileGate((channel, ...args) => ipcRenderer.invoke(channel, ...args));
 const scoped = <T,>(channel: string, ...args: unknown[]) => gate.scoped<T>(channel, ...args);
 

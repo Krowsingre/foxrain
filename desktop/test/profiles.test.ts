@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import * as L from '../../shared/ledger';
-import { profileGate } from '../src/preload/profile-gate';
+import { profileGate } from '../../shared/profile-gate';
+import { flowSigned, incompleteRuns, historyTileText } from '../../shared/format';
 import { openLedgerSafely } from '../src/main/safe-upgrade';
 import { MIGRATIONS } from '../src/main/migrations';
 import { KEY, makeLedger } from './upgrade-fixtures';
@@ -640,4 +641,27 @@ test('P2: resolving one review reason leaves the row’s other reasons in Review
   assert.deepEqual(await inReview(m, 'duplicates'), dupsBefore, 'the copy question is still open');
   assert.deepEqual(await inReview(await ctxOf(db, business), 'duplicates'), dupsBefore.filter((id) => id === 'cu' || id === 'cu2'));
   close();
+});
+
+test('P3: the iPhone data layer sends every query and report through the profile gate', () => {
+  const src = readFileSync(join(__dirname, '../../app/src/bank.ts'), 'utf8');
+  const books = src.slice(src.indexOf('export const books = {'));
+  for (const name of ['autoSort', 'freshness', 'transactions', 'count', 'months', 'reviewCounts', 'legacyDecisions', 'confirmedDuplicates',
+    'rulePreview', 'pnl', 'daily', 'cashFlow', 'reportCsv', 'transferLinks', 'refundLinks', 'profileBalance']) {
+    assert.match(books, new RegExp(`\\n  ${name}: \\([^)]*\\) => scoped<[^\\n]*>\\('${name}'`), `books.${name} skips the profile gate`);
+    assert.match(src, new RegExp(`\\n  ${name}: \\(db, ctx`), `SCOPED.${name} doesn't take the context`);
+  }
+  assert.match(src, /contextForRequest\(db, ref as ProfileRef\)/);
+});
+
+test('walk: cash flow shows money in as +, and long history gaps as runs', () => {
+  assert.equal(flowSigned(100000), '+$1,000.00');
+  assert.equal(flowSigned(-76000), '−$760.00');
+  const all: string[] = [];
+  for (let y = 1900; y <= 2024; y++) for (let m = 1; m <= 12; m++) all.push(`${y}-${String(m).padStart(2, '0')}`);
+  const months = [...all, '2025-01', '2025-02', '2026-05', '2026-06', '2026-07', '2026-12'];
+  assert.deepEqual(incompleteRuns(months), ['before March 2025', 'May 2026 to July 2026', 'December 2026']);
+  assert.equal(historyTileText({ incomplete_months: ['2026-12'] } as never), 'Incomplete December 2026');
+  assert.equal(historyTileText({ incomplete_months: months } as never), `Incomplete: ${months.length} months`);
+  assert.equal(historyTileText({ incomplete_months: [] } as never), 'Complete');
 });

@@ -1,5 +1,5 @@
-// P3 (R08): the window's side of the profile context. Every scoped request carries the
-// profile and its membership version. A response from an older generation is never
+// P3 (R08): the profile context on the window (Windows) and in the data layer (iPhone).
+// Every scoped request carries the profile and its membership version. A response from an older generation is never
 // delivered (switching A to B and back to A can't show A's old results), and a request the
 // main process refused because membership changed tells the window to reload.
 export type ProfileRef = { profile_id: number; version: number };

@@ -223,6 +223,7 @@ dialog .flex { margin: 10px 0 6px; }
 .stat b.small { font-size: 15px; letter-spacing: 0; line-height: 1.35; }
 .box h4 { margin: 16px 0 6px; font-size: 13px; color: var(--mut); font-weight: 600; }
 .box label.check { display: flex; align-items: center; gap: 8px; }
+.box .pref-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; }
 .box .label { display: block; margin-top: 10px; font-size: 13px; color: var(--mut); }
 fieldset.box { border: 1px solid #dedfd5; }
 .line.hot { border-radius: 8px; }

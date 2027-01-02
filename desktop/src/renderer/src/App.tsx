@@ -5,7 +5,7 @@ import type {
   CashFlow, Profile, ProfileContext, ProfileAccountRow, UseFilter, AskPrompt, ProfileBalance, SplitChoice, SplitPreview,
 } from '../../../../shared/ledger';
 import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion, USE_FILTER_LABEL, REMOVE_BANK_UNAVAILABLE } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -418,21 +418,8 @@ function Shell({ profile, profiles, reload }: { profile: ProfileContext; profile
 
 // ---- summary -----------------------------------------------------------------------
 
-/** P4: which report a profile leads with. Master leads with cash flow: business profit is never your overall position. */
-export function headlineOf(ctx: Ctx): 'pnl' | 'cash' {
-  const h = ctx.prefs.headline;
-  if (h === 'pnl' || h === 'cash') return h;
-  const me = ctx.profiles.find((p) => p.id === ctx.profile.profile_id);
-  return me?.template === 'business' ? 'pnl' : 'cash';
-}
-
-export const CASH_TILES = [['surplus', 'Operating surplus'], ['income', 'Earned income'], ['spending', 'Spending'], ['balance', 'Balance'], ['coverage', 'History']] as const;
-export const PNL_TILES = [['net', 'Business net profit'], ['income', 'Business income'], ['expenses', 'Business expenses']] as const;
-
-function tilesOf(ctx: Ctx, all: readonly (readonly [string, string])[]) {
-  const picked = ctx.prefs.tiles?.split(',').filter(Boolean);
-  return picked ? all.filter(([id]) => picked.includes(id)) : all;
-}
+const headlineOf = (ctx: Ctx) => headlineFor(ctx.prefs, ctx.profiles.find((p) => p.id === ctx.profile.profile_id)?.template ?? null);
+const tilesOf = (ctx: Ctx, all: readonly (readonly [string, string])[]) => pickTiles(ctx.prefs, all);
 
 function useCashFlow(ctx: Ctx, on: boolean) {
   const [flow, setFlow] = useState<CashFlow | null>(null);
@@ -443,14 +430,6 @@ function useCashFlow(ctx: Ctx, on: boolean) {
     fx.profileBalance().then(setBalance);
   }, [on, ctx.period, ctx.periodValid, ctx.version]);
   return { flow, balance };
-}
-
-export function balanceText(b: ProfileBalance | null): string {
-  if (!b) return '';
-  if (b.reason === 'shared_account') return 'Includes a shared account. No combined balance.';
-  if (b.reason === 'empty') return 'No accounts';
-  if (b.reason === 'no_eligible_balance' || b.cents == null) return 'No balance from the bank';
-  return money(b.cents);
 }
 
 function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotals[] }) {
@@ -465,7 +444,7 @@ function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotal
       income: flow ? money(flow.earned_income_cents) : '',
       spending: flow ? money(flow.spending_cents) : '',
       balance: balanceText(balance),
-      coverage: pnl ? (incompleteHistoryLine(pnl) ?? 'Complete') : '',
+      coverage: pnl ? historyTileText(pnl) : '',
     };
     return (
       <section className="summary">
@@ -1409,7 +1388,7 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
       )}
       {!ctx.periodValid ? <InvalidRange /> : (
         <>
-          <Summary ctx={ctx} pnl={pnl} days={days} />
+          <Summary ctx={{ ...ctx, prefs: { headline: 'pnl' } }} pnl={pnl} days={days} />
           {pnl?.provisional && (
             <section className="box provisional">
               <h3>Provisional</h3>
@@ -1488,10 +1467,10 @@ function CashFlowReport({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
       <div className="grid">
         <section className="box">
           <h3>Operating surplus</h3>
-          {lines.map(([name, cents]) => <div key={name} className="line"><span>{name}</span><strong>{signed(cents)}</strong></div>)}
-          <div className="line"><span><b>Operating surplus</b></span><strong>{signed(f.operating_surplus_cents)}</strong></div>
+          {lines.map(([name, cents]) => <div key={name} className="line"><span>{name}</span><strong>{flowSigned(cents)}</strong></div>)}
+          <div className="line"><span><b>Operating surplus</b></span><strong>{flowSigned(f.operating_surplus_cents)}</strong></div>
           {f.type_unconfirmed.count > 0 && (
-            <div className="line"><span className="quiet">If uncertain income is a loan: {signed(f.operating_surplus_lower_cents)}</span></div>
+            <div className="line"><span className="quiet">If uncertain income is a loan: {flowSigned(f.operating_surplus_lower_cents)}</span></div>
           )}
         </section>
         <section className="box">
@@ -1500,7 +1479,7 @@ function CashFlowReport({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
           <div className="line"><span>Moved in</span><strong>{money(f.moved_in_cents)}</strong></div>
           <div className="line"><span>Moved out</span><strong>{money(f.moved_out_cents)}</strong></div>
           {f.paid_from_outside_cents > 0 && <div className="line"><span>Paid from outside this profile</span><strong>{money(f.paid_from_outside_cents)}</strong></div>}
-          <div className="line"><span><b>Cash change</b></span><strong>{signed(f.cash_change_cents)}</strong></div>
+          <div className="line"><span><b>Cash change</b></span><strong>{flowSigned(f.cash_change_cents)}</strong></div>
           <div className="line"><span>Balance</span><strong>{balanceText(balance)}</strong></div>
         </section>
       </div>
@@ -2193,15 +2172,19 @@ function ProfileDetail({ ctx, p, onChanged, onRename, onDelete }: { ctx: Ctx; p:
       ))}
       {rows && rows.length === 0 && <p className="quiet">No accounts yet</p>}
       <h4>Preferences</h4>
-      <label htmlFor="pp-headline">Headline report</label>
-      <select id="pp-headline" value={headline} onChange={(e) => setPref('headline', e.target.value)}>
-        <option value="cash">Cash flow</option>
-        <option value="pnl">Business P&amp;L</option>
-      </select>
-      <label htmlFor="pp-period">Default period</label>
-      <select id="pp-period" value={prefs.period ?? 'latest'} onChange={(e) => setPref('period', e.target.value)}>
-        {PERIOD_PREFS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
+      <div className="pref-row">
+        <label htmlFor="pp-headline">Headline report</label>
+        <select id="pp-headline" value={headline} onChange={(e) => setPref('headline', e.target.value)}>
+          <option value="cash">Cash flow</option>
+          <option value="pnl">Business P&amp;L</option>
+        </select>
+      </div>
+      <div className="pref-row">
+        <label htmlFor="pp-period">Default period</label>
+        <select id="pp-period" value={prefs.period ?? 'latest'} onChange={(e) => setPref('period', e.target.value)}>
+          {PERIOD_PREFS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </div>
       <span className="label">Dashboard tiles</span>
       {allTiles.map(([id, label]) => (
         <label key={id} className="check">
@@ -2212,11 +2195,13 @@ function ProfileDetail({ ctx, p, onChanged, onRename, onDelete }: { ctx: Ctx; p:
           {label}
         </label>
       ))}
-      <label htmlFor="pp-color">Colour</label>
-      <select id="pp-color" value={prefs.color ?? ''} onChange={(e) => setPref('color', e.target.value || null)}>
-        <option value="">Default</option>
-        {PROFILE_COLORS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
+      <div className="pref-row">
+        <label htmlFor="pp-color">Colour</label>
+        <select id="pp-color" value={prefs.color ?? ''} onChange={(e) => setPref('color', e.target.value || null)}>
+          <option value="">Default</option>
+          {PROFILE_COLORS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </div>
     </section>
   );
 }
