@@ -96,6 +96,10 @@ Fix (desktop 0.13.2):
 - If the copy is unknown, missing or changed, nothing is compared or replaced. The live books are kept, the check stays pending, and the books open read-only ("could not confirm your last upgrade").
 - The flagged copy is passed to the runner's pruning as `keep` while the check is pending.
 
-Tests: the review's three cases (current copy removed; an older copy sorting last; current copy changed after it was verified), each reopened twice. Also: the flag names a real copy with a 64-character digest; an unknown copy keeps the books read-only; and the earlier valid mismatch test still puts back the right copy. 310 tests pass on the encrypted driver.
+Tests: the review's three cases (current copy removed; an older copy sorting last; current copy changed after it was verified), each reopened twice. Also: the flag names a real copy with a 64-character digest; an unknown copy keeps the books read-only; and the earlier valid mismatch test still puts back the right copy.
+
+**Codex review on PR 34 (at e326ae1).** It found that the handed-over copy could still be pruned. `keep` is worked out before `onVerified` records the copy, and deleting the marker removes the marker's own protection. So if three other copies sort after it (for example, after the clock goes back), cleanup deleted the copy the check needs, and the books stayed read-only on every open. Reproduced with a new test. Fixed in 878382d: `cleanUp` now excludes the handed-over copy from pruning. The test fails before the fix and passes after.
+
+311 tests pass on the encrypted driver.
 
 Gaps: as before, no real Windows install, no live bank and no personal books.
