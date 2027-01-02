@@ -98,7 +98,7 @@ Full suite: 208 of 208. The desktop, app and server typechecks pass.
   - Carry-over needed no change, because the use moves with the category.
 - The Worker must be redeployed from `server/dashboard/foxrain-worker.js` to pass Plaid's history status on. Until it is, every bank account shows "Bank history download not finished", which is correct but blocks every month.
 
-## 4. Differences from the plan (need embre's OK before merging)
+## 4. Differences from the plan (embre chose "Keep both", 2 January 2027)
 
 1. **Review tab name.** F4 names the list "Personal transactions with business categories". The tab is called **Category use**, and it also lists business rows with personal categories (the same problem the other way round). Each row says which: "A personal transaction with a business category." or "A business transaction with a personal category."
 2. **Manual entries from before the upgrade.** F1 says a row with no saved Plaid code is `uncertain`, and gives "rows from before 0.4.0" as the example. Manual entries (1C) have no Plaid code either, but you typed them, so they're upgraded as `consistent` and are not asked again.

@@ -4,7 +4,7 @@
 
 1 January 2027 · Krowsingre Publishing · Written for another LLM picking up this project with no earlier context.
 
-Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A), 0.10.0 (Phase 1B), 0.11.0 (Phase 1C) and 0.12.0 (profiles foundations F1 to F4), none released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
+Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A), 0.10.0 (Phase 1B), 0.11.0 (Phase 1C) 0.12.0 (profiles foundations F1 to F4) and 0.12.1 (fixes from the independent audit of 0.11.0), none released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
 
 This document has two parts that must not be confused:
 
@@ -125,7 +125,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - **Add entry** (Ledger) records money out or money in on a manual account: date, amount, description, category, Use and note. Use starts from the account's default, and Ask puts the entry in Review. An entry is never pending and its currency is the account's, confirmed.
 - **Transfer to / Transfer from** another manual account makes the two rows at once, filed as a confirmed transfer, so it's neither income nor spending.
 - Entries appear exactly once everywhere bank rows do: the list and its count, detail, filters (manual accounts have their own group; a bank filter leaves them out), Review, profit and loss, the daily chart and both CSVs.
-- Only entries you added can be edited (date, amount, description) or deleted. Editing or deleting one side of a transfer sends the pair back to Review. A manual account can be removed only while it has no entries.
+- Only entries you added can be edited (date, amount, description) or deleted. Editing or deleting one side of a transfer sends the pair back to Review; deleting both sides removes the pair. A transfer is saved with both sides and its confirmation together, or not at all. A manual account can be removed only while it has no entries, and it can't be joined to a bank account. Amounts must be written like 1,234.56; anything else, such as 5,00, is refused. An amount in a currency other than US dollars is shown with its code (for example 500.00 EUR), never with a dollar sign.
 - Manual accounts are never synced, never offered in Remove bank, never suggested as the same account as a bank one, and never matched as duplicates; saving the same entry twice adds it once. A bank sync never changes a manual account or its entries.
 - Linking a manual account to a bank later isn't built (it is planned in the Payday plan).
 
