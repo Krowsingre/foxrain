@@ -97,7 +97,7 @@ input[type='date'] { padding: 0 9px; }
 
 /* tools */
 .tools { flex-wrap: wrap; margin: 25px 0 16px; }
-.tabs { gap: 4px; }
+.tabs { gap: 4px; flex-wrap: wrap; min-width: 0; }
 .tabs button { height: 37px; padding: 0 13px; font-weight: 500; color: var(--mut); }
 .tabs .on { background: #eeeee6; color: var(--ink); font-weight: 600; }
 .tabs i { font-style: normal; color: var(--rust); font-size: 12px; background: #fae8d9; border-radius: 6px; padding: 1px 6px; }

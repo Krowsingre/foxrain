@@ -167,7 +167,6 @@ export async function stageRestore(o: { dir: string; key: string; live: Sqlite; 
       b.db.close();
     }
   } catch (e) {
-    if (process.env.FOXRAIN_DEBUG) console.error('stage failed', e);
     rmSync(staging, { recursive: true, force: true });
     throw new Error(RESTORE_MESSAGES.verify);
   }
