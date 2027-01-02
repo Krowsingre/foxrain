@@ -307,9 +307,9 @@ function handlers() {
   ipcMain.handle('manual:deleteEntry', async (_e, id: string) => ledger.deleteManualEntry(await getWritableDb(), id));
 
   ipcMain.handle('rules:list', async () => ledger.rules(await getDb()));
-  ipcMain.handle('rules:add', async (_e, text: string, categoryId: number) => ledger.addRule(await getWritableDb(), text, categoryId));
   ipcMain.handle('rules:delete', async (_e, id: number) => ledger.deleteRule(await getWritableDb(), id));
-  ipcMain.handle('rules:preview', scoped((db, ctx, text: string, categoryId: number | null) => ledger.rulePreview(db, ctx, text, categoryId)));
+  ipcMain.handle('rules:preview', scoped((db, ctx, text: string, categoryId: number | null, exceptId: string | null) => ledger.rulePreview(db, ctx, text, categoryId, exceptId ?? null)));
+  ipcMain.handle('rules:save', scoped((db, ctx, text: string, categoryId: number, token: string, exceptId: string | null) => ledger.saveRule(db, ctx, text, categoryId, token, exceptId ?? null), true));
 
   ipcMain.handle('report:pnl', scoped((db, ctx, from: string, to: string) => ledger.profitAndLoss(db, ctx, from, to)));
   ipcMain.handle('report:daily', scoped((db, ctx, from: string, to: string) => ledger.dailyTotals(db, ctx, from, to)));

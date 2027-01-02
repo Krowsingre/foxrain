@@ -218,8 +218,13 @@ export function duplicateView(row: Pick<TxnRow, 'duplicate_status' | 'decision_s
 export function provisionalLines(p: Pnl): string[] {
   if (!p.provisional) return [];
   const out: string[] = [];
-  if (p.at_risk.income_cents) out.push(`Possible duplicate income: ${money(p.at_risk.income_cents)} · Income including them: ${money(p.including_at_risk.income_cents)}`);
-  if (p.at_risk.expense_cents) out.push(`Possible duplicate expenses: ${money(p.at_risk.expense_cents)} · Expenses including them: ${money(p.including_at_risk.expense_cents)}`);
+  // Duplicates and account choices are different questions, so they get their own lines (P1).
+  const m = p.membership_risk;
+  const di = p.at_risk.income_cents - m.income_cents;
+  const de = p.at_risk.expense_cents - m.expense_cents;
+  if (di) out.push(`Possible duplicate income: ${money(di)} · Income including them: ${money(p.income_cents + di)}`);
+  if (de) out.push(`Possible duplicate expenses: ${money(de)} · Expenses including them: ${money(p.expense_cents + de)}`);
+  if (m.income_cents || m.expense_cents) out.push(`Waiting for an account choice: ${money(m.income_cents)} income · ${money(m.expense_cents)} expenses`);
   return out;
 }
 
@@ -408,3 +413,10 @@ export function balanceText(b: ProfileBalance | null): string {
   if (b.reason === 'no_eligible_balance' || b.cents == null) return 'No balance from the bank';
   return money(b.cents);
 }
+
+/** P3: a rule is saved only as previewed. Shown when the matches changed before Save. */
+export const RULE_CHANGED = 'The matches changed. Check the new count and save again.';
+/** The same, from the transaction dialog, where the other changes were already saved. */
+export const RULE_CHANGED_AFTER_SAVE = 'Changes saved. The rule’s matches changed, so it was not added. Check the new count and save again.';
+/** The rule shortcut's count line. */
+export const ruleAlsoText = (n: number) => `Also fills ${n} other uncategorized ${n === 1 ? 'entry' : 'entries'}`;

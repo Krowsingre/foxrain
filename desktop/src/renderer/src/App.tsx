@@ -5,7 +5,7 @@ import type {
   CashFlow, Profile, ProfileContext, ProfileAccountRow, UseFilter, AskPrompt, ProfileBalance, SplitChoice, SplitPreview,
 } from '../../../../shared/ledger';
 import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion, USE_FILTER_LABEL, REMOVE_BANK_UNAVAILABLE } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned, cashChangeText } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned, cashChangeText, RULE_CHANGED, RULE_CHANGED_AFTER_SAVE, ruleAlsoText } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -837,16 +837,29 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   const cats = new Map(ctx.categories.map((c) => [c.id, c.name]));
   const changedCategory = category !== row.category_id && category != null;
   const suggested = row.scope_question ? scopeSuggestion(row, ctx.categories) : null;
+  const ruleText = row.merchant || row.description || name;
+  const rule = useRulePreview(ruleText, category, row.transaction_id, makeRule && changedCategory);
+  const [fieldsSaved, setFieldsSaved] = useState(false);
+  const [ruleError, setRuleError] = useState('');
 
   const saveFields = async () => {
-    // Use first: the category you pick is checked against the use you pick (F4).
-    if (use !== row.use) await fx.setUse(row.transaction_id, use);
-    if (category !== row.category_id) await fx.setCategory(row.transaction_id, category);
-    if (flow !== (row.flow_type_source === 'you' ? row.flow_type : '')) await fx.setFlowType(row.transaction_id, flow || null);
-    if (note !== (row.note ?? '')) await fx.setNote(row.transaction_id, note);
+    if (!fieldsSaved) {
+      // Use first: the category you pick is checked against the use you pick (F4).
+      if (use !== row.use) await fx.setUse(row.transaction_id, use);
+      if (category !== row.category_id) await fx.setCategory(row.transaction_id, category);
+      if (flow !== (row.flow_type_source === 'you' ? row.flow_type : '')) await fx.setFlowType(row.transaction_id, flow || null);
+      if (note !== (row.note ?? '')) await fx.setNote(row.transaction_id, note);
+    }
     if (makeRule && changedCategory) {
-      const n = await fx.addRule(row.merchant || row.description || name, category!);
-      return n;
+      const r = await fx.saveRule(ruleText, category!, rule.preview.token, row.transaction_id);
+      if (!r.saved) {
+        // The other changes are in; only the rule waits for a second Save with the new count.
+        setFieldsSaved(true);
+        rule.setPreview(r.preview);
+        setRuleError(RULE_CHANGED_AFTER_SAVE);
+        return 'stale' as const;
+      }
+      return r.changed;
     }
     return null;
   };
@@ -854,6 +867,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   const save = async () => {
     try {
       const n = await saveFields();
+      if (n === 'stale') return;
       onClose();
       await ctx.refresh();
       ctx.toast(n == null ? 'Changes saved' : `Changes saved · rule added, ${n} more categorized`);
@@ -864,7 +878,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
 
   const decide = async (d: DuplicateAction, done: string) => {
     try {
-      await saveFields();
+      if ((await saveFields()) === 'stale') return;
       await fx.decideDuplicate(row.transaction_id, d);
       onClose();
       await ctx.refresh();
@@ -952,6 +966,11 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
           Always put “{row.merchant || name}” in {cats.get(category!)}
         </label>
       )}
+      {changedCategory && makeRule && !rule.pending && <small>{ruleAlsoText(rule.preview.wins)}</small>}
+      {changedCategory && makeRule && !rule.pending && rule.preview.outsideProfile > 0 && (
+        <small>{rule.preview.outsideProfile} of them {rule.preview.outsideProfile === 1 ? 'is' : 'are'} outside this profile</small>
+      )}
+      {ruleError && <p className="error">{ruleError}</p>}
       <label htmlFor="d-use">Use</label>
       <select id="d-use" value={use} onChange={(e) => setUse(e.target.value as Use)}>
         {(['business', 'personal', 'undecided'] as const).map((u) => <option key={u} value={u}>{USE_LABEL[u]}</option>)}
@@ -976,7 +995,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
         ))
       ) : (
         <>
-          <button className="btn primary wide" onClick={save}>Save changes</button>
+          <button className="btn primary wide" onClick={save} disabled={makeRule && changedCategory && rule.pending}>Save changes</button>
           {dv?.actions.map((a) => (
             <button key={a.action} className="btn wide" onClick={() => decide(a.action, a.done)}>{a.label}</button>
           ))}
@@ -1574,24 +1593,47 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
+const NO_PREVIEW: RulePreview = { wins: 0, lostToOtherRules: 0, outsideProfile: 0, plan: [], token: '' };
+
+/** P3: the preview Save is bound to. pending while a newer preview is on its way; older answers are dropped. */
+function useRulePreview(text: string, category: number | null, exceptId: string | null, on = true) {
+  const [preview, setPreview] = useState<RulePreview>(NO_PREVIEW);
+  const [pending, setPending] = useState(false);
+  const seq = useRef(0);
+  useEffect(() => {
+    const n = ++seq.current;
+    if (!on || !text.trim()) {
+      setPreview(NO_PREVIEW);
+      setPending(false);
+      return;
+    }
+    setPending(true);
+    const t = setTimeout(() => fx.rulePreview(text, category, exceptId)
+      .then((p) => { if (n === seq.current) { setPreview(p); setPending(false); } })
+      .catch(() => { if (n === seq.current) { setPreview(NO_PREVIEW); setPending(false); } }), 150);
+    return () => clearTimeout(t);
+  }, [text, category, exceptId, on]);
+  return { preview, pending, setPreview };
+}
+
 function RuleDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [text, setText] = useState('');
   const [category, setCategory] = useState<number | null>(null);
-  const [preview, setPreview] = useState<RulePreview>({ wins: 0, lostToOtherRules: 0, outsideProfile: 0, plan: [] });
+  const { preview, pending, setPreview } = useRulePreview(text, category, null);
   const [error, setError] = useState('');
-  useEffect(() => {
-    const t = setTimeout(() => fx.rulePreview(text, category).then(setPreview), 150);
-    return () => clearTimeout(t);
-  }, [text, category]);
   const wins = preview.wins;
   const lost = preview.lostToOtherRules;
   const add = async () => {
     if (!text.trim() || category == null) return setError('Enter a merchant and pick a category.');
     try {
-      const n = await fx.addRule(text, category);
+      const r = await fx.saveRule(text, category, preview.token);
+      if (!r.saved) {
+        setPreview(r.preview);
+        return setError(RULE_CHANGED);
+      }
       onClose();
       await ctx.refresh();
-      ctx.toast(`${n} entr${n === 1 ? 'y' : 'ies'} categorized`);
+      ctx.toast(`${r.changed} entr${r.changed === 1 ? 'y' : 'ies'} categorized`);
     } catch (e) {
       setError(errorText(e));
     }
@@ -1606,7 +1648,7 @@ function RuleDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       {lost > 0 && <small>{lost} more match but another rule fills them</small>}
       {preview.outsideProfile > 0 && <small>{preview.outsideProfile} of them {preview.outsideProfile === 1 ? 'is' : 'are'} outside this profile</small>}
       <small>Rules apply in every profile</small>
-      <button className="btn primary wide" onClick={add}>
+      <button className="btn primary wide" onClick={add} disabled={pending}>
         Apply to {wins} uncategorized entr{wins === 1 ? 'y' : 'ies'}
       </button>
     </Dialog>

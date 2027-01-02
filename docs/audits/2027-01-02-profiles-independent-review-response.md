@@ -1,0 +1,66 @@
+# Response to the independent review of profiles (PR 32)
+
+Reviewed: PR 32 (`docs/audits/2027-01-02-profiles-independent-review.md` and `desktop/test/profiles-independent.test.ts`) against main at 5878610 (desktop 0.13.0, ledger v7). Fixes are in desktop 0.13.1. Nothing is released.
+
+## 1. What I ran
+
+The auditor's five tests, unchanged, on the encrypted Windows driver (better-sqlite3-multiple-ciphers). Result on 0.13.0: the control passed and the other four failed, the same as the review reports. All three findings are **Reproduced**.
+
+## 2. Findings
+
+| # | Finding | Verdict | Fix |
+|---|---|---|---|
+| 1 | A rule's save isn't bound to its preview | Agree (Reproduced) | `saveRule` |
+| 2 | Account-choice risk is labelled as duplicates, and CSV rows don't add up to it | Agree (Reproduced) | `membership_risk` |
+| 3 | A transfer pair can show in Review when its in-profile side is outside the period | Agree (Reproduced) | one-row predicate |
+
+### Finding 1: rule save bound to the preview
+
+- `rulePreview` now returns a `token`: the profile id, its membership version, the rule text and category, the row left out (see below), and every row the rule fills with its category.
+- New `saveRule(db, ctx, text, category, token, except_id)`. In one write transaction it works out the preview again for the same profile, read fresh from the database. If the token differs, it writes nothing (no rule, no categories) and returns the new preview. If it matches, it adds the rule and fills exactly the previewed rows.
+- The rule itself still applies in every profile from then on, as approved ("Rules apply in every profile").
+- An empty token (no preview yet) is always refused.
+- Both apps save only through `saveRule`. The `rules:add` channel (Windows) and `books.addRule` (iPhone) are gone, so no screen can add a rule without a preview. `addRule` stays in the ledger for tests.
+- **Screens:** New rule on both apps, and **Always put … in …** in a transaction's detail on both apps.
+  - Save is disabled while a preview is being worked out, and an older preview's answer is dropped.
+  - When the matches changed: "The matches changed. Check the new count and save again." with the new count.
+  - The shortcut now shows "Also fills N other uncategorized entries", and the outside-profile line when it applies. It leaves out the row being edited (`except_id`), because that row gets its category from the dialog. If its rule is stale, the row's other changes are already saved, and the message says so: "Changes saved. The rule's matches changed, so it was not added. Check the new count and save again."
+
+**Change to the auditor's tests:** tests 2 and 3 called `addRule`, which has no preview. They now call `saveRule` with the preview's token, and also check that nothing was written and that the new preview is returned. The control test now saves through `saveRule` as well. The assertions the auditor wrote are unchanged.
+
+### Finding 2: account-choice risk
+
+- `Pnl.membership_risk` (income, expenses, count): rows on an account whose filter in this profile you haven't chosen since a merge. It is part of `at_risk`, as before, so the headline and the totals including at-risk amounts don't change.
+- The Provisional box shows duplicates and account choices on separate lines. The new line reads "Waiting for an account choice: $X income · $Y expenses".
+- The CSV summary has "Possible duplicate income/expenses" (duplicates only), "Income/Expenses waiting for an account choice", and "Income/Expenses including at-risk amounts". The last two rows were "... including possible duplicates".
+- Each CSV row's `at_risk_income` and `at_risk_expense` now include account-choice rows, so the rows add up to the summary.
+
+### Finding 3: transfers in Review
+
+`transferLinks` now requires one side of the pair to be in the profile and in the period, the same rule as `reviewCounts`. Refund links already tested one row.
+
+## 3. The review's notes on the six differences
+
+embre chose "Keep all six" on 2 January 2027, before this review arrived.
+
+- **Difference 4 (previews guarded by the membership version only):** now fixed by finding 1. The token covers the rows and their categories.
+- **Difference 5 (Master's check in tests, not during the upgrade):** left as embre approved it. The review recommends the planned upgrade-time check. That is a change to an approved decision, so it goes to embre.
+
+## 4. Tests
+
+- All eight tests in `profiles-independent.test.ts` pass: the auditor's five and three added with the fixes (the shortcut's left-out row, a stale save writing nothing then the new preview saving, and separate risk lines adding up).
+- The whole suite passes: 294 tests on the encrypted driver. Typechecks pass for desktop and app.
+
+## 5. Walked in the Windows app
+
+Harness: the built renderer in Chromium with the real ledger behind it.
+
+- New rule "Shop" → Supplies showed "Apply to 1 uncategorized entry". The matching row was then categorized behind the dialog, and Save showed "The matches changed…" with "Apply to 0 uncategorized entries". No rule was added. The second Save added it. Screenshot: `profiles-walk/13-rule-matches-changed.png`. **Reproduced**.
+- A transaction's detail, with a new category and **Always put "Shop" in Supplies**, showed "Also fills 0 other uncategorized entries" (the other Shop row was already categorized), and Save closed the dialog. Screenshot: `profiles-walk/14-rule-shortcut-count.png`. **Reproduced**.
+- No page errors.
+
+## 6. Gaps
+
+- The iPhone screens are typechecked only, not run on a phone.
+- A walk of a stale shortcut save wasn't done. It is covered by the ledger test and uses the same save call as the walked dialog.
+- No real Windows install, live bank, or embre's own books.

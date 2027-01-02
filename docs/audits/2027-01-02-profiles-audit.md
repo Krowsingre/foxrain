@@ -70,12 +70,12 @@ The walk's Business cash flow (+$50.00 cash change) now reads "Includes a shared
 - Remove bank refused in every case (plan P1). Reproduced in the walk and in the test with Master only, custom profiles, and all archived.
 - Scope: nothing added beyond P1 to P5.
 
-## 5. Differences from the plan (need embre's OK before merging)
+## 5. Differences from the plan (embre chose "Keep all six", 2 January 2027)
 
 1. **Review reasons aren't a stored table.** The plan's data model has `review_items (transaction_id, reason, status, resolved_at)`. Reasons are worked out from each row every time instead, so a reason can't be left behind after its cause is gone. Each reason is still resolved on its own, and the row stays in Review while any is left (test "resolving one review reason").
 2. **No new `source_account_id` column.** Transactions, balances and coverage already keep the bank account they came from (`account_id`); the permanent identity is `ledger_account_id`. A merge changes only the latter.
 3. **Delete isn't blocked by goals yet.** The plan allows deleting only a profile with no goals, enforced by foreign keys. Goals don't exist yet, so every custom profile can be deleted now; the check and the keys come with goals (G3). Deleting still removes only memberships and preferences.
-4. **Previews are guarded by the membership version only.** The plan also asks for a hash of the preview's row ids. A stale Auto sort or rule preview is refused when the profile's membership changed; a change to the rows themselves (say, a sync) isn't detected by a hash.
+4. **Previews are guarded by the membership version only.** The plan also asks for a hash of the preview's row ids. A stale Auto sort or rule preview is refused when the profile's membership changed; a change to the rows themselves (say, a sync) isn't detected by a hash. **Superseded by the PR 32 fixes (desktop 0.13.1):** a rule is now saved only with its preview's token, which holds the profile, its membership version and every row it fills with its category, so a change to the rows is detected too. See `2027-01-02-profiles-independent-review-response.md`.
 5. **Master's check is in the tests, not the upgrade.** The upgrade adds only new tables and Master, and its check refuses any invented profile or membership. The plan's "compute the reports before, compare after" is done by the P4 tests on fixtures rather than on your books during the upgrade.
 6. **Templates only fill in the name and the headline report.** The plan doesn't say what a template does; neither picks accounts.
 

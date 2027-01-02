@@ -102,6 +102,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 ### Rules
 - A rule is match text plus a category. A transaction whose merchant or description contains the text (ignoring case) gets the category, if it has none yet. The highest priority rule wins, then the newest.
 - Before you add a rule, it shows how many uncategorized transactions it would fill, and how many more it matches that another rule fills instead. The preview and the real apply use the same function (`planRules`), so they always agree.
+- Saving applies exactly the rows the preview showed (desktop 0.13.1 and later). If the profile's accounts, the matching rows or their categories changed since the preview, nothing is saved, the new count is shown, and the dialog says "The matches changed. Check the new count and save again." Save waits while a preview is being worked out. The same holds for **Always put … in …** in a transaction's detail, which also shows how many other uncategorized entries it fills.
 - Rules are deleted from the Rules page.
 
 ### Auto sort
@@ -144,14 +145,14 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - For a date range it shows:
   - income and expense lines by category, with counts;
   - headline totals and net profit, with possible duplicates left out (approved option A);
-  - while anything could make the headline wrong, a **Provisional** box: possible and orphaned duplicate income and expenses, each with the total including them; each open item (uncategorized, needs a decision, possible transfers, possible duplicates, currency not checked) with its income and expenses apart; the figures from before the currency check when there are any; and the reasons, including banks that need attention and transfers or refunds the bank changed;
+  - while anything could make the headline wrong, a **Provisional** box: possible and orphaned duplicate income and expenses, each with the total including them; in a profile with an account whose filter you haven't chosen since a merge, a separate "Waiting for an account choice" line; each open item (uncategorized, needs a decision, possible transfers, possible duplicates, currency not checked) with its income and expenses apart; the figures from before the currency check when there are any; and the reasons, including banks that need attention and transfers or refunds the bank changed;
   - the uncategorized business money in and out, which is not in the totals;
   - how many transactions were left out and why: personal, pending, uncategorized, transfers, duplicates, needs a decision and other currencies.
 - Daily income and expense totals feed the summary chart.
 - Clicking a category line opens the ledger filtered to exactly those transactions.
 
 ### CSV export
-- **Report CSV:** a header block (period, headline income, expenses and net, possible duplicate income and expenses, totals including them, Provisional yes/no), then every transaction in the period. Its columns include `report_included`, `exclusion_reason`, `income_contribution`, `expense_contribution`, `at_risk_income`, `at_risk_expense`, `classification_source`, `duplicate_status` and `review_required`, so every total can be rebuilt from the file alone. The header also lists each open item's income and expenses and, while there are any, the figures from before the currency check. Rows carry `Use`, `currency_code` and `currency_state`, and `classification_source` reads `category=…;use=…`.
+- **Report CSV:** a header block (period, headline income, expenses and net, possible duplicate income and expenses, income and expenses waiting for an account choice, totals including all at-risk amounts, Provisional yes/no), then every transaction in the period. Its columns include `report_included`, `exclusion_reason`, `income_contribution`, `expense_contribution`, `at_risk_income`, `at_risk_expense`, `classification_source`, `duplicate_status` and `review_required`, so every total can be rebuilt from the file alone. The header also lists each open item's income and expenses and, while there are any, the figures from before the currency check. Rows carry `Use`, `currency_code` and `currency_state`, and `classification_source` reads `category=…;use=…`.
 - **Filtered list CSV:** the rows in the current ledger filter (Windows only).
 - Every field is quoted, and text starting with `=`, `+`, `-` or `@` is neutralised against spreadsheet formulas.
 
