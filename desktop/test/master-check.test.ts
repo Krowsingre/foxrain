@@ -46,9 +46,14 @@ test('P4: upgrading 0.8.2-era books runs the Master check, which passes and leav
   const now = new Date('2027-01-02T00:00:00Z');
   const after = await L.masterFigures(db, await L.masterContext(db), now);
   books.db!.close();
-  const v6 = readdirSync(join(dir, 'snapshots')).filter((f) => f.endsWith('.db')).map((f) => join(dir, 'snapshots', f))
-    .map((f) => { const s = new Database(f, { readonly: true }); s.pragma(`key='${KEY}'`); return s; })
-    .find((s) => version(s) === PROFILES_VERSION - 1 || (s.close(), false))!;
+  // Opens each copy in turn and closes every one but the version-6 copy, so none stays locked on Windows.
+  let v6!: InstanceType<typeof Database>;
+  for (const f of readdirSync(join(dir, 'snapshots')).filter((f) => f.endsWith('.db'))) {
+    const s = new Database(join(dir, 'snapshots', f), { readonly: true });
+    s.pragma(`key='${KEY}'`);
+    if (!v6 && version(s) === PROFILES_VERSION - 1) v6 = s; else s.close();
+  }
+  assert.ok(v6, 'a version-6 safety copy exists');
   assert.equal(await L.masterFigures(wrapSqlite(v6), L.WHOLE_LEDGER, now), after);
   assert.match(after, /"2026-12-01","2026-12-31"/);
   v6.close();

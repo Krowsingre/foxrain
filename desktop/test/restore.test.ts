@@ -61,7 +61,9 @@ test('2B.1: a backup is written under a temporary name, checked, then renamed; o
   await assert.rejects(openBackup(new Uint8Array(readFileSync(file)), 'wrong'), (e: Error) => e.message === B.BACKUP_MESSAGES.wrong_password);
   const cut = readFileSync(file).subarray(0, statSync(file).size - 20);
   await assert.rejects(openBackup(new Uint8Array(cut), 'correct horse'), B.BackupError);
-  await assert.rejects(writeBackup((await filled(join(root, 'x'), 'k', 'n', [tx('x1')])).db, join(root, 'y.foxrain-backup'), '', '0.14.0', FAST), /password/);
+  const x = await filled(join(root, 'x'), 'k', 'n', [tx('x1')]);
+  await assert.rejects(writeBackup(x.db, join(root, 'y.foxrain-backup'), '', '0.14.0', FAST), /password/);
+  x.s.close();
 });
 
 test('2B.1: restoring replaces the books with the backup, after a safety copy; the restored banks have no live cursor', async (t) => {
