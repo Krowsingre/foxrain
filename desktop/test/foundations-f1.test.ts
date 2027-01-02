@@ -82,7 +82,7 @@ const ARRIVE = (o: Partial<L.PlaidTransaction> = {}) => tx('T-in', { account_id:
 test('F1: a $500 transfer is internal with both ends in the set, Moved out and Moved in across it, and never income or spending', async () => {
   const { db, close } = await books();
   await withRows(db, { i1: [MOVE(), ARRIVE(), tx('Sale', { amount: -1000 })] });
-  await L.setCategory(db, 'Sale', await catId(db, 'Sales / revenue'));
+  await L.setCategory(db, 'Sale', await catId(db, 'Sales / Revenue'));
   await pair(db, 'T-out', 'T-in');
   assert.equal((await row(db, 'T-out')).flow_type, 'transfer');
   assert.equal((await row(db, 'T-out')).flow_type_source, 'pairing');
@@ -164,7 +164,7 @@ test('F1: a card payment doesn’t count the purchase twice', async () => {
 test('F1: a loan advance isn’t earned income anywhere once its type is set', async () => {
   const { db, close } = await books();
   await withRows(db, { i1: [tx('Loan', { amount: -500, ...pfc('TRANSFER_IN', 'TRANSFER_IN_CASH_ADVANCES_AND_LOANS') })] });
-  await L.setCategory(db, 'Loan', await catId(db, 'Other income'));
+  await L.setCategory(db, 'Loan', await catId(db, 'Other Income'));
   let r = await row(db, 'Loan');
   assert.deepEqual([r.flow_type, r.flow_type_source, r.type_question], ['earned_income', 'rule', 1], 'Plaid only suggests: the type waits for you');
   let cf = await L.cashFlow(db, await master(db), ...DEC);
@@ -220,16 +220,16 @@ test('F1: a refund in another month reduces spending in its own month, and is ne
 test('F1: a new category releases a type from before F1; yours stays unless the kind changes', async () => {
   const { db, close } = await books();
   await withRows(db, { i1: [tx('Pay', { amount: -200 })] });
-  await L.setCategory(db, 'Pay', await catId(db, 'Sales / revenue'));
+  await L.setCategory(db, 'Pay', await catId(db, 'Sales / Revenue'));
   await db.run("UPDATE transactions SET flow_type = 'earned_income', flow_type_source = 'legacy', flow_type_confidence = 'uncertain' WHERE transaction_id = 'Pay'");
   assert.equal((await row(db, 'Pay')).type_question, 1);
-  await L.setCategory(db, 'Pay', await catId(db, 'Other income'));
+  await L.setCategory(db, 'Pay', await catId(db, 'Other Income'));
   let r = await row(db, 'Pay');
   assert.deepEqual([r.flow_type, r.flow_type_source, r.type_question], ['earned_income', 'rule', 0]);
   await L.setFlowType(db, 'Pay', 'financing_in');
-  await L.setCategory(db, 'Pay', await catId(db, 'Sales / revenue'));
+  await L.setCategory(db, 'Pay', await catId(db, 'Sales / Revenue'));
   assert.equal((await row(db, 'Pay')).flow_type, 'financing_in', 'same kind: your type stays');
-  await L.setCategory(db, 'Pay', await catId(db, 'Transfer between accounts'));
+  await L.setCategory(db, 'Pay', await catId(db, 'Transfer between Accounts'));
   r = await row(db, 'Pay');
   assert.deepEqual([r.flow_type, r.flow_type_source], ['undetermined', null], 'new kind: handed back');
   close();
@@ -237,7 +237,7 @@ test('F1: a new category releases a type from before F1; yours stays unless the 
 
 // ---- migration (Windows frozen copy; the iPhone upgrade shares FOUNDATIONS_V6_SQL) -----------
 
-test('F1 upgrade: legacy rows keep every P&L figure; a loan advance and loan principal get "Confirm type"; a row with no Plaid code is uncertain', async () => {
+test('F1 upgrade: legacy rows keep every P&L figure; a loan advance and loan principal get "Confirm Type"; a row with no Plaid code is uncertain', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'foxrain-f1-up-'));
   makeLedger(dir, { version: 5 });
   const raw = new Database(join(dir, 'foxrain.db'));
@@ -302,7 +302,7 @@ test('F1 upgrade: a manual entry from 1C is yours, not uncertain', async () => {
 test('PR 27 review: a type you set on a pending row follows it to the posted row', async () => {
   const { db, close } = await books();
   await withRows(db, { i1: [tx('pend', { amount: -500, pending: true, name: 'DEPOSIT' })] });
-  await L.setCategory(db, 'pend', await catId(db, 'Other income'));
+  await L.setCategory(db, 'pend', await catId(db, 'Other Income'));
   await L.setFlowType(db, 'pend', 'financing_in');
   await L.syncAll(db, {
     sync: async (item: string) => ({ item_id: item, next_cursor: 'c2', has_more: false, accounts: ACCOUNTS[item as 'i1'] ?? [],
@@ -318,7 +318,7 @@ test('PR 27 review: a type you set on a pending row follows it to the posted row
 test('PR 27 review: a counted type has to agree with the category, so the P&L and cash flow agree', async () => {
   const { db, close } = await books();
   await withRows(db, { i1: [tx('cr', { amount: -500 }), tx('ex', { amount: -200 })] });
-  await L.setCategory(db, 'cr', await catId(db, 'Other income'));
+  await L.setCategory(db, 'cr', await catId(db, 'Other Income'));
   await L.setCategory(db, 'ex', await catId(db, 'Supplies'));
   await assert.rejects(L.setFlowType(db, 'cr', 'refund'), /expense category/);
   await assert.rejects(L.setFlowType(db, 'ex', 'earned_income'), /income category/);
@@ -340,7 +340,7 @@ test('PR 27 review: a category a transfer may restore counts as used; the transf
   assert.notEqual((await row(db, 'T-out')).category_id, moves, 'filed as a transfer');
   assert.ok((await L.categoryUse(db, moves)) > 0);
   await assert.rejects(L.deleteCategory(db, moves), /Archive it instead/);
-  const transfer = await catId(db, 'Transfer between accounts');
+  const transfer = await catId(db, 'Transfer between Accounts');
   await assert.rejects(L.renameCategory(db, transfer, 'Moves between accounts'), /transfers/);
   await assert.rejects(L.setCategoryArchived(db, transfer, true), /transfers/);
   close();

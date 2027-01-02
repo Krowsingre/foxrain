@@ -55,7 +55,7 @@ test('F3: each balance received is kept with its source; a missing available bal
   await L.syncAll(db, bank({ i1: [acct('chk', { current: null, available: null, iso_currency_code: 'USD' })] }));
   const next = await L.latestBalance(db, 'chk');
   assert.deepEqual([next!.current_cents, next!.available_cents, next!.source_as_of], [null, null, null]);
-  assert.equal(balanceLine(next), 'Balance not given · Bank didn’t say how current this is');
+  assert.equal(balanceLine(next), 'Balance Not Given · Bank didn’t say how current this is');
   assert.equal((await L.banks(db))[0].account_list[0].balance?.current_cents, null, 'Banks shows the last record as received');
   close();
 });

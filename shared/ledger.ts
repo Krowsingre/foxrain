@@ -406,7 +406,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   not_duplicate    INTEGER NOT NULL DEFAULT 0,
   duplicate_confirmed INTEGER NOT NULL DEFAULT 0,
   category_source  TEXT,               -- 'you', 'rule', 'plaid', 'refund' or 'transfer'
-  -- 1B.1: business, personal or undecided ("Needs a decision"); is_business is kept equal to use = 'business'.
+  -- 1B.1: business, personal or undecided ("Needs a Decision"); is_business is kept equal to use = 'business'.
   use              TEXT NOT NULL DEFAULT 'business' CHECK (use IN ('business', 'personal', 'undecided')),
   use_source       TEXT,               -- 'you', 'account' or 'legacy'
   use_decided_at   TEXT,
@@ -632,14 +632,14 @@ const FLOW_SOURCE = `(CASE
 const PNL_FLOW = `${FLOW_TYPE} IN ('earned_income', 'refund', 'spending', 'interest_fees')`;
 /**
  * A type worked out from the category that Plaid's code doesn't back up: counted as before in the P&L,
- * shown as "type not confirmed", with "Confirm type" in Review. Legacy rows carry it from the upgrade;
+ * shown as "type not confirmed", with "Confirm Type" in Review. Legacy rows carry it from the upgrade;
  * newer rows get it whenever Plaid's code points elsewhere.
  */
 const TYPE_UNCONFIRMED = `((${FLOW_SOURCE} = 'legacy' AND t.flow_type_confidence = 'uncertain')
     OR (${FLOW_SOURCE} = 'rule' AND ${plaidDisagrees('t.')}))`;
 /** F4: a row whose category is of the other use (kept from before 0.12, or kept when you changed its use). Listed, never changed for you. */
 const SCOPE_QUESTION = `${REAL} AND c.kind IN ('income', 'expense') AND t.use <> 'undecided' AND c.scope <> t.use`;
-/** Waiting for "Confirm type" in Review: an uncertain legacy type, or a transfer category with no confirmed pair. */
+/** Waiting for "Confirm Type" in Review: an uncertain legacy type, or a transfer category with no confirmed pair. */
 const TYPE_QUESTION = `${REAL} AND t.pending = 0 AND (${TYPE_UNCONFIRMED} OR (c.kind = 'transfer' AND ${FLOW_TYPE} = 'undetermined'))`;
 
 /** Counted in the headline: posted, business, real, confirmed USD, in an income or expense category. */
@@ -853,7 +853,7 @@ export async function ledgerMonths(db: LedgerDb, ctx: ProfileContext): Promise<s
   return rows.map((r) => r.m);
 }
 
-/** iPhone list. Shows duplicates until the iPhone app has a "Not a duplicate" control. */
+/** iPhone list. Shows duplicates until the iPhone app has a "Not a Duplicate" control. */
 export function recentTransactions(db: LedgerDb, ctx: ProfileContext, limit = 100): Promise<TxnRow[]> {
   return transactions(db, ctx, { limit, showDuplicates: true });
 }
@@ -1259,27 +1259,27 @@ export function categoryFits(use: Use, c: Pick<Category, 'scope' | 'kind'>): boo
 
 /** Starter chart of accounts, mapped to IRS Schedule C lines where one fits. */
 export const DEFAULT_CATEGORIES: Pick<Category, 'name' | 'kind' | 'tax_line'>[] = [
-  { name: 'Sales / revenue', kind: 'income', tax_line: 'Line 1' },
-  { name: 'Other income', kind: 'income', tax_line: 'Line 6' },
+  { name: 'Sales / Revenue', kind: 'income', tax_line: 'Line 1' },
+  { name: 'Other Income', kind: 'income', tax_line: 'Line 6' },
   { name: 'Advertising', kind: 'expense', tax_line: 'Line 8' },
-  { name: 'Car & truck', kind: 'expense', tax_line: 'Line 9' },
-  { name: 'Contract labor', kind: 'expense', tax_line: 'Line 11' },
+  { name: 'Car & Truck', kind: 'expense', tax_line: 'Line 9' },
+  { name: 'Contract Labor', kind: 'expense', tax_line: 'Line 11' },
   { name: 'Insurance', kind: 'expense', tax_line: 'Line 15' },
-  { name: 'Interest & bank fees', kind: 'expense', tax_line: 'Line 16b' },
-  { name: 'Legal & professional', kind: 'expense', tax_line: 'Line 17' },
-  { name: 'Office expense', kind: 'expense', tax_line: 'Line 18' },
-  { name: 'Rent or lease', kind: 'expense', tax_line: 'Line 20b' },
-  { name: 'Repairs & maintenance', kind: 'expense', tax_line: 'Line 21' },
+  { name: 'Interest & Bank Fees', kind: 'expense', tax_line: 'Line 16b' },
+  { name: 'Legal & Professional', kind: 'expense', tax_line: 'Line 17' },
+  { name: 'Office Expense', kind: 'expense', tax_line: 'Line 18' },
+  { name: 'Rent or Lease', kind: 'expense', tax_line: 'Line 20b' },
+  { name: 'Repairs & Maintenance', kind: 'expense', tax_line: 'Line 21' },
   { name: 'Supplies', kind: 'expense', tax_line: 'Line 22' },
-  { name: 'Taxes & licenses', kind: 'expense', tax_line: 'Line 23' },
+  { name: 'Taxes & Licenses', kind: 'expense', tax_line: 'Line 23' },
   { name: 'Travel', kind: 'expense', tax_line: 'Line 24a' },
   { name: 'Meals', kind: 'expense', tax_line: 'Line 24b' },
   { name: 'Utilities', kind: 'expense', tax_line: 'Line 25' },
   { name: 'Wages', kind: 'expense', tax_line: 'Line 26' },
-  { name: 'Software & subscriptions', kind: 'expense', tax_line: 'Line 27a' },
-  { name: 'Other expense', kind: 'expense', tax_line: 'Line 27a' },
-  { name: 'Transfer between accounts', kind: 'transfer', tax_line: null },
-  { name: 'Credit card payment', kind: 'transfer', tax_line: null },
+  { name: 'Software & Subscriptions', kind: 'expense', tax_line: 'Line 27a' },
+  { name: 'Other Expense', kind: 'expense', tax_line: 'Line 27a' },
+  { name: 'Transfer between Accounts', kind: 'transfer', tax_line: null },
+  { name: 'Credit Card Payment', kind: 'transfer', tax_line: null },
 ];
 
 /** Run after SCHEMA on every open (iPhone) or after the safe upgrade (Windows): adds columns older databases lack (a no-op once upgraded), marks duplicates, seeds categories. */
@@ -1419,13 +1419,13 @@ async function upgradeToVersion5(db: LedgerDb) {
 
 /** F4: the personal set, added in ledger version 6. Unreviewed, each is treated as Needed but flexible with its whole baseline protected. */
 export const PERSONAL_CATEGORIES: { name: string; kind: 'income' | 'expense' }[] = [
-  { name: 'Housing', kind: 'expense' }, { name: 'Home utilities', kind: 'expense' }, { name: 'Groceries', kind: 'expense' },
-  { name: 'Household essentials', kind: 'expense' }, { name: 'Dining out', kind: 'expense' }, { name: 'Transport', kind: 'expense' },
-  { name: 'Personal insurance', kind: 'expense' }, { name: 'Health', kind: 'expense' }, { name: 'Education and childcare', kind: 'expense' },
+  { name: 'Housing', kind: 'expense' }, { name: 'Home Utilities', kind: 'expense' }, { name: 'Groceries', kind: 'expense' },
+  { name: 'Household Essentials', kind: 'expense' }, { name: 'Dining Out', kind: 'expense' }, { name: 'Transport', kind: 'expense' },
+  { name: 'Personal Insurance', kind: 'expense' }, { name: 'Health', kind: 'expense' }, { name: 'Education and Childcare', kind: 'expense' },
   { name: 'Subscriptions', kind: 'expense' }, { name: 'Shopping', kind: 'expense' }, { name: 'Entertainment', kind: 'expense' },
-  { name: 'Personal care', kind: 'expense' }, { name: 'Gifts and giving', kind: 'expense' }, { name: 'Debt payments (principal)', kind: 'expense' },
-  { name: 'Interest and fees', kind: 'expense' }, { name: 'Taxes and reserves', kind: 'expense' }, { name: 'Irregular and annual expenses', kind: 'expense' },
-  { name: 'Other personal', kind: 'expense' }, { name: 'Personal income', kind: 'income' },
+  { name: 'Personal Care', kind: 'expense' }, { name: 'Gifts and Giving', kind: 'expense' }, { name: 'Debt Payments (Principal)', kind: 'expense' },
+  { name: 'Interest and Fees', kind: 'expense' }, { name: 'Taxes and Reserves', kind: 'expense' }, { name: 'Irregular and Annual Expenses', kind: 'expense' },
+  { name: 'Other Personal', kind: 'expense' }, { name: 'Personal Income', kind: 'income' },
 ];
 
 /** A legacy row's type is uncertain when Plaid disagrees, or a bank row has no saved code (before 0.4.0). A manual entry is yours. */
@@ -1508,6 +1508,61 @@ async function upgradeToVersion8(db: LedgerDb) {
   });
 }
 
+/** Ledger version 9: the starter category names in title case (embre, 2 January 2027). A category you renamed keeps its name. */
+export const CATEGORY_NAMES_V9: [from: string, to: string][] = [
+  ['Sales / revenue', 'Sales / Revenue'],
+  ['Other income', 'Other Income'],
+  ['Car & truck', 'Car & Truck'],
+  ['Contract labor', 'Contract Labor'],
+  ['Interest & bank fees', 'Interest & Bank Fees'],
+  ['Legal & professional', 'Legal & Professional'],
+  ['Office expense', 'Office Expense'],
+  ['Rent or lease', 'Rent or Lease'],
+  ['Repairs & maintenance', 'Repairs & Maintenance'],
+  ['Taxes & licenses', 'Taxes & Licenses'],
+  ['Software & subscriptions', 'Software & Subscriptions'],
+  ['Other expense', 'Other Expense'],
+  ['Transfer between accounts', 'Transfer between Accounts'],
+  ['Credit card payment', 'Credit Card Payment'],
+  ['Home utilities', 'Home Utilities'],
+  ['Household essentials', 'Household Essentials'],
+  ['Dining out', 'Dining Out'],
+  ['Personal insurance', 'Personal Insurance'],
+  ['Education and childcare', 'Education and Childcare'],
+  ['Personal care', 'Personal Care'],
+  ['Gifts and giving', 'Gifts and Giving'],
+  ['Debt payments (principal)', 'Debt Payments (Principal)'],
+  ['Interest and fees', 'Interest and Fees'],
+  ['Taxes and reserves', 'Taxes and Reserves'],
+  ['Irregular and annual expenses', 'Irregular and Annual Expenses'],
+  ['Other personal', 'Other Personal'],
+  ['Personal income', 'Personal Income'],
+];
+export const CATEGORY_NAMES_V9_SQL = CATEGORY_NAMES_V9.map(([from, to]) =>
+  `UPDATE categories SET name = '${to.replace(/'/g, "''")}' WHERE name = '${from.replace(/'/g, "''")}'
+     AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.scope IS categories.scope AND c.name = '${to.replace(/'/g, "''")}')`);
+
+const V9_NEW = new Map(CATEGORY_NAMES_V9);
+const V9_OLD = new Map(CATEGORY_NAMES_V9.map(([from, to]) => [to, from]));
+/** A category's starter name as Foxrain now writes it, also for books not yet upgraded to version 9. */
+export function starterName(name: string): string {
+  return V9_NEW.get(name) ?? name;
+}
+/** Both spellings of a starter name, for looking it up in books before or after version 9. */
+function starterSpellings(name: string): [string, string] {
+  return [name, V9_OLD.get(name) ?? name];
+}
+
+/** iPhone only: version 9 (title-case starter category names). Renames only; no other row changes. */
+async function upgradeToVersion9(db: LedgerDb) {
+  await db.transaction(async () => {
+    const v = await db.get<{ user_version: number }>('PRAGMA user_version');
+    if ((v?.user_version ?? 0) >= 9) return;
+    for (const q of CATEGORY_NAMES_V9_SQL) await db.exec(q);
+    await db.exec('PRAGMA user_version = 9');
+  });
+}
+
 export const MANUAL_INDEXES = `
 CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_entry_key ON transactions(entry_key) WHERE entry_key IS NOT NULL;`;
 
@@ -1522,6 +1577,7 @@ export async function prepareLedger(db: LedgerDb) {
   await upgradeToVersion6(db);
   await upgradeToVersion7(db);
   await upgradeToVersion8(db);
+  await upgradeToVersion9(db);
   await markDuplicates(db);
   await findTransfers(db);
   await findRefunds(db);
@@ -1585,14 +1641,14 @@ const FIXED_CATEGORY_TEXT = 'Foxrain uses this category for transfers, so it can
 export async function renameCategory(db: LedgerDb, id: number, name: string) {
   const c = await db.get<{ scope: CategoryScope; name: string }>('SELECT scope, name FROM categories WHERE id = ?', id);
   if (!c) throw new Error('That category is gone.');
-  if (c.name === TRANSFER_CATEGORY && name.trim() !== c.name) throw new Error(FIXED_CATEGORY_TEXT);
+  if (starterName(c.name) === TRANSFER_CATEGORY && name.trim() !== c.name) throw new Error(FIXED_CATEGORY_TEXT);
   await db.run('UPDATE categories SET name = ? WHERE id = ?', await checkCategoryName(db, name, c.scope, id), id);
 }
 
 /** F4: a used category is archived: hidden from pickers and automatic sorting, kept on its rows. */
 export async function setCategoryArchived(db: LedgerDb, id: number, archived: boolean) {
   const c = await db.get<{ name: string }>('SELECT name FROM categories WHERE id = ?', id);
-  if (archived && c?.name === TRANSFER_CATEGORY) throw new Error(FIXED_CATEGORY_TEXT);
+  if (archived && c && starterName(c.name) === TRANSFER_CATEGORY) throw new Error(FIXED_CATEGORY_TEXT);
   await db.run('UPDATE categories SET archived = ? WHERE id = ?', archived ? 1 : 0, id);
 }
 
@@ -1685,23 +1741,23 @@ async function releaseFlowTypeAfterCategory(db: LedgerDb, transaction_id: string
 /** F4: the nearest category of the other scope, by name, for Review's suggestion. Never applied for you. */
 export const SCOPE_SUGGESTIONS: Record<string, string> = {
   // business → personal
-  'Meals': 'Dining out', 'Travel': 'Transport', 'Car & truck': 'Transport', 'Insurance': 'Personal insurance',
-  'Interest & bank fees': 'Interest and fees', 'Rent or lease': 'Housing', 'Utilities': 'Home utilities', 'Taxes & licenses': 'Taxes and reserves',
-  'Software & subscriptions': 'Subscriptions', 'Supplies': 'Household essentials', 'Repairs & maintenance': 'Housing',
-  'Sales / revenue': 'Personal income', 'Other income': 'Personal income',
+  'Meals': 'Dining Out', 'Travel': 'Transport', 'Car & Truck': 'Transport', 'Insurance': 'Personal Insurance',
+  'Interest & Bank Fees': 'Interest and Fees', 'Rent or Lease': 'Housing', 'Utilities': 'Home Utilities', 'Taxes & Licenses': 'Taxes and Reserves',
+  'Software & Subscriptions': 'Subscriptions', 'Supplies': 'Household Essentials', 'Repairs & Maintenance': 'Housing',
+  'Sales / Revenue': 'Personal Income', 'Other Income': 'Personal Income',
   // personal → business
-  'Dining out': 'Meals', 'Transport': 'Travel', 'Personal insurance': 'Insurance', 'Interest and fees': 'Interest & bank fees',
-  'Housing': 'Rent or lease', 'Home utilities': 'Utilities', 'Taxes and reserves': 'Taxes & licenses', 'Subscriptions': 'Software & subscriptions',
-  'Household essentials': 'Supplies', 'Personal income': 'Other income',
+  'Dining Out': 'Meals', 'Transport': 'Travel', 'Personal Insurance': 'Insurance', 'Interest and Fees': 'Interest & Bank Fees',
+  'Housing': 'Rent or Lease', 'Home Utilities': 'Utilities', 'Taxes and Reserves': 'Taxes & Licenses', 'Subscriptions': 'Software & Subscriptions',
+  'Household Essentials': 'Supplies', 'Personal Income': 'Other Income',
 };
 /** The suggested category for a row in Review's list, or the catch-all of its use and kind. */
 export function scopeSuggestion(row: Pick<TxnRow, 'use' | 'category_id'>, cats: Category[]): Category | null {
   const cur = cats.find((c) => c.id === row.category_id);
   if (!cur || row.use === 'undecided') return null;
   const live = cats.filter((c) => c.scope === row.use && c.kind === cur.kind && !c.archived);
-  const named = SCOPE_SUGGESTIONS[cur.name];
-  const fallback = row.use === 'personal' ? (cur.kind === 'income' ? 'Personal income' : 'Other personal') : cur.kind === 'income' ? 'Other income' : 'Other expense';
-  return live.find((c) => c.name === named) ?? live.find((c) => c.name === fallback) ?? null;
+  const named = SCOPE_SUGGESTIONS[starterName(cur.name)];
+  const fallback = row.use === 'personal' ? (cur.kind === 'income' ? 'Personal Income' : 'Other Personal') : cur.kind === 'income' ? 'Other Income' : 'Other Expense';
+  return live.find((c) => starterName(c.name) === named) ?? live.find((c) => starterName(c.name) === fallback) ?? null;
 }
 
 /** Which types fit a row: money in or money out, and whether it's a transfer. */
@@ -1718,19 +1774,19 @@ const FLOW_FITS: Record<FlowType, (amount_cents: number, transferish: boolean) =
 };
 
 export const FLOW_LABELS: Record<FlowType, string> = {
-  earned_income: 'Earned income',
+  earned_income: 'Earned Income',
   refund: 'Refund',
   spending: 'Spending',
-  interest_fees: 'Interest and fees',
-  debt_principal: 'Loan principal',
-  financing_in: 'Loan or credit received',
-  transfer: 'Transfer between your accounts',
-  owner_draw: 'Owner draw',
-  undetermined: 'Not known',
+  interest_fees: 'Interest and Fees',
+  debt_principal: 'Loan Principal',
+  financing_in: 'Loan or Credit Received',
+  transfer: 'Transfer between Your Accounts',
+  owner_draw: 'Owner Draw',
+  undetermined: 'Not Known',
 };
 
 /**
- * F1: sets a row's type yourself ("Confirm type", or the Type menu). null hands it back to
+ * F1: sets a row's type yourself ("Confirm Type", or the Type menu). null hands it back to
  * Foxrain, which works it out from pairing and the category. Refuses a type that doesn't fit
  * the money's direction, and an owner draw on a row that isn't a transfer.
  */
@@ -1763,7 +1819,7 @@ export async function setFlowType(db: LedgerDb, transaction_id: string, type: Fl
     type, now.toISOString(), transaction_id);
 }
 
-/** "Let rules and auto sort choose": hands a category back to the rules, which fill it now if one matches. */
+/** "Let Rules and Auto Sort Choose": hands a category back to the rules, which fill it now if one matches. */
 export async function releaseCategory(db: LedgerDb, transaction_id: string) {
   await db.transaction(async () => {
     const before = await db.get<{ kind: CategoryKind | null }>(
@@ -1964,7 +2020,7 @@ export function addManualEntry(db: LedgerDb, e: ManualEntryInput): Promise<strin
         const [from, to] = [await manualAccount(db, e.account_id), await manualAccount(db, e.transfer_account_id)];
         if ((from.currency_code ?? 'USD') !== (to.currency_code ?? 'USD'))
           throw new Error('A transfer needs both accounts in the same currency.');
-        const cat = await db.get<{ id: number }>('SELECT id FROM categories WHERE name = ?', TRANSFER_CATEGORY);
+        const cat = await db.get<{ id: number }>('SELECT id FROM categories WHERE name IN (?, ?)', ...starterSpellings(TRANSFER_CATEGORY));
         if (!cat) throw new Error(`The category "${TRANSFER_CATEGORY}" is missing.`);
         const mine = await insertEntry(db, e.entry_key, e.account_id, e, signed, null, null);
         const other = await insertEntry(db, `${e.entry_key}:other`, e.transfer_account_id, { ...e, note: null }, -signed, null, null);
@@ -2267,7 +2323,7 @@ async function markOrphaned(db: LedgerDb, removedId: string) {
 export type DuplicateAction =
   /** It's a copy: counted out. */
   | 'confirm'
-  /** Both are real: counted, and never matched again. Also "Keep both charges" and "Count this one". */
+  /** Both are real: counted, and never matched again. Also "Keep Both Charges" and "Count This One". */
   | 'keep'
   /** Back to Review: your current decision is deleted and the matcher's suggestion shows again. */
   | 'reopen'
@@ -2323,7 +2379,7 @@ export function duplicateCount(db: LedgerDb, ctx: ProfileContext): Promise<numbe
   return db.get<{ n: number }>(`SELECT COUNT(*) AS n ${TXN_FROM} WHERE NOT ${REAL} AND ${profileScope(ctx, 'review')}`).then((r) => r?.n ?? 0);
 }
 
-/** "Not a duplicate" keeps both; false sends it back to Review. */
+/** "Not a Duplicate" keeps both; false sends it back to Review. */
 export async function setNotDuplicate(db: LedgerDb, transaction_id: string, notDuplicate: boolean) {
   await decideDuplicate(db, transaction_id, notDuplicate ? 'keep' : 'reopen');
 }
@@ -2382,23 +2438,23 @@ export function confirmLegacyDecision(db: LedgerDb, transaction_id: string, othe
  * payments, entertainment, groceries...) is left for you to sort.
  */
 export const PLAID_CATEGORY_MAP: [RegExp, string][] = [
-  [/CREDIT_CARD_PAYMENT/, 'Credit card payment'],
-  [/^TRANSFER_(IN|OUT)_.*(ACCOUNT_TRANSFER|SAVINGS)/, 'Transfer between accounts'],
-  [/^INCOME_.*(INTEREST|DIVIDEND)/, 'Other income'],
-  [/^BANK_FEES/, 'Interest & bank fees'],
+  [/CREDIT_CARD_PAYMENT/, 'Credit Card Payment'],
+  [/^TRANSFER_(IN|OUT)_.*(ACCOUNT_TRANSFER|SAVINGS)/, 'Transfer between Accounts'],
+  [/^INCOME_.*(INTEREST|DIVIDEND)/, 'Other Income'],
+  [/^BANK_FEES/, 'Interest & Bank Fees'],
   [/^FOOD_AND_DRINK_.*GROCER/, ''],
   [/^FOOD_AND_DRINK/, 'Meals'],
   [/^TRAVEL/, 'Travel'],
   [/^TRANSPORTATION_.*(TAXI|RIDE|TRANSIT)/, 'Travel'],
-  [/^TRANSPORTATION_.*(GAS|FUEL|PARKING|TOLL)/, 'Car & truck'],
-  [/^GENERAL_SERVICES_AUTOMOTIVE/, 'Car & truck'],
+  [/^TRANSPORTATION_.*(GAS|FUEL|PARKING|TOLL)/, 'Car & Truck'],
+  [/^GENERAL_SERVICES_AUTOMOTIVE/, 'Car & Truck'],
   [/INSURANCE/, 'Insurance'],
-  [/^GENERAL_SERVICES_.*(ACCOUNTING|LEGAL|CONSULTING)/, 'Legal & professional'],
-  [/(POSTAGE|SHIPPING|OFFICE_SUPPLIES)/, 'Office expense'],
-  [/^GOVERNMENT_AND_NON_PROFIT_.*(TAX|GOVERNMENT)/, 'Taxes & licenses'],
-  [/^RENT_AND_UTILITIES_RENT/, 'Rent or lease'],
+  [/^GENERAL_SERVICES_.*(ACCOUNTING|LEGAL|CONSULTING)/, 'Legal & Professional'],
+  [/(POSTAGE|SHIPPING|OFFICE_SUPPLIES)/, 'Office Expense'],
+  [/^GOVERNMENT_AND_NON_PROFIT_.*(TAX|GOVERNMENT)/, 'Taxes & Licenses'],
+  [/^RENT_AND_UTILITIES_RENT/, 'Rent or Lease'],
   [/^RENT_AND_UTILITIES/, 'Utilities'],
-  [/^HOME_IMPROVEMENT_.*REPAIR/, 'Repairs & maintenance'],
+  [/^HOME_IMPROVEMENT_.*REPAIR/, 'Repairs & Maintenance'],
   [/^HOME_IMPROVEMENT_.*HARDWARE/, 'Supplies'],
   [/^GENERAL_MERCHANDISE_.*(ELECTRONICS|COMPUTER)/, 'Supplies'],
 ];
@@ -2415,7 +2471,7 @@ export async function applyPlaidCategories(db: LedgerDb, only?: Set<string>): Pr
   // The map names business categories; a personal row is never given one (F4).
   const cats = await db.all<{ id: number; name: string; kind: CategoryKind; scope: CategoryScope }>(
     "SELECT id, name, kind, scope FROM categories WHERE scope = 'business' AND archived = 0");
-  const byName = new Map(cats.map((c) => [c.name, c]));
+  const byName = new Map(cats.map((c) => [starterName(c.name), c]));
   const rows = await db.all<{ transaction_id: string; amount_cents: number; plaid_primary: string | null; plaid_detailed: string | null; use: Use }>(
     `SELECT t.transaction_id, t.amount_cents, t.plaid_primary, t.plaid_detailed, t.use FROM transactions t ${DUP_JOIN}
       WHERE ${AUTO_ELIGIBLE} AND (t.plaid_detailed IS NOT NULL OR t.plaid_primary IS NOT NULL)`,
@@ -2573,7 +2629,7 @@ export async function autoSort(db: LedgerDb, ctx: ProfileContext, api: Api | nul
 
 /** The message both apps show after Auto sort. */
 export function autoSortText(r: AutoSortResult): string {
-  const sorted = r.sorted ? `${r.sorted} transaction${r.sorted === 1 ? '' : 's'} sorted` : 'Nothing new to sort';
+  const sorted = r.sorted ? `${r.sorted} transaction${r.sorted === 1 ? '' : 's'} sorted` : 'Nothing New to Sort';
   if (r.refresh === 'no-server') return `${sorted}. Bank categories need a server.`;
   if (r.refresh === 'failed') return `${sorted}. Bank categories couldn’t be downloaded: ${r.error ?? 'unknown error'}.`;
   return sorted;
@@ -2645,7 +2701,7 @@ export type CashFlow = {
   /** Transfers and owner draws whose other side is outside the set. Internal ones are left out. */
   moved_in_cents: number;
   moved_out_cents: number;
-  /** P5: card payments made from an account outside the set ("Paid from outside this profile"). Not counted. */
+  /** P5: card payments made from an account outside the set ("Paid from Outside This Profile"). Not counted. */
   paid_from_outside_cents: number;
   /** Every posted row on the set's depository accounts. Card accounts are left out: their balance is money owed. */
   /** Null when the profile has a filtered or provisional member: like its balance (P2), it has no cash of its own. */
@@ -2724,11 +2780,11 @@ export type OpenItem = { kind: OpenKind; count: number; income_cents: number; ex
 export const OPEN_KINDS: OpenKind[] = ['uncategorized', 'needs_decision', 'possible_transfer', 'undetermined', 'possible_duplicate', 'unknown_currency'];
 export const OPEN_LABELS: Record<OpenKind, string> = {
   uncategorized: 'Uncategorized',
-  needs_decision: 'Needs a decision',
-  possible_transfer: 'Possible transfers',
-  possible_duplicate: 'Possible duplicates',
-  unknown_currency: 'Currency not checked',
-  undetermined: 'Type not known',
+  needs_decision: 'Needs a Decision',
+  possible_transfer: 'Possible Transfers',
+  possible_duplicate: 'Possible Duplicates',
+  unknown_currency: 'Currency Not Checked',
+  undetermined: 'Type Not Known',
 };
 
 /** Days without a successful sync after which a bank needs attention (1A.6). */
@@ -2886,10 +2942,10 @@ const csvCents = (cents: number) => `"${cents}"`;
 async function csvOf(db: LedgerDb, ctx: ProfileContext, f: TxnFilter): Promise<{ csv: string; count: number }> {
   const rows = await transactions(db, ctx, { ...f, sort: 'date', descending: false, limit: 1_000_000 });
   const cats = new Map((await categories(db)).map((c) => [c.id, c]));
-  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax line', 'Use', 'Pending', 'Status', 'Currency'];
+  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax Line', 'Use', 'Pending', 'Status', 'Currency'];
   const body = rows.map((r) => {
     const c = r.category_id == null ? null : cats.get(r.category_id);
-    const status = r.duplicate_status === 'possible' ? 'Possible duplicate'
+    const status = r.duplicate_status === 'possible' ? 'Possible Duplicate'
       : r.duplicate_status === 'confirmed_copy' || r.duplicate_status === 'orphaned' ? 'Duplicate'
       : r.pending ? 'Pending' : 'Posted';
     const account = r.account_mask ? `${r.account_name} · ${r.account_mask}` : r.account_name;
@@ -2903,8 +2959,8 @@ async function csvOf(db: LedgerDb, ctx: ProfileContext, f: TxnFilter): Promise<{
 /** P3: exports name the profile and the memberships they were made with. */
 function profileHeader(ctx: ProfileContext): string[] {
   const members = ctx.kind === 'master' ? 'every account' : ctx.members.map((m) => `${m.ledger_account_id}:${m.use_filter}${m.provisional ? ':provisional' : ''}`).join(' ') || 'none';
-  return [`${csvText('Profile')},${csvText(ctx.name)}`, `${csvText('Profile id')},${csvText(String(ctx.profile_id))}`,
-    `${csvText('Profile accounts')},${csvText(members)}`, `${csvText('Membership version')},${csvText(String(ctx.version))}`];
+  return [`${csvText('Profile')},${csvText(ctx.name)}`, `${csvText('Profile Id')},${csvText(String(ctx.profile_id))}`,
+    `${csvText('Profile Accounts')},${csvText(members)}`, `${csvText('Membership Version')},${csvText(String(ctx.version))}`];
 }
 
 /** The report CSV's columns after the basic ones (1A.2a). Defined next to the policy so they can't drift. */
@@ -2949,34 +3005,34 @@ export async function reportCsv(db: LedgerDb, ctx: ProfileContext, from: string,
   );
   const block = [
     ['Report', `${from} to ${to}`],
-    ['Headline income', csvMoney(p.income_cents)],
-    ['Headline expenses', csvMoney(p.expense_cents)],
-    ['Headline net', csvMoney(p.net_cents)],
-    ['Possible duplicate income', csvMoney(p.at_risk.income_cents - p.membership_risk.income_cents - p.incoming_risk.income_cents)],
-    ['Possible duplicate expenses', csvMoney(p.at_risk.expense_cents - p.membership_risk.expense_cents - p.incoming_risk.expense_cents)],
-    ['Income waiting for an account choice', csvMoney(p.membership_risk.income_cents)],
-    ['Expenses waiting for an account choice', csvMoney(p.membership_risk.expense_cents)],
+    ['Headline Income', csvMoney(p.income_cents)],
+    ['Headline Expenses', csvMoney(p.expense_cents)],
+    ['Headline Net', csvMoney(p.net_cents)],
+    ['Possible Duplicate Income', csvMoney(p.at_risk.income_cents - p.membership_risk.income_cents - p.incoming_risk.income_cents)],
+    ['Possible Duplicate Expenses', csvMoney(p.at_risk.expense_cents - p.membership_risk.expense_cents - p.incoming_risk.expense_cents)],
+    ['Income Waiting for an Account Choice', csvMoney(p.membership_risk.income_cents)],
+    ['Expenses Waiting for an Account Choice', csvMoney(p.membership_risk.expense_cents)],
     ...(p.incoming_risk.count ? [
-      ['Income sent again after restoring, not decided', csvMoney(p.incoming_risk.income_cents)],
-      ['Expenses sent again after restoring, not decided', csvMoney(p.incoming_risk.expense_cents)],
+      ['Income Sent Again after Restoring, Not Decided', csvMoney(p.incoming_risk.income_cents)],
+      ['Expenses Sent Again after Restoring, Not Decided', csvMoney(p.incoming_risk.expense_cents)],
     ] : []),
-    ['Income including at-risk amounts', csvMoney(p.including_at_risk.income_cents)],
-    ['Expenses including at-risk amounts', csvMoney(p.including_at_risk.expense_cents)],
+    ['Income Including At-Risk Amounts', csvMoney(p.including_at_risk.income_cents)],
+    ['Expenses Including At-Risk Amounts', csvMoney(p.including_at_risk.expense_cents)],
     ['Provisional', p.provisional ? 'yes' : 'no'],
     ...p.open.flatMap((o) => [
       [`Open: ${OPEN_LABELS[o.kind]} (${o.count}) income, USD only`, csvMoney(o.income_cents)],
       [`Open: ${OPEN_LABELS[o.kind]} (${o.count}) expenses, USD only`, csvMoney(o.expense_cents)],
       ...(o.not_usd ? [[`Open: ${OPEN_LABELS[o.kind]} in another or unchecked currency, not added`, String(o.not_usd)]] : []),
     ]),
-    ...(p.provisional_reasons.stale_banks ? [['Open: Banks needing attention', String(p.provisional_reasons.stale_banks)]] : []),
+    ...(p.provisional_reasons.stale_banks ? [['Open: Banks Needing Attention', String(p.provisional_reasons.stale_banks)]] : []),
     ...(p.reference ? [
-      ['Reference income (before the currency check)', csvMoney(p.reference.income_cents)],
-      ['Reference expenses (before the currency check)', csvMoney(p.reference.expense_cents)],
-      ['Reference net (before the currency check)', csvMoney(p.reference.net_cents)],
-      ['Reference months', p.reference.months.join(' ')],
+      ['Reference Income (before the Currency Check)', csvMoney(p.reference.income_cents)],
+      ['Reference Expenses (before the Currency Check)', csvMoney(p.reference.expense_cents)],
+      ['Reference Net (before the Currency Check)', csvMoney(p.reference.net_cents)],
+      ['Reference Months', p.reference.months.join(' ')],
     ] : []),
   ].map(([k, v]) => `${csvText(k)},${v.startsWith('"') ? v : csvText(v)}`);
-  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax line', 'Use', 'Pending', ...REPORT_CSV_COLUMNS];
+  const head = ['Date', 'Merchant', 'Description', 'Account', 'Amount', 'Category', 'Tax Line', 'Use', 'Pending', ...REPORT_CSV_COLUMNS];
   const body = rows.map((r) => {
     const account = r.account_mask ? `${r.account_name} · ${r.account_mask}` : r.account_name;
     return [
@@ -3074,10 +3130,10 @@ export async function freshness(db: LedgerDb, ctx: ProfileContext, now: Date = n
 
 /** "2 of 3 banks updated · 1 needs attention", for the ledger header on both apps. */
 export function freshnessText(f: Freshness): string {
-  if (!f.total) return 'No banks linked';
-  const base = `${f.updated} of ${f.total} bank${f.total === 1 ? '' : 's'} updated`;
+  if (!f.total) return 'No Banks Linked';
+  const base = `${f.updated} of ${f.total} Bank${f.total === 1 ? '' : 's'} Updated`;
   const n = f.needsAttention.length;
-  return n ? `${base} · ${n} need${n === 1 ? 's' : ''} attention` : base;
+  return n ? `${base} · ${n} Need${n === 1 ? 's' : ''} Attention` : base;
 }
 
 // ---- account identity (1A.1) ------------------------------------------------------
@@ -3236,7 +3292,7 @@ const useToken = (r: UseReviewRequest, rows: Awaited<ReturnType<typeof useReview
   fingerprint([`${r.account_id}|${r.from}|${r.to}|${r.target}|${r.includeMine ? 1 : 0}`,
     ...rows.map((x) => `${x.transaction_id}|${x.use}|${x.use_source ?? ''}|${x.use_decided_at ?? ''}|${x.amount_cents}|${x.currency_code ?? ''}|${x.currency_state}|${x.changes}`)]);
 
-/** "Review past transactions for this account": counts and amounts per current state and source. Changes nothing. */
+/** "Review Past Transactions for This Account": counts and amounts per current state and source. Changes nothing. */
 export async function useReviewPreview(db: LedgerDb, r: UseReviewRequest): Promise<UseReviewPreview> {
   const rows = await useReviewRows(db, r);
   const groups = new Map<string, UseReviewGroup>();
@@ -3411,10 +3467,10 @@ export async function transferLinks(db: LedgerDb, ctx: ProfileContext, statuses:
   return out;
 }
 
-const TRANSFER_CATEGORY = 'Transfer between accounts';
+const TRANSFER_CATEGORY = 'Transfer between Accounts';
 
 /**
- * Confirm moves both rows to "Transfer between accounts" (source transfer). Not a
+ * Confirm moves both rows to "Transfer between Accounts" (source transfer). Not a
  * transfer remembers the pair and never suggests it again; on a confirmed pair it
  * also puts both categories back as they were.
  */
@@ -3439,7 +3495,7 @@ function decideTransferIn(db: LedgerDb, id: number, action: 'confirm' | 'reject'
     // Repeating an answer changes nothing (a second click must not overwrite the saved categories).
     if ((action === 'confirm' && was === 'confirmed') || (action === 'reject' && was === 'rejected')) return;
     if (action === 'confirm') {
-      const cat = await db.get<{ id: number }>('SELECT id FROM categories WHERE name = ?', TRANSFER_CATEGORY);
+      const cat = await db.get<{ id: number }>('SELECT id FROM categories WHERE name IN (?, ?)', ...starterSpellings(TRANSFER_CATEGORY));
       if (!cat) throw new Error(`The category "${TRANSFER_CATEGORY}" is missing.`);
       const o = await db.get<{ amount_cents: number; date: string; category_id: number | null; category_source: string | null }>(
         'SELECT amount_cents, date, category_id, category_source FROM transactions WHERE transaction_id = ?', l.out_id);
@@ -3676,7 +3732,7 @@ export type CurrencyGroup = { state: CurrencyState; code: string | null; count: 
 
 const CURRENCY_CHANGES = "currency_state IN ('unknown', 'backfill_pending', 'backfill_failed')";
 
-/** "Confirm currency": counts and amounts by current state for an account and date range. Changes nothing. */
+/** "Confirm Currency": counts and amounts by current state for an account and date range. Changes nothing. */
 type CurrencyRow = { transaction_id: string; state: CurrencyState; code: string | null; amount_cents: number; changes: number };
 
 /** One read of the range: the preview's groups and its token both come from these rows (Codex review on #24). */
@@ -4054,7 +4110,7 @@ export type StatementResult =
   | { matched: false; foxrain: { money_in_cents: number; money_out_cents: number; count: number }; differences: string[] };
 
 /**
- * "Check against my statement" (F2): records confirmed only when money in and money out each
+ * "Check against My Statement" (F2): records confirmed only when money in and money out each
  * match to the cent, the balances agree with them, and the count matches when you gave one.
  */
 export async function checkStatement(db: LedgerDb, s: StatementCheck, now: Date = new Date()): Promise<StatementResult> {
@@ -4155,7 +4211,7 @@ export type Profile = {
   id: number; name: string; kind: 'master' | 'custom'; status: 'active' | 'archived'; template: 'business' | 'personal' | null;
   sort_order: number; membership_version: number; accounts: number;
 };
-export const USE_FILTER_LABEL: Record<UseFilter, string> = { all: 'All transactions', business: 'Business only', personal: 'Personal only' };
+export const USE_FILTER_LABEL: Record<UseFilter, string> = { all: 'All Transactions', business: 'Business Only', personal: 'Personal Only' };
 
 /** Every profile, Master first. */
 export function profiles(db: LedgerDb, includeArchived = true): Promise<Profile[]> {

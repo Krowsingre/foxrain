@@ -41,7 +41,7 @@ export default function App() {
 /** Asked for only when a bank action needs the server. */
 function ServerDialog({ onDone, onClose }: { onDone: () => void; onClose: () => void }) {
   return (
-    <Dialog title="Connect to your server" onClose={onClose}>
+    <Dialog title="Connect to Your Server" onClose={onClose}>
       <Setup onDone={onDone} />
     </Dialog>
   );
@@ -64,11 +64,11 @@ function Setup({ onDone, initialUrl = '' }: { onDone: () => void; initialUrl?: s
   return (
     <form className="setup-form" onSubmit={save}>
       <label>
-        Server address
+        Server Address
         <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://foxrain-server.you.workers.dev" required />
       </label>
       <label>
-        App token
+        App Token
         <input type="password" value={token} onChange={(e) => setToken(e.target.value)} required />
       </label>
       {error && <p className="error">{error}</p>}
@@ -90,10 +90,10 @@ function PeriodPicker({ months, value, custom, onChange, onCustom }: {
     <>
       <select aria-label="Period" value={value} onChange={(e) => onChange(e.target.value)}>
         {months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}
-        <option value="this-year">This year</option>
-        <option value="last-year">Last year</option>
-        <option value="all">All time</option>
-        <option value="custom">Custom range</option>
+        <option value="this-year">This Year</option>
+        <option value="last-year">Last Year</option>
+        <option value="all">All Time</option>
+        <option value="custom">Custom Range</option>
       </select>
       {value === 'custom' && (
         <>
@@ -274,17 +274,17 @@ function Shell({ profile, profiles, reload }: { profile: ProfileContext; profile
   const syncNow = useCallback(() => run('Syncing…', async () => {
     const r = await fx.syncAll();
     if (r.failed.length) {
-      const names = r.failed.map((f) => f.institution_name ?? 'A bank').join(', ');
+      const names = r.failed.map((f) => f.institution_name ?? 'A Bank').join(', ');
       toast(`${names} couldn’t sync: ${r.failed[0].message}. Other banks updated.`);
     } else toast(`Bank feed updated on this device · ${r.changes} change${r.changes === 1 ? '' : 's'}`);
   }), [run, toast]);
 
   const sync = useCallback(() => needServer(syncNow), [needServer, syncNow]);
 
-  const linkNow = useCallback(() => run('Opening bank login…', async () => {
+  const linkNow = useCallback(() => run('Opening Bank Login…', async () => {
     const result = await openPlaidLink(await fx.linkToken());
     if (!result) return;
-    setBusy('Saving transactions…');
+    setBusy('Saving Transactions…');
     const r = await fx.bankLinked(result.publicToken, result.institution, result.institutionId);
     toast(`${result.institution ?? 'Bank'} linked · ${r.changes} transactions`);
     if (profiles.some((p) => p.kind === 'custom' && p.status === 'active') && r.accounts.length) setJoining(r.accounts);
@@ -597,7 +597,7 @@ function TxnTable({ ctx, rows, total, more, sort, setSort, emptyText }: {
       {rows.length < total && (
         <div className="more">
           <span className="quiet">Showing {rows.length} of {total}</span>
-          <button className="btn" onClick={more}>Show more</button>
+          <button className="btn" onClick={more}>Show More</button>
         </div>
       )}
     </div>
@@ -634,12 +634,12 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
     <>
       {ctx.header(
         'Transactions',
-        <>All accounts{fresh && <> · <button className="link" onClick={() => ctx.go('banks')}>{freshnessText(fresh)}</button></>}</>,
+        <>All Accounts{fresh && <> · <button className="link" onClick={() => ctx.go('banks')}>{freshnessText(fresh)}</button></>}</>,
         <>
           {picker}
           <button className="btn" disabled={!!ctx.busy} onClick={() => setAdding(true)}>
             <Icon name="add" />
-            Add entry
+            Add Entry
           </button>
           <button className="btn primary" disabled={!!ctx.busy} onClick={ctx.sync}>
             <Icon name="sync" />
@@ -660,7 +660,7 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
             <div className="actions">
               <label className="search">
                 <Icon name="search" />
-                <input type="search" aria-label="Search transactions" placeholder="Search transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
+                <input type="search" aria-label="Search Transactions" placeholder="Search Transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
               </label>
               <button className={`btn ${scope.category != null || scope.accountId || scope.itemId || scope.reportOnly ? 'hot' : ''}`} onClick={() => setFiltersOpen(true)}>
                 <Icon name="filter" />
@@ -674,9 +674,9 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
           {narrowed && (
             <div className="chips">
               {catName && <span className="chip">{catName}</span>}
-              {scope.reportOnly && <span className="chip">In profit & loss</span>}
+              {scope.reportOnly && <span className="chip">In Profit & Loss</span>}
               {(scope.accountId || scope.itemId) && rows?.[0] && <span className="chip">{scope.accountId ? accountLabel(rows[0]) : rows[0].institution_name ?? 'Bank'}</span>}
-              <button className="link" onClick={() => { setScope({}); setSearch(''); }}>Clear filters ×</button>
+              <button className="link" onClick={() => { setScope({}); setSearch(''); }}>Clear Filters ×</button>
             </div>
           )}
           <TxnTable
@@ -684,11 +684,11 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
             emptyText={bankCount === 0 ? (
               <>
                 <p>No banks linked yet.</p>
-                <button className="btn primary" onClick={ctx.linkBank}>Link bank</button>
-                <button className="btn" onClick={() => ctx.go('banks')}>Add manual account</button>
+                <button className="btn primary" onClick={ctx.linkBank}>Link Bank</button>
+                <button className="btn" onClick={() => ctx.go('banks')}>Add Manual Account</button>
               </>
             ) : ctx.profile.kind === 'custom' && !scope.search && scope.category === undefined && !scope.accountId && !scope.itemId
-              ? 'No transactions in this profile for this period' : 'No matching transactions'}
+              ? 'No transactions in this profile for this period' : 'No Matching Transactions'}
           />
           {filtersOpen && (
             <FiltersDialog
@@ -701,7 +701,7 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
               }}
             />
           )}
-          {exportOpen && <ExportDialog ctx={ctx} listFilter={filter} listLabel="Current filtered list" onClose={() => setExportOpen(false)} />}
+          {exportOpen && <ExportDialog ctx={ctx} listFilter={filter} listLabel="Current Filtered List" onClose={() => setExportOpen(false)} />}
         </>
       )}
     </>
@@ -725,10 +725,10 @@ function FiltersDialog({ ctx, scope, sort, onClose, onApply }: {
     fx.manualAccounts().then(setManual);
   }, []);
   return (
-    <Dialog title="Find transactions" onClose={onClose}>
+    <Dialog title="Find Transactions" onClose={onClose}>
       <label htmlFor="f-acct">Account</label>
       <select id="f-acct" value={account} onChange={(e) => setAccount(e.target.value)}>
-        <option value="">All accounts</option>
+        <option value="">All Accounts</option>
         {banks.map((b) => (
           <optgroup key={b.item_id} label={b.institution_name ?? 'Bank'}>
             <option value={`bank:${b.item_id}`}>All {b.institution_name ?? 'bank'} accounts</option>
@@ -736,18 +736,18 @@ function FiltersDialog({ ctx, scope, sort, onClose, onApply }: {
           </optgroup>
         ))}
         {manual.length > 0 && (
-          <optgroup label="Manual accounts">
+          <optgroup label="Manual Accounts">
             {manual.map((a) => <option key={a.account_id} value={a.account_id}>{a.name}</option>)}
           </optgroup>
         )}
       </select>
       <label htmlFor="f-cat">Category</label>
       <select id="f-cat" value={category} onChange={(e) => setCategory(e.target.value)}>
-        <option value="">All categories</option>
+        <option value="">All Categories</option>
         <option value="none">Uncategorized</option>
         {ctx.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
       </select>
-      <label htmlFor="f-sort">Sort by</label>
+      <label htmlFor="f-sort">Sort By</label>
       <select id="f-sort" value={by} onChange={(e) => setBy(e.target.value as TxnSort)}>
         <option value="date">Date</option>
         <option value="description">Description</option>
@@ -766,9 +766,9 @@ function FiltersDialog({ ctx, scope, sort, onClose, onApply }: {
           { by, descending: by === 'date' || by === 'amount' },
         )}
       >
-        Show results
+        Show Results
       </button>
-      <button className="btn wide" onClick={() => onApply({}, { by: 'date', descending: true })}>Clear filters</button>
+      <button className="btn wide" onClick={() => onApply({}, { by: 'date', descending: true })}>Clear Filters</button>
     </Dialog>
   );
 }
@@ -870,7 +870,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
       if (n === 'stale') return;
       onClose();
       await ctx.refresh();
-      ctx.toast(n == null ? 'Changes saved' : `Changes saved · rule added, ${n} more categorized`);
+      ctx.toast(n == null ? 'Changes Saved' : `Changes saved · rule added, ${n} more categorized`);
     } catch (e) {
       ctx.toast(errorText(e));
     }
@@ -900,14 +900,14 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
   };
 
   const detail = (r: TxnRow) =>
-    `${longDate(r.date)} · ${accountLabel(r)}${r.institution_name ? ` · ${r.institution_name}` : ''} · ${r.origin === 'manual' ? 'Added by you' : r.pending ? 'Pending' : 'Posted'}`;
+    `${longDate(r.date)} · ${accountLabel(r)}${r.institution_name ? ` · ${r.institution_name}` : ''} · ${r.origin === 'manual' ? 'Added by You' : r.pending ? 'Pending' : 'Posted'}`;
 
   const remove = async () => {
     try {
       await fx.deleteManualEntry(row.transaction_id);
       onClose();
       await ctx.refresh();
-      ctx.toast('Entry deleted');
+      ctx.toast('Entry Deleted');
     } catch (e) {
       ctx.toast(errorText(e));
     }
@@ -918,7 +918,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
     return (
       <Dialog title={`Delete ${name}?`} onClose={onClose}>
         <p className="quiet">Deletes this entry, its category and note from this device. This can’t be undone.</p>
-        <button className="btn danger wide" onClick={remove}>Delete entry</button>
+        <button className="btn danger wide" onClick={remove}>Delete Entry</button>
         <button className="btn wide" onClick={() => setDeleting(false)}>Cancel</button>
       </Dialog>
     );
@@ -934,7 +934,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
           <p className="quiet sub">{dv!.text}</p>
           {kept && (
             <div className="compare">
-              {[['This copy', row], ['Kept copy', kept]].map(([label, r]) => {
+              {[['This Copy', row], ['Kept Copy', kept]].map(([label, r]) => {
                 const t = r as TxnRow;
                 return (
                   <div key={label as string}>
@@ -959,7 +959,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
         </>
       )}
       {row.category_source && category === row.category_id && <small>{SOURCE_LABEL[row.category_source] ?? ''}</small>}
-      {manualBlank && category == null && <button className="link" onClick={release}>Let rules and auto sort choose</button>}
+      {manualBlank && category == null && <button className="link" onClick={release}>Let Rules and Auto Sort Choose</button>}
       {changedCategory && (
         <label className="check">
           <input type="checkbox" checked={makeRule} onChange={(e) => setMakeRule(e.target.checked)} />
@@ -978,7 +978,7 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
       {row.currency_state !== 'confirmed_usd' && <small>Currency: {currencyStateLabel(row.currency_state, row.currency_code)}</small>}
       <label htmlFor="d-type">Type</label>
       <select id="d-type" value={flow} onChange={(e) => setFlow(e.target.value as FlowType | '')}>
-        <option value="">{row.flow_type_source === 'you' ? 'Let Foxrain work it out' : `${FLOW_LABELS[row.flow_type]} (worked out)`}</option>
+        <option value="">{row.flow_type_source === 'you' ? 'Let Foxrain Work It Out' : `${FLOW_LABELS[row.flow_type]} (worked out)`}</option>
         {FLOW_TYPE_CHOICES.filter((t) => typeFits(t, row)).map((t) => <option key={t} value={t}>{FLOW_LABELS[t]}</option>)}
       </select>
       {flow === '' && row.flow_type_source && row.flow_type_source !== 'you' && (
@@ -995,14 +995,14 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
         ))
       ) : (
         <>
-          <button className="btn primary wide" onClick={save} disabled={makeRule && changedCategory && rule.pending}>Save changes</button>
+          <button className="btn primary wide" onClick={save} disabled={makeRule && changedCategory && rule.pending}>Save Changes</button>
           {dv?.actions.map((a) => (
             <button key={a.action} className="btn wide" onClick={() => decide(a.action, a.done)}>{a.label}</button>
           ))}
           {row.origin === 'manual' && (
             <>
-              <button className="btn wide" onClick={() => setEditing(true)}>Edit date, amount or description</button>
-              <button className="btn wide" onClick={() => setDeleting(true)}>Delete entry</button>
+              <button className="btn wide" onClick={() => setEditing(true)}>Edit Date, Amount or Description</button>
+              <button className="btn wide" onClick={() => setDeleting(true)}>Delete Entry</button>
             </>
           )}
         </>
@@ -1046,7 +1046,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               ctx.toast(autoSortText(await fx.autoSort()));
             })}
           >
-            {ctx.busy === 'Sorting…' ? 'Sorting…' : 'Auto sort'}
+            {ctx.busy === 'Sorting…' ? 'Sorting…' : 'Auto Sort'}
           </button>
         </>,
       )}
@@ -1056,8 +1056,8 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
             <div className="tabs" role="tablist">
               {([
                 ['all', 'All', n], ['uncategorized', 'Uncategorized', ctx.review.uncategorized], ['duplicates', 'Duplicates', ctx.review.duplicates],
-                ['decision', 'Needs a decision', ctx.review.decision], ['transfers', 'Transfers', ctx.review.transfers],
-                ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency], ['type', 'Type', ctx.review.type], ['scope', 'Category use', ctx.review.scope], ['history', 'History', history.length],
+                ['decision', 'Needs a Decision', ctx.review.decision], ['transfers', 'Transfers', ctx.review.transfers],
+                ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency], ['type', 'Type', ctx.review.type], ['scope', 'Category Use', ctx.review.scope], ['history', 'History', history.length],
                 ...(showRestored ? [['restored', 'After Restoring', ctx.review.incoming]] as const : []),
               ] as const).map(([v, label, count]) => (
                 <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
@@ -1068,7 +1068,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
             </div>
             <label className="search">
               <Icon name="search" />
-              <input type="search" aria-label="Search review" placeholder="Search transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input type="search" aria-label="Search Review" placeholder="Search Transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
             </label>
           </div>
           {view === 'restored' && <RestoredList ctx={ctx} notReturned={notReturned} />}
@@ -1076,11 +1076,11 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
           {view === 'refunds' && <RefundList ctx={ctx} />}
           {view === 'currency' && (
             <div className="tools">
-              <button className="btn" onClick={() => setConfirmingCurrency(true)}>Confirm currency</button>
+              <button className="btn" onClick={() => setConfirmingCurrency(true)}>Confirm Currency</button>
             </div>
           )}
           {view === 'history' && (
-            history.length === 0 ? <p className="quiet">No history to check</p> : (
+            history.length === 0 ? <p className="quiet">No History to Check</p> : (
               <div className="box">
                 {history.map((h) => (
                   <div key={`${h.ledger_account_id}-${h.from_date}-${h.state}`} className="line">
@@ -1088,7 +1088,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
                       {h.institution_name ?? 'Manual'} · {h.account_name}{h.account_mask ? ` · ${h.account_mask}` : ''}
                       <small>{historyItemText(h)}</small>
                     </div>
-                    <button className="btn" onClick={() => setChecking(h)}>Check against my statement</button>
+                    <button className="btn" onClick={() => setChecking(h)}>Check against My Statement</button>
                   </div>
                 ))}
               </div>
@@ -1096,7 +1096,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
           )}
           {checking && <StatementDialog ctx={ctx} item={checking} onClose={() => setChecking(null)} />}
           {view !== 'transfers' && view !== 'refunds' && view !== 'history' && view !== 'restored' && (
-            <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to review" />
+            <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to Review" />
           )}
           {confirmingCurrency && <CurrencyDialog ctx={ctx} onClose={() => setConfirmingCurrency(false)} />}
           {view === 'duplicates' && legacy.length > 0 && (
@@ -1134,7 +1134,7 @@ function LegacyDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: (
       await fx.confirmLegacyDecision(row.transaction_id, other);
       onClose();
       await ctx.refresh();
-      ctx.toast('Decision confirmed');
+      ctx.toast('Decision Confirmed');
     } catch (e) {
       ctx.toast(errorText(e));
     }
@@ -1149,7 +1149,7 @@ function LegacyDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: (
         </button>
       ))}
       {candidates && candidates.length === 0 && <p className="quiet">No matching transaction today.</p>}
-      {candidates && <button className="btn wide" onClick={() => confirm(null)}>Confirm without a pair</button>}
+      {candidates && <button className="btn wide" onClick={() => confirm(null)}>Confirm without a Pair</button>}
     </Dialog>
   );
 }
@@ -1168,14 +1168,14 @@ function RestoredList({ ctx, notReturned }: { ctx: Ctx; notReturned: NotReturned
       await fx.decideIncoming(r.transaction_id, c);
       await ctx.refresh();
       load();
-      ctx.toast(c.kind === 'new' ? 'Added to your books' : 'Matched');
+      ctx.toast(c.kind === 'new' ? 'Added to Your Books' : 'Matched');
     } catch (e) {
       ctx.toast(errorText(e));
     }
   };
   return (
     <>
-      {rows && shown.length === 0 && <p className="quiet">Nothing to decide in this period</p>}
+      {rows && shown.length === 0 && <p className="quiet">Nothing to Decide in This Period</p>}
       {shown.length > 0 && (
         <div className="box">
           {shown.map((r) => (
@@ -1224,13 +1224,13 @@ function TransferList({ ctx }: { ctx: Ctx }) {
     try {
       await fx.decideTransfer(id, a);
       await ctx.refresh();
-      ctx.toast(a === 'confirm' ? 'Marked as a transfer' : 'Not a transfer');
+      ctx.toast(a === 'confirm' ? 'Marked as a Transfer' : 'Not a Transfer');
     } catch (e) {
       ctx.toast(errorText(e));
     }
   };
   if (!links) return null;
-  if (links.length === 0) return <p className="quiet">No possible transfers</p>;
+  if (links.length === 0) return <p className="quiet">No Possible Transfers</p>;
   return (
     <div className="box">
       {links.map((l) => (
@@ -1244,7 +1244,7 @@ function TransferList({ ctx }: { ctx: Ctx }) {
           </div>
           <span className="actions">
             {l.in && <button className="btn" onClick={() => decide(l.id, 'confirm')}>Transfer</button>}
-            <button className="btn" onClick={() => decide(l.id, 'reject')}>Not a transfer</button>
+            <button className="btn" onClick={() => decide(l.id, 'reject')}>Not a Transfer</button>
           </span>
         </div>
       ))}
@@ -1253,10 +1253,10 @@ function TransferList({ ctx }: { ctx: Ctx }) {
 }
 
 const REFUND_REASON: Record<string, string> = {
-  too_large: 'Larger than any purchase',
+  too_large: 'Larger Than Any Purchase',
   income_merchant: 'You also have income from this merchant',
-  income_category: 'In an income category',
-  changed: 'Changed by the bank',
+  income_category: 'In an Income Category',
+  changed: 'Changed by the Bank',
 };
 
 /** Open refund suggestions and flags (1B.3). */
@@ -1269,13 +1269,13 @@ function RefundList({ ctx }: { ctx: Ctx }) {
     try {
       await fx.decideRefund(id, a);
       await ctx.refresh();
-      ctx.toast(a === 'confirm' ? 'Marked as a refund' : 'Not a refund');
+      ctx.toast(a === 'confirm' ? 'Marked as a Refund' : 'Not a Refund');
     } catch (e) {
       ctx.toast(errorText(e));
     }
   };
   if (!links) return null;
-  if (links.length === 0) return <p className="quiet">No possible refunds</p>;
+  if (links.length === 0) return <p className="quiet">No Possible Refunds</p>;
   return (
     <div className="box">
       {links.map((l) => (
@@ -1293,7 +1293,7 @@ function RefundList({ ctx }: { ctx: Ctx }) {
             {l.purchase
               ? <button className="btn" onClick={() => decide(l.id, 'confirm')}>Refund</button>
               : <button className="btn" onClick={() => ctx.open(l.refund)}>Open</button>}
-            <button className="btn" onClick={() => decide(l.id, 'reject')}>Not a refund</button>
+            <button className="btn" onClick={() => decide(l.id, 'reject')}>Not a Refund</button>
           </span>
         </div>
       ))}
@@ -1302,7 +1302,7 @@ function RefundList({ ctx }: { ctx: Ctx }) {
 }
 
 /** Confirm currency for an account and date range (1B.5). */
-/** F2: "Check against my statement": four figures from the statement, and the count if it shows one. */
+/** F2: "Check against My Statement": four figures from the statement, and the count if it shows one. */
 function StatementDialog({ ctx, item, onClose }: { ctx: Ctx; item: HistoryItem; onClose: () => void }) {
   const [from, setFrom] = useState(item.from_date ?? '');
   const [to, setTo] = useState(item.to_date);
@@ -1320,28 +1320,28 @@ function StatementDialog({ ctx, item, onClose }: { ctx: Ctx; item: HistoryItem; 
       if (r.matched) {
         onClose();
         await ctx.refresh();
-        ctx.toast('Statement matches');
+        ctx.toast('Statement Matches');
       } else setDiffs(r.differences);
     } catch (e) {
       ctx.toast(errorText(e));
     }
   };
   return (
-    <Dialog title="Check against my statement" onClose={onClose}>
+    <Dialog title="Check against My Statement" onClose={onClose}>
       <small>{item.institution_name ?? 'Manual'} · {item.account_name}{item.account_mask ? ` · ${item.account_mask}` : ''}</small>
       <label htmlFor="st-from">From</label>
       <input id="st-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
       <label htmlFor="st-to">To</label>
       <input id="st-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-      <label htmlFor="st-open">Opening balance</label>
+      <label htmlFor="st-open">Opening Balance</label>
       <input id="st-open" inputMode="decimal" value={f.opening} onChange={set('opening')} />
-      <label htmlFor="st-close">Closing balance</label>
+      <label htmlFor="st-close">Closing Balance</label>
       <input id="st-close" inputMode="decimal" value={f.closing} onChange={set('closing')} />
-      <label htmlFor="st-in">Total money in</label>
+      <label htmlFor="st-in">Total Money In</label>
       <input id="st-in" inputMode="decimal" value={f.in} onChange={set('in')} />
-      <label htmlFor="st-out">Total money out</label>
+      <label htmlFor="st-out">Total Money Out</label>
       <input id="st-out" inputMode="decimal" value={f.out} onChange={set('out')} />
-      <label htmlFor="st-count">Number of transactions (optional)</label>
+      <label htmlFor="st-count">Number of Transactions (optional)</label>
       <input id="st-count" inputMode="numeric" value={f.count} onChange={set('count')} />
       {diffs.length > 0 && (
         <div className="box">
@@ -1387,7 +1387,7 @@ function CurrencyDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
     }
   };
   return (
-    <Dialog title="Confirm currency" onClose={onClose}>
+    <Dialog title="Confirm Currency" onClose={onClose}>
       <label htmlFor="cc-acct">Account</label>
       <select id="cc-acct" value={account} onChange={(e) => setAccount(e.target.value)}>
         {accounts.map((a) => <option key={a.account_id} value={a.account_id}>{a.institution_name ?? 'Bank'} · {a.name}{a.mask ? ` · ${a.mask}` : ''}</option>)}
@@ -1401,10 +1401,10 @@ function CurrencyDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
           {preview.groups.map((g) => (
             <div key={`${g.state}-${g.code}`} className="line">
               <span>{currencyStateLabel(g.state, g.code)}<small>{g.count} transaction{g.count === 1 ? '' : 's'} · {moneyChecked(g.money_in_cents, g.code, g.state)} in · {moneyChecked(g.money_out_cents, g.code, g.state)} out</small></span>
-              <strong>{g.will_change ? `${g.will_change} will change` : 'Left alone'}</strong>
+              <strong>{g.will_change ? `${g.will_change} will change` : 'Left Alone'}</strong>
             </div>
           ))}
-          {preview.groups.length === 0 && <div className="line"><span className="quiet">No transactions in this range</span></div>}
+          {preview.groups.length === 0 && <div className="line"><span className="quiet">No Transactions in This Range</span></div>}
         </div>
       )}
       <label htmlFor="cc-code">Currency</label>
@@ -1419,12 +1419,12 @@ function CurrencyDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
 /** Shown once, on the first open after the 1B upgrade (embre chose after, not before). */
 function AssessmentDialog({ rows, onClose }: { rows: AssessmentRow[]; onClose: () => void }) {
   return (
-    <Dialog title="Currency check" onClose={onClose}>
+    <Dialog title="Currency Check" onClose={onClose}>
       <p className="quiet">These transactions don’t count in totals until their currency is checked. The next sync checks linked banks. For other banks, use Review › Currency › Confirm currency.</p>
       <div className="box">
         {rows.map((r) => (
           <div key={`${r.year}-${r.item_id}`} className="line">
-            <span>{r.year} · {r.institution_name ?? 'Bank'}<small>{r.rows} transaction{r.rows === 1 ? '' : 's'} · {r.linked ? 'Linked' : 'Not linked'}</small></span>
+            <span>{r.year} · {r.institution_name ?? 'Bank'}<small>{r.rows} transaction{r.rows === 1 ? '' : 's'} · {r.linked ? 'Linked' : 'Not Linked'}</small></span>
             <strong>{money(r.income_cents)} income · {money(r.expense_cents)} expenses</strong>
           </div>
         ))}
@@ -1445,13 +1445,13 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
   const tabs = (
     <div className="tabs" role="tablist" aria-label="Report">
       <button role="tab" aria-selected={report === 'pnl'} className={report === 'pnl' ? 'on' : ''} onClick={() => setReport('pnl')}>Business P&amp;L</button>
-      <button role="tab" aria-selected={report === 'cash'} className={report === 'cash' ? 'on' : ''} onClick={() => setReport('cash')}>Cash flow</button>
+      <button role="tab" aria-selected={report === 'cash'} className={report === 'cash' ? 'on' : ''} onClick={() => setReport('cash')}>Cash Flow</button>
     </div>
   );
   if (report === 'cash') {
     return (
       <>
-        {ctx.header('Cash flow', ctx.profile.name, <>{tabs}{picker}</>)}
+        {ctx.header('Cash Flow', ctx.profile.name, <>{tabs}{picker}</>)}
         {!ctx.periodValid ? <InvalidRange /> : <CashFlowReport ctx={ctx} pnl={pnl} />}
       </>
     );
@@ -1459,8 +1459,8 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
   return (
     <>
       {ctx.header(
-        'Profit & loss',
-        'Posted business activity',
+        'Profit & Loss',
+        'Posted Business Activity',
         <>
           {tabs}
           {picker}
@@ -1496,7 +1496,7 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
                     <strong>{money(l.total_cents)}</strong>
                   </button>
                 ))}
-                {lines.length === 0 && <div className="line"><span className="quiet">None in this period</span></div>}
+                {lines.length === 0 && <div className="line"><span className="quiet">None in This Period</span></div>}
               </section>
             ))}
           </div>
@@ -1513,7 +1513,7 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
             <ExportDialog
               ctx={ctx}
               listFilter={{ from: ctx.period.from, to: ctx.period.to }}
-              listLabel="All ledger entries"
+              listLabel="All Ledger Entries"
               onClose={() => setExportOpen(false)}
             />
           )}
@@ -1528,11 +1528,11 @@ function CashFlowReport({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
   if (!flow) return null;
   const f = flow;
   const lines: [string, number][] = [
-    ['Earned income', f.earned_income_cents],
+    ['Earned Income', f.earned_income_cents],
     ['Refunds', f.refunds_cents],
     ['Spending', -f.spending_cents],
-    ['Interest and fees', -f.interest_fees_cents],
-    ['Loan principal paid', -f.debt_principal_cents],
+    ['Interest and Fees', -f.interest_fees_cents],
+    ['Loan Principal Paid', -f.debt_principal_cents],
   ];
   const empty = f.earned_income_cents === 0 && f.refunds_cents === 0 && f.spending_cents === 0 && f.interest_fees_cents === 0
     && f.debt_principal_cents === 0 && f.financing_in_cents === 0 && f.moved_in_cents === 0 && f.moved_out_cents === 0
@@ -1543,27 +1543,27 @@ function CashFlowReport({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
       {f.at_risk.count > 0 && (
         <section className="box provisional">
           <h3>Provisional</h3>
-          <div className="line"><span>Income at risk</span><strong>{money(f.at_risk.money_in_cents)}</strong></div>
-          <div className="line"><span>Spending at risk</span><strong>{money(f.at_risk.money_out_cents)}</strong></div>
+          <div className="line"><span>Income at Risk</span><strong>{money(f.at_risk.money_in_cents)}</strong></div>
+          <div className="line"><span>Spending at Risk</span><strong>{money(f.at_risk.money_out_cents)}</strong></div>
           <div className="line"><span className="quiet">{f.at_risk.count} transaction{f.at_risk.count === 1 ? '' : 's'} not counted until reviewed</span></div>
         </section>
       )}
       <div className="grid">
         <section className="box">
-          <h3>Operating surplus</h3>
+          <h3>Operating Surplus</h3>
           {lines.map(([name, cents]) => <div key={name} className="line"><span>{name}</span><strong>{flowSigned(cents)}</strong></div>)}
-          <div className="line"><span><b>Operating surplus</b></span><strong>{flowSigned(f.operating_surplus_cents)}</strong></div>
+          <div className="line"><span><b>Operating Surplus</b></span><strong>{flowSigned(f.operating_surplus_cents)}</strong></div>
           {f.type_unconfirmed.count > 0 && (
             <div className="line"><span className="quiet">If uncertain income is a loan: {flowSigned(f.operating_surplus_lower_cents)}</span></div>
           )}
         </section>
         <section className="box">
-          <h3>Other money movements</h3>
-          <div className="line"><span>Loans and credit received</span><strong>{money(f.financing_in_cents)}</strong></div>
-          <div className="line"><span>Moved in</span><strong>{money(f.moved_in_cents)}</strong></div>
-          <div className="line"><span>Moved out</span><strong>{money(f.moved_out_cents)}</strong></div>
-          {f.paid_from_outside_cents > 0 && <div className="line"><span>Paid from outside this profile</span><strong>{money(f.paid_from_outside_cents)}</strong></div>}
-          <div className="line"><span><b>Cash change</b></span><strong>{cashChangeText(f.cash_change_cents)}</strong></div>
+          <h3>Other Money Movements</h3>
+          <div className="line"><span>Loans and Credit Received</span><strong>{money(f.financing_in_cents)}</strong></div>
+          <div className="line"><span>Moved In</span><strong>{money(f.moved_in_cents)}</strong></div>
+          <div className="line"><span>Moved Out</span><strong>{money(f.moved_out_cents)}</strong></div>
+          {f.paid_from_outside_cents > 0 && <div className="line"><span>Paid from Outside This Profile</span><strong>{money(f.paid_from_outside_cents)}</strong></div>}
+          <div className="line"><span><b>Cash Change</b></span><strong>{cashChangeText(f.cash_change_cents)}</strong></div>
           <div className="line"><span>Balance</span><strong>{balanceText(balance)}</strong></div>
         </section>
       </div>
@@ -1587,7 +1587,7 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
     <>
       {ctx.header(
         'Rules',
-        'Fill blank categories · Rules apply in every profile',
+        'Fill Blank Categories · Rules Apply in Every Profile',
         <>
           <button
             className="btn"
@@ -1596,11 +1596,11 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
               ctx.toast(autoSortText(await fx.autoSort()));
             })}
           >
-            {ctx.busy === 'Sorting…' ? 'Sorting…' : 'Auto sort'}
+            {ctx.busy === 'Sorting…' ? 'Sorting…' : 'Auto Sort'}
           </button>
           <button className="btn primary" onClick={() => setRuleOpen(true)}>
             <Icon name="add" />
-            New rule
+            New Rule
           </button>
         </>,
       )}
@@ -1616,7 +1616,7 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
               onClick={async () => {
                 await fx.deleteRule(r.id);
                 await ctx.refresh();
-                ctx.toast('Rule removed');
+                ctx.toast('Rule Removed');
               }}
             >
               Remove
@@ -1631,7 +1631,7 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
         <h2>Categories</h2>
         <button className="btn" onClick={() => setCatOpen(true)}>
           <Icon name="add" />
-          New category
+          New Category
         </button>
       </div>
       <div className="grid three">
@@ -1643,7 +1643,7 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
                 <span className="tag"><i className="dot" style={{ color: categoryColor(c) }} />{c.name}{c.archived ? ' (archived)' : ''}</span>
                 {c.tax_line && <small>Schedule C {c.tax_line}</small>}
                 {c.scope === 'personal' && c.kind === 'expense' && (
-                  <small>{c.flexibility_source === 'you' && c.flexibility ? FLEXIBILITY_LABEL[c.flexibility] : 'Not reviewed'}
+                  <small>{c.flexibility_source === 'you' && c.flexibility ? FLEXIBILITY_LABEL[c.flexibility] : 'Not Reviewed'}
                     {c.flexibility_source === 'you' && c.protected_cents ? ` · ${money(c.protected_cents)} protected` : ''}</small>
                 )}
               </button>
@@ -1704,10 +1704,10 @@ function RuleDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
     }
   };
   return (
-    <Dialog title="New rule" onClose={onClose}>
-      <label htmlFor="r-text">Merchant contains</label>
-      <input id="r-text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Merchant name" autoFocus />
-      <label htmlFor="r-cat">Assign category</label>
+    <Dialog title="New Rule" onClose={onClose}>
+      <label htmlFor="r-text">Merchant Contains</label>
+      <input id="r-text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Merchant Name" autoFocus />
+      <label htmlFor="r-cat">Assign Category</label>
       <CategorySelect id="r-cat" categories={ctx.categories} value={category} onChange={setCategory} />
       {error && <p className="error">{error}</p>}
       {lost > 0 && <small>{lost} more match but another rule fills them</small>}
@@ -1736,14 +1736,14 @@ function CategoryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
     }
   };
   return (
-    <Dialog title="New category" onClose={onClose}>
+    <Dialog title="New Category" onClose={onClose}>
       <label htmlFor="c-name">Name</label>
       <input id="c-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
       <label htmlFor="c-kind">Type</label>
       <select id="c-kind" value={kind} onChange={(e) => setKind(e.target.value as CategoryKind)}>
         <option value="income">Income</option>
         <option value="expense">Expense</option>
-        <option value="transfer">Not income or expense</option>
+        <option value="transfer">Not Income or Expense</option>
       </select>
       {kind !== 'transfer' && (
         <>
@@ -1755,7 +1755,7 @@ function CategoryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         </>
       )}
       {error && <p className="error">{error}</p>}
-      <button className="btn primary wide" onClick={add} disabled={!name.trim()}>Add category</button>
+      <button className="btn primary wide" onClick={add} disabled={!name.trim()}>Add Category</button>
     </Dialog>
   );
 }
@@ -1789,10 +1789,10 @@ function CategoryEditDialog({ ctx, category, onClose }: { ctx: Ctx; category: Ca
         await fx.setCategoryFlexibility(category.id, flex, cents);
       }
     }
-  }, 'Changes saved');
+  }, 'Changes Saved');
   return (
     <Dialog title={category.name} onClose={onClose}>
-      <small>{categoryGroup(category)}{used != null ? ` · ${used === 0 ? 'Not used' : `Used ${used} time${used === 1 ? '' : 's'}`}` : ''}</small>
+      <small>{categoryGroup(category)}{used != null ? ` · ${used === 0 ? 'Not Used' : `Used ${used} time${used === 1 ? '' : 's'}`}` : ''}</small>
       <label htmlFor="ce-name">Name</label>
       <input id="ce-name" value={name} onChange={(e) => setName(e.target.value)} />
       {flexible && (
@@ -1801,16 +1801,16 @@ function CategoryEditDialog({ ctx, category, onClose }: { ctx: Ctx; category: Ca
           <select id="ce-flex" value={flex} onChange={(e) => setFlex(e.target.value as Flexibility)}>
             {(['fixed', 'needed', 'optional', 'irregular'] as const).map((f) => <option key={f} value={f}>{FLEXIBILITY_LABEL[f]}</option>)}
           </select>
-          <label htmlFor="ce-prot">Protected each month</label>
+          <label htmlFor="ce-prot">Protected Each Month</label>
           <input id="ce-prot" inputMode="decimal" value={protectedText} onChange={(e) => setProtectedText(e.target.value)} />
-          {category.flexibility_source !== 'you' && <small>Not reviewed</small>}
+          {category.flexibility_source !== 'you' && <small>Not Reviewed</small>}
         </>
       )}
-      <button className="btn primary wide" onClick={save} disabled={!name.trim()}>Save changes</button>
-      <button className="btn wide" onClick={() => act(() => fx.setCategoryArchived(category.id, !category.archived), category.archived ? 'Category restored' : 'Category archived')}>
-        {category.archived ? 'Restore category' : 'Archive category'}
+      <button className="btn primary wide" onClick={save} disabled={!name.trim()}>Save Changes</button>
+      <button className="btn wide" onClick={() => act(() => fx.setCategoryArchived(category.id, !category.archived), category.archived ? 'Category Restored' : 'Category Archived')}>
+        {category.archived ? 'Restore Category' : 'Archive Category'}
       </button>
-      {used === 0 && <button className="btn danger wide" onClick={() => act(() => fx.deleteCategory(category.id), 'Category deleted')}>Delete category</button>}
+      {used === 0 && <button className="btn danger wide" onClick={() => act(() => fx.deleteCategory(category.id), 'Category Deleted')}>Delete Category</button>}
     </Dialog>
   );
 }
@@ -1845,7 +1845,7 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
     }
     await fx.decideAccounts(s.a.account_id, s.b.account_id, d);
     await ctx.reloadProfile();
-    ctx.toast(d === 'same' ? 'Marked as the same account' : 'Marked as different accounts');
+    ctx.toast(d === 'same' ? 'Marked as the Same Account' : 'Marked as Different Accounts');
   });
   const setDefault = (account_id: string, use: AccountUse) => ctx.run('', async () => {
     await fx.setDefaultUse(account_id, use);
@@ -1864,16 +1864,16 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
           {!!banks?.length && (
             <button className="btn" disabled={!!ctx.busy} onClick={ctx.sync}>
               <Icon name="sync" />
-              {ctx.busy === 'Syncing…' ? 'Syncing…' : banks.length > 1 ? 'Sync all banks' : 'Sync'}
+              {ctx.busy === 'Syncing…' ? 'Syncing…' : banks.length > 1 ? 'Sync All Banks' : 'Sync'}
             </button>
           )}
           <button className="btn" disabled={!!ctx.busy} onClick={() => setEditingAccount('new')}>
             <Icon name="add" />
-            Add manual account
+            Add Manual Account
           </button>
           <button className="btn primary" disabled={!!ctx.busy} onClick={ctx.linkBank}>
             <Icon name="add" />
-            Link bank
+            Link Bank
           </button>
         </>,
       )}
@@ -1883,11 +1883,11 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
             <div key={b.item_id} className="line">
               <div>
                 <strong>{b.institution_name ?? 'Bank'}</strong>
-                <small>{b.account_list.map((a) => (a.mask ? `${a.name} · ${a.mask}` : a.name)).join(', ') || 'No accounts yet'} · {b.transactions} transactions</small>
+                <small>{b.account_list.map((a) => (a.mask ? `${a.name} · ${a.mask}` : a.name)).join(', ') || 'No Accounts Yet'} · {b.transactions} transactions</small>
                 {b.last_error && <small className="bad">Last sync failed: {b.last_error}</small>}
                 <small className={stale.has(b.item_id) ? 'bad' : ''}>
-                  {b.last_success_at ? `Last updated ${syncedAt(b.last_success_at)}` : 'Not updated yet'}
-                  {stale.has(b.item_id) ? ' · Needs attention' : ''}
+                  {b.last_success_at ? `Last Updated ${syncedAt(b.last_success_at)}` : 'Not Updated Yet'}
+                  {stale.has(b.item_id) ? ' · Needs Attention' : ''}
                 </small>
                 {b.account_list.map((a) => {
                   const label = a.mask ? `${a.name} · ${a.mask}` : a.name;
@@ -1896,19 +1896,19 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
                       <span>{label}</span>
                       {balanceLine(a.balance) && <small>{balanceLine(a.balance)}</small>}
                       <label>
-                        New transactions
+                        New Transactions
                         <select aria-label={`New transactions on ${label}`} value={a.default_use} onChange={(e) => setDefault(a.account_id, e.target.value as AccountUse)}>
                           {(['business', 'personal', 'ask'] as const).map((u) => <option key={u} value={u}>{ACCOUNT_USE_LABEL[u]}</option>)}
                         </select>
                       </label>
-                      <button className="link" onClick={() => setReviewing({ account_id: a.account_id, label })}>Review past transactions for this account</button>
+                      <button className="link" onClick={() => setReviewing({ account_id: a.account_id, label })}>Review Past Transactions for This Account</button>
                     </div>
                   );
                 })}
               </div>
               <div className="actions">
                 <button className="btn" disabled={!!ctx.busy} onClick={() => syncOne(b)}>{b.last_error ? 'Retry' : 'Sync'}</button>
-                <button className="btn" onClick={() => ctx.go('ledger', { itemId: b.item_id })}>View ledger</button>
+                <button className="btn" onClick={() => ctx.go('ledger', { itemId: b.item_id })}>View Ledger</button>
                 <button className="btn" onClick={() => setRemoving(b)}>Remove</button>
               </div>
             </div>
@@ -1924,21 +1924,21 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
               <div key={x.account_id}>
                 <h3>Link {i + 1}</h3>
                 <small>{x.institution_name ?? 'Bank'}</small>
-                <small>{x.first_date ? `${longDate(x.first_date)} to ${longDate(x.last_date!)}` : 'No transactions'}</small>
+                <small>{x.first_date ? `${longDate(x.first_date)} to ${longDate(x.last_date!)}` : 'No Transactions'}</small>
                 <small>{x.transactions} transaction{x.transactions === 1 ? '' : 's'}</small>
               </div>
             ))}
           </div>
           <small>{sg.matching_rows} matching transaction{sg.matching_rows === 1 ? '' : 's'}</small>
           <div className="actions">
-            <button className="btn" disabled={!!ctx.busy} onClick={() => answer(sg, 'same')}>Same account</button>
-            <button className="btn" disabled={!!ctx.busy} onClick={() => answer(sg, 'different')}>Different accounts</button>
+            <button className="btn" disabled={!!ctx.busy} onClick={() => answer(sg, 'same')}>Same Account</button>
+            <button className="btn" disabled={!!ctx.busy} onClick={() => answer(sg, 'different')}>Different Accounts</button>
           </div>
         </section>
       ))}
       {manual && manual.length > 0 && (
         <section className="box">
-          <h3>Manual accounts</h3>
+          <h3>Manual Accounts</h3>
           {manual.map((a) => (
             <div key={a.account_id} className="line">
               <div>
@@ -1948,21 +1948,21 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
                   {a.balance_cents != null ? ` · Balance ${money(a.balance_cents, a.currency_code)}` : ''}
                 </small>
                 {a.opening_balance_cents != null && <small>Opening balance {money(a.opening_balance_cents, a.currency_code)} on {longDate(a.opening_balance_date!)}</small>}
-                <small>Never synced</small>
+                <small>Never Synced</small>
                 <div className="account-use">
                   <span>{a.name}</span>
                   <label>
-                    New transactions
+                    New Transactions
                     <select aria-label={`New transactions on ${a.name}`} value={a.default_use} onChange={(e) => setDefault(a.account_id, e.target.value as AccountUse)}>
                       {(['business', 'personal', 'ask'] as const).map((u) => <option key={u} value={u}>{ACCOUNT_USE_LABEL[u]}</option>)}
                     </select>
                   </label>
-                  <button className="link" onClick={() => setReviewing({ account_id: a.account_id, label: a.name })}>Review past transactions for this account</button>
+                  <button className="link" onClick={() => setReviewing({ account_id: a.account_id, label: a.name })}>Review Past Transactions for This Account</button>
                 </div>
               </div>
               <div className="actions">
                 <button className="btn" onClick={() => setEditingAccount(a)}>Edit</button>
-                <button className="btn" onClick={() => ctx.go('ledger', { accountId: a.account_id })}>View ledger</button>
+                <button className="btn" onClick={() => ctx.go('ledger', { accountId: a.account_id })}>View Ledger</button>
                 {a.transactions === 0 && <button className="btn" onClick={() => setRemovingManual(a)}>Remove</button>}
               </div>
             </div>
@@ -2009,7 +2009,7 @@ function SplitDialog({ ctx, s, preview, onClose }: { ctx: Ctx; s: AccountSuggest
   const [choices, setChoices] = useState<Record<number, SplitChoice>>({});
   const ready = preview.choose.every((c) => choices[c.profile_id]);
   return (
-    <Dialog title="Mark as different accounts" onClose={onClose}>
+    <Dialog title="Mark as Different Accounts" onClose={onClose}>
       {preview.restored.length > 0 && (
         <>
           <p>These profile memberships go back to how they were before:</p>
@@ -2033,7 +2033,7 @@ function SplitDialog({ ctx, s, preview, onClose }: { ctx: Ctx; s: AccountSuggest
         await fx.decideAccounts(s.a.account_id, s.b.account_id, 'different', choices);
         onClose();
         await ctx.reloadProfile();
-        ctx.toast('Marked as different accounts');
+        ctx.toast('Marked as Different Accounts');
       })}>Confirm</button>
       <button className="btn wide" onClick={onClose}>Cancel</button>
     </Dialog>
@@ -2116,7 +2116,7 @@ function ProfilesPage({ ctx }: { ctx: Ctx }) {
   return (
     <>
       {ctx.header('Profiles', 'Each profile shows the accounts you choose. Master has every account.',
-        <button className="btn primary" onClick={() => setAdding(true)}><Icon name="add" />Add profile</button>)}
+        <button className="btn primary" onClick={() => setAdding(true)}><Icon name="add" />Add Profile</button>)}
       {asks.length > 0 && (
         <section className="box">
           {asks.map((a) => (
@@ -2150,14 +2150,14 @@ function ProfilesPage({ ctx }: { ctx: Ctx }) {
         </section>
         {sel && <ProfileDetail ctx={ctx} p={sel} onChanged={after} onRename={() => setRenaming(sel)} onDelete={() => setDeleting(sel)} />}
       </div>
-      {adding && <ProfileNameDialog title="Add profile" withTemplate onClose={() => setAdding(false)}
+      {adding && <ProfileNameDialog title="Add Profile" withTemplate onClose={() => setAdding(false)}
         onSave={(name, template) => ctx.run('', async () => {
           const id = await fx.addProfile(name, template);
           setAdding(false);
           setSelected(id);
           await after();
         })} />}
-      {renaming && <ProfileNameDialog title="Rename profile" initial={renaming.name} onClose={() => setRenaming(null)}
+      {renaming && <ProfileNameDialog title="Rename Profile" initial={renaming.name} onClose={() => setRenaming(null)}
         onSave={(name) => ctx.run('', async () => {
           await fx.renameProfile(renaming.id, name);
           setRenaming(null);
@@ -2173,7 +2173,7 @@ function ProfilesPage({ ctx }: { ctx: Ctx }) {
             setSelected(ctx.profiles[0]?.id ?? 0);
             if (d.id === ctx.profile.profile_id) localStorage.removeItem('foxrain.profile');
             await after();
-          })}>Delete profile</button>
+          })}>Delete Profile</button>
           <button className="btn wide" onClick={() => setDeleting(null)}>Cancel</button>
         </Dialog>
       )}
@@ -2192,15 +2192,15 @@ function ProfileNameDialog({ title, initial = '', withTemplate = false, onSave, 
       <input id="p-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
       {withTemplate && (
         <>
-          <label htmlFor="p-template">Start from</label>
+          <label htmlFor="p-template">Start From</label>
           <select id="p-template" value={template} onChange={(e) => {
             const t = e.target.value as '' | 'business' | 'personal';
             setTemplate(t);
             if (!name.trim() && t) setName(t === 'business' ? 'Business' : 'Personal');
           }}>
             <option value="">Empty</option>
-            <option value="business">Business template</option>
-            <option value="personal">Personal template</option>
+            <option value="business">Business Template</option>
+            <option value="personal">Personal Template</option>
           </select>
         </>
       )}
@@ -2210,7 +2210,7 @@ function ProfileNameDialog({ title, initial = '', withTemplate = false, onSave, 
   );
 }
 
-const PERIOD_PREFS: [string, string][] = [['latest', 'Latest month'], ['this-year', 'This year'], ['last-year', 'Last year'], ['all', 'All time']];
+const PERIOD_PREFS: [string, string][] = [['latest', 'Latest Month'], ['this-year', 'This Year'], ['last-year', 'Last Year'], ['all', 'All Time']];
 
 function ProfileDetail({ ctx, p, onChanged, onRename, onDelete }: { ctx: Ctx; p: Profile; onChanged: () => Promise<void>; onRename: () => void; onDelete: () => void }) {
   const [rows, setRows] = useState<ProfileAccountRow[] | null>(null);
@@ -2262,7 +2262,7 @@ function ProfileDetail({ ctx, p, onChanged, onRename, onDelete }: { ctx: Ctx; p:
             )}
             {a.mask ? ` ··${a.mask}` : ''}
             <small>
-              {[a.institution_name ?? (a.source === 'manual' ? 'Manual account' : null), a.archived ? 'Archived' : null,
+              {[a.institution_name ?? (a.source === 'manual' ? 'Manual Account' : null), a.archived ? 'Archived' : null,
                 a.also_in.length ? `Also in: ${a.also_in.join(', ')}` : null].filter(Boolean).join(' · ')}
             </small>
             {a.provisional && <small className="warn">Choose how this account belongs here</small>}
@@ -2277,22 +2277,22 @@ function ProfileDetail({ ctx, p, onChanged, onRename, onDelete }: { ctx: Ctx; p:
           )}
         </div>
       ))}
-      {rows && rows.length === 0 && <p className="quiet">No accounts yet</p>}
+      {rows && rows.length === 0 && <p className="quiet">No Accounts Yet</p>}
       <h4>Preferences</h4>
       <div className="pref-row">
-        <label htmlFor="pp-headline">Headline report</label>
+        <label htmlFor="pp-headline">Headline Report</label>
         <select id="pp-headline" value={headline} onChange={(e) => setPref('headline', e.target.value)}>
-          <option value="cash">Cash flow</option>
+          <option value="cash">Cash Flow</option>
           <option value="pnl">Business P&amp;L</option>
         </select>
       </div>
       <div className="pref-row">
-        <label htmlFor="pp-period">Default period</label>
+        <label htmlFor="pp-period">Default Period</label>
         <select id="pp-period" value={prefs.period ?? 'latest'} onChange={(e) => setPref('period', e.target.value)}>
           {PERIOD_PREFS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       </div>
-      <span className="label">Dashboard tiles</span>
+      <span className="label">Dashboard Tiles</span>
       {allTiles.map(([id, label]) => (
         <label key={id} className="check">
           <input type="checkbox" checked={shown.includes(id)} onChange={(e) => {
@@ -2332,13 +2332,13 @@ function ManualAccountDialog({ ctx, account, onClose }: { ctx: Ctx; account: Man
       else await fx.addManualAccount(input);
       onClose();
       await ctx.refresh();
-      ctx.toast(account ? 'Changes saved' : `Added ${name.trim()}`);
+      ctx.toast(account ? 'Changes Saved' : `Added ${name.trim()}`);
     } catch (e) {
       ctx.toast(errorText(e));
     }
   };
   return (
-    <Dialog title={account ? `Edit ${account.name}` : 'Add manual account'} onClose={onClose}>
+    <Dialog title={account ? `Edit ${account.name}` : 'Add Manual Account'} onClose={onClose}>
       <label htmlFor="m-name">Name</label>
       <input id="m-name" value={name} onChange={(e) => setName(e.target.value)} />
       <label htmlFor="m-kind">Type</label>
@@ -2351,19 +2351,19 @@ function ManualAccountDialog({ ctx, account, onClose }: { ctx: Ctx; account: Man
           <input id="m-cur" value={currency} maxLength={3} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
         </>
       )}
-      <label htmlFor="m-open">Opening balance</label>
+      <label htmlFor="m-open">Opening Balance</label>
       <input id="m-open" inputMode="decimal" value={opening} placeholder="None" onChange={(e) => setOpening(e.target.value)} />
       {opening.trim() !== '' && (
         <>
-          <label htmlFor="m-odate">Opening balance date</label>
+          <label htmlFor="m-odate">Opening Balance Date</label>
           <input id="m-odate" type="date" value={openingDate} onChange={(e) => setOpeningDate(e.target.value)} />
         </>
       )}
-      <label htmlFor="m-use">New transactions</label>
+      <label htmlFor="m-use">New Transactions</label>
       <select id="m-use" value={use} onChange={(e) => setUse(e.target.value as AccountUse)}>
         {(['business', 'personal', 'ask'] as const).map((u) => <option key={u} value={u}>{ACCOUNT_USE_LABEL[u]}</option>)}
       </select>
-      <button className="btn primary wide" onClick={save}>{account ? 'Save changes' : 'Add account'}</button>
+      <button className="btn primary wide" onClick={save}>{account ? 'Save Changes' : 'Add Account'}</button>
     </Dialog>
   );
 }
@@ -2389,9 +2389,9 @@ function EntryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   }, []);
   if (accounts && accounts.length === 0) {
     return (
-      <Dialog title="Add entry" onClose={onClose}>
+      <Dialog title="Add Entry" onClose={onClose}>
         <p className="quiet">No manual accounts yet.</p>
-        <button className="btn primary wide" onClick={() => { onClose(); ctx.go('banks'); }}>Add manual account</button>
+        <button className="btn primary wide" onClick={() => { onClose(); ctx.go('banks'); }}>Add Manual Account</button>
       </Dialog>
     );
   }
@@ -2406,19 +2406,19 @@ function EntryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       });
       onClose();
       await ctx.refresh();
-      ctx.toast('Entry added');
+      ctx.toast('Entry Added');
     } catch (e) {
       ctx.toast(errorText(e));
     }
   };
   return (
-    <Dialog title="Add entry" onClose={onClose}>
+    <Dialog title="Add Entry" onClose={onClose}>
       <label htmlFor="e-acct">Account</label>
       <select id="e-acct" value={account} onChange={(e) => setAccount(e.target.value)}>
         {accounts?.map((a) => <option key={a.account_id} value={a.account_id}>{a.name}</option>)}
       </select>
       <div className="tabs" role="tablist">
-        {([['out', 'Money out'], ['in', 'Money in']] as const).map(([v, label]) => (
+        {([['out', 'Money Out'], ['in', 'Money In']] as const).map(([v, label]) => (
           <button key={v} role="tab" aria-selected={direction === v} className={direction === v ? 'on' : ''} onClick={() => setDirection(v)}>{label}</button>
         ))}
       </div>
@@ -2428,9 +2428,9 @@ function EntryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       <input id="e-amt" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
       <label htmlFor="e-desc">Description</label>
       <input id="e-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
-      <label htmlFor="e-other">{direction === 'out' ? 'Transfer to' : 'Transfer from'}</label>
+      <label htmlFor="e-other">{direction === 'out' ? 'Transfer To' : 'Transfer From'}</label>
       <select id="e-other" value={other} onChange={(e) => setOther(e.target.value)}>
-        <option value="">Not a transfer</option>
+        <option value="">Not a Transfer</option>
         {accounts?.filter((a) => a.account_id !== account).map((a) => <option key={a.account_id} value={a.account_id}>{a.name}</option>)}
       </select>
       {!other && (
@@ -2441,12 +2441,12 @@ function EntryDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       )}
       <label htmlFor="e-use">Use</label>
       <select id="e-use" value={use} onChange={(e) => setUse(e.target.value as Use | '')}>
-        <option value="">Account default</option>
+        <option value="">Account Default</option>
         {(['business', 'personal', 'undecided'] as const).map((u) => <option key={u} value={u}>{USE_LABEL[u]}</option>)}
       </select>
       <label htmlFor="e-note">Note</label>
       <input id="e-note" value={note} onChange={(e) => setNote(e.target.value)} />
-      <button className="btn primary wide" onClick={save}>Add entry</button>
+      <button className="btn primary wide" onClick={save}>Add Entry</button>
     </Dialog>
   );
 }
@@ -2465,15 +2465,15 @@ function EntryEditDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose
       await fx.updateManualEntry(row.transaction_id, { date, amount_cents: cents, direction, description });
       onClose();
       await ctx.refresh();
-      ctx.toast('Changes saved');
+      ctx.toast('Changes Saved');
     } catch (e) {
       ctx.toast(errorText(e));
     }
   };
   return (
-    <Dialog title="Edit entry" onClose={onClose}>
+    <Dialog title="Edit Entry" onClose={onClose}>
       <div className="tabs" role="tablist">
-        {([['out', 'Money out'], ['in', 'Money in']] as const).map(([v, label]) => (
+        {([['out', 'Money Out'], ['in', 'Money In']] as const).map(([v, label]) => (
           <button key={v} role="tab" aria-selected={direction === v} className={direction === v ? 'on' : ''} onClick={() => setDirection(v)}>{label}</button>
         ))}
       </div>
@@ -2483,7 +2483,7 @@ function EntryEditDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose
       <input id="x-amt" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
       <label htmlFor="x-desc">Description</label>
       <input id="x-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
-      <button className="btn primary wide" onClick={save}>Save changes</button>
+      <button className="btn primary wide" onClick={save}>Save Changes</button>
     </Dialog>
   );
 }
@@ -2537,23 +2537,23 @@ function UseReviewDialog({ ctx, account, onClose }: { ctx: Ctx; account: { accou
       <input id="ur-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
       <label htmlFor="ur-to">To</label>
       <input id="ur-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-      <label htmlFor="ur-target">Set to</label>
+      <label htmlFor="ur-target">Set To</label>
       <select id="ur-target" value={target} onChange={(e) => setTarget(e.target.value as Use)}>
         {(['undecided', 'business', 'personal'] as const).map((u) => <option key={u} value={u}>{USE_LABEL[u]}</option>)}
       </select>
       <label className="check">
         <input type="checkbox" checked={includeMine} onChange={(e) => setIncludeMine(e.target.checked)} />
-        Include ones I set myself
+        Include Ones I Set Myself
       </label>
       {preview && (
         <div className="box">
           {preview.groups.map((g) => (
             <div key={JSON.stringify([g.use, g.source, g.currency_state, g.currency_code])} className="line">
               <span>{USE_LABEL[g.use]} · {USE_SOURCE_LABEL[g.source] ?? g.source}<small>{g.count} transaction{g.count === 1 ? '' : 's'} · {moneyChecked(g.money_in_cents, g.currency_code, g.currency_state)} in · {moneyChecked(g.money_out_cents, g.currency_code, g.currency_state)} out</small></span>
-              <strong>{g.will_change ? `${g.will_change} will change` : 'Left alone'}</strong>
+              <strong>{g.will_change ? `${g.will_change} will change` : 'Left Alone'}</strong>
             </div>
           ))}
-          {preview.groups.length === 0 && <div className="line"><span className="quiet">No transactions in this range</span></div>}
+          {preview.groups.length === 0 && <div className="line"><span className="quiet">No Transactions in This Range</span></div>}
         </div>
       )}
       <button className="btn primary wide" disabled={!preview?.will_change} onClick={apply}>
@@ -2561,7 +2561,7 @@ function UseReviewDialog({ ctx, account, onClose }: { ctx: Ctx; account: { accou
       </button>
       {history.filter((h) => !h.undone_at).length > 0 && (
         <>
-          <h3 className="sub">Earlier reviews</h3>
+          <h3 className="sub">Earlier Reviews</h3>
           {history.filter((h) => !h.undone_at).map((h) => (
             <div key={h.id} className="line">
               <span>{shortDate(h.date_from)} to {shortDate(h.date_to)} · {USE_LABEL[h.target]}<small>{h.rows_changed} changed · {syncedAt(h.applied_at)}</small></span>
@@ -2594,8 +2594,8 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
 
   const status = (() => {
     switch (update.state) {
-      case 'checking': return 'Checking for updates…';
-      case 'none': return 'Up to date';
+      case 'checking': return 'Checking for Updates…';
+      case 'none': return 'Up to Date';
       case 'updated': return `Updated to ${update.version}`;
       case 'available': return `Version ${update.version} is available`;
       case 'error': return `Couldn’t check for updates: ${update.message}`;
@@ -2610,19 +2610,19 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
       {prefs && (
         <label className="check">
           <input type="checkbox" checked={prefs.checkUpdatesOnLaunch} onChange={async (e) => setPrefs(await fx.setPrefs({ checkUpdatesOnLaunch: e.target.checked }))} />
-          Update on launch
+          Update on Launch
         </label>
       )}
       <div className="flex">
         {update.state === 'available'
           ? <button className="btn primary" onClick={() => fx.installUpdate()}>Update to {update.version}</button>
-          : <button className="btn" onClick={() => fx.checkForUpdate()}>Check for updates</button>}
+          : <button className="btn" onClick={() => fx.checkForUpdate()}>Check for Updates</button>}
         <small>{status}</small>
       </div>
-      <small>Current version: {version}</small>
+      <small>Current Version: {version}</small>
       {confirmed.length > 0 && (
         <>
-          <h3 className="sub">Confirmed duplicates</h3>
+          <h3 className="sub">Confirmed Duplicates</h3>
           {confirmed.map((r) => (
             <button
               key={r.transaction_id}
@@ -2643,12 +2643,12 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
       ) : server.configured ? (
         <div className="flex">
           <small>{server.serverUrl}</small>
-          <button className="btn" onClick={() => setChangingServer(true)}>Change server</button>
+          <button className="btn" onClick={() => setChangingServer(true)}>Change Server</button>
         </div>
       ) : (
         <div className="flex">
-          <button className="btn" onClick={() => ctx.needServer(() => fx.setupStatus().then(setServer))}>Set up server</button>
-          <small>Not set up</small>
+          <button className="btn" onClick={() => ctx.needServer(() => fx.setupStatus().then(setServer))}>Set Up Server</button>
+          <small>Not Set Up</small>
         </div>
       )}
       <h3 className="sub">Backup</h3>
@@ -2679,7 +2679,7 @@ function BackupDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       const path = await fx.saveBackup(password);
       if (path) {
         onClose();
-        ctx.toast('Backup saved');
+        ctx.toast('Backup Saved');
       }
     } catch (err) {
       setError(errorText(err));

@@ -262,6 +262,6 @@ test('Control: the shared iPhone preparation path runs twice on a v4 fixture wit
   s.close();
   closed = true;
   const after = readLedger(dir);
-  assert.equal(after.version, 8, 'ledger version 8 since 2A.1 continuity (7 since profiles)');
+  assert.equal(after.version, 9, 'ledger version 9 since title-case category names (8 since 2A.1 continuity)');
   assert.deepEqual(after.txns, before.txns);
 });

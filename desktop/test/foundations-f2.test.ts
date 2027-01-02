@@ -219,9 +219,9 @@ test('F2: History says why an interval is unknown, with years, and a statement c
   await evidence(db, [['ok', '2026-06-01', null, 'c1', 'INITIAL_UPDATE_COMPLETE'], ['ok', '2026-12-31', 'c1', 'c2', 'INITIAL_UPDATE_COMPLETE']]);
   const items = (await L.historyItems(db)).filter((h) => h.ledger_account_id === chk);
   assert.deepEqual(items.map(historyItemText), [
-    'Before the bank’s history window · Up to May 31, 2024',
-    'Before the first transaction received · Jun 1, 2024 to Mar 4, 2026',
-    'Bank history download not finished · Mar 5, 2026 to Dec 31, 2026',
+    'Before the Bank’s History Window · Up to May 31, 2024',
+    'Before the First Transaction Received · Jun 1, 2024 to Mar 4, 2026',
+    'Bank History Download Not Finished · Mar 5, 2026 to Dec 31, 2026',
   ]);
   const r = await L.checkStatement(db, { ledger_account_id: chk, from: '2026-09-01', to: '2026-09-30', opening_cents: 0, closing_cents: 0, money_in_cents: 123456, money_out_cents: 4000 }, NOW);
   assert.ok(!r.matched);

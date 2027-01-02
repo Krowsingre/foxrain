@@ -21,7 +21,7 @@ import { MIGRATIONS } from '../src/main/migrations';
 const phone = makeBackupCrypto((n) => new Uint8Array(randomBytes(n)));
 // Tests use a cheaper scrypt; the format stores the cost, and one test uses the real one.
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
-const V = 8;
+const V = 9;
 
 function wrap(s: Database.Database): L.LedgerDb {
   return {
@@ -90,7 +90,7 @@ async function rich(db: L.LedgerDb) {
   await L.syncAll(db, bank());
   const cats = await L.categories(db);
   const id = (n: string) => cats.find((c) => c.name === n)!.id;
-  await L.setCategory(db, 'inc', id('Sales / revenue'));
+  await L.setCategory(db, 'inc', id('Sales / Revenue'));
   await L.setNote(db, 'inc', 'Invoice 14 — paid');
   await L.addRule(db, 'paper', id('Supplies'));
   await L.setUse(db, 'pap', 'business');

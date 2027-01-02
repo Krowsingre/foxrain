@@ -132,7 +132,7 @@ test('report CSV holds exactly the profit and loss rows and totals match to the 
     tx('pen', { amount: 3, name: 'Pend', merchant_name: 'Pend', pending: true }),
     tx('unc', { amount: 11, name: 'Mystery', merchant_name: 'Mystery' }),
   ] } }), 'i1');
-  await L.setCategory(db, 'inc', await catId(db, 'Sales / revenue'));
+  await L.setCategory(db, 'inc', await catId(db, 'Sales / Revenue'));
   await L.setCategory(db, 'exp', await catId(db, 'Travel'));
   await L.setCategory(db, 'per', await catId(db, 'Meals'));
   await L.setBusiness(db, 'per', false);
@@ -180,6 +180,6 @@ test('an older database upgrades in place', async () => {
 test('an unfinished custom range is invalid instead of crashing', async () => {
   const { periodFor } = await import('../../shared/format');
   const p = periodFor('custom', ['', '2026-12-31']);
-  assert.equal(p.label, 'Custom range');
+  assert.equal(p.label, 'Custom Range');
   assert.ok(p.from > p.to);
 });

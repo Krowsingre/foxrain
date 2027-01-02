@@ -203,7 +203,7 @@ test('1B.2: A matches B and C: both listed as ambiguous; reject A–B and A–C 
   await L.decideTransfer(db, ab, 'reject');
   assert.equal((await L.transferLinks(db, await master(db))).find((x) => x.id === ac)!.ambiguous, false);
   await L.decideTransfer(db, ac, 'confirm');
-  const t = await catId(db, 'Transfer between accounts');
+  const t = await catId(db, 'Transfer between Accounts');
   assert.deepEqual(await row(db, 'A').then((r) => [r!.category_id, r!.category_source]), [t, 'transfer']);
   assert.deepEqual(await row(db, 'C').then((r) => [r!.category_id, r!.category_source]), [t, 'transfer']);
   // A can't be in two confirmed pairs (the rejected A–B can't be confirmed now).
@@ -232,8 +232,8 @@ test('1B.2: the first audit’s $500 contractor payment and $500 client deposit 
   await L.syncAll(db, bank({ i1: { accounts: accounts.i1, added: [
     tx('pay', { amount: 500, name: 'Contractor Joe' }), tx('dep', { account_id: 'sav', amount: -500, name: 'Client deposit', date: '2026-12-12' }),
   ] } }));
-  await L.setCategory(db, 'pay', await catId(db, 'Contract labor'));
-  await L.setCategory(db, 'dep', await catId(db, 'Sales / revenue'));
+  await L.setCategory(db, 'pay', await catId(db, 'Contract Labor'));
+  await L.setCategory(db, 'dep', await catId(db, 'Sales / Revenue'));
   assert.deepEqual(await links(db), []);
   const p = await pnl(db);
   assert.equal(p.income_cents, 50000);
@@ -250,8 +250,8 @@ test('1B.2: a card payment is suggested; after confirming, gross income and gros
     i2: { accounts: accounts.i2, added: [tx('cr', { account_id: 'card', amount: -300, name: 'PAYMENT THANK YOU', date: '2026-12-11' })] },
   }));
   // Say a rule had put both sides in counted categories.
-  await db.run("UPDATE transactions SET category_id = ?, category_source = 'rule' WHERE transaction_id = 'cp'", await catId(db, 'Other expense'));
-  await db.run("UPDATE transactions SET category_id = ?, category_source = 'rule' WHERE transaction_id = 'cr'", await catId(db, 'Other income'));
+  await db.run("UPDATE transactions SET category_id = ?, category_source = 'rule' WHERE transaction_id = 'cp'", await catId(db, 'Other Expense'));
+  await db.run("UPDATE transactions SET category_id = ?, category_source = 'rule' WHERE transaction_id = 'cr'", await catId(db, 'Other Income'));
   const [l] = await L.transferLinks(db, await master(db));
   assert.deepEqual([l.out.transaction_id, l.in?.transaction_id, l.ambiguous], ['cp', 'cr', false]);
   assert.match(l.evidence ?? '', /bank_says_transfer/);
@@ -351,12 +351,12 @@ test('1B.3: a refund in the next month reduces that month’s expenses, and says
 test('1B.3: a merchant you also earn from is flagged, not suggested; a refund sitting in an income category is flagged', async () => {
   const { db, close } = await books();
   await shop(db, [shopTx('buy', 20), tx('earn', { amount: -300, merchant_name: 'Shop', name: 'Shop payout' })]);
-  await L.setCategory(db, 'earn', await catId(db, 'Sales / revenue'));
+  await L.setCategory(db, 'earn', await catId(db, 'Sales / Revenue'));
   await L.syncAll(db, bank({ i1: { accounts: [acct('chk')], added: [shopTx('ref', -20, '2026-12-15')] } }));
   assert.deepEqual((await refunds(db)).map((x) => [x.refund_id, x.status, x.reason]), [['ref', 'needs_review', 'income_merchant']]);
   // No purchase at all, but the refund is in an income category.
   await L.syncAll(db, bank({ i1: { accounts: [acct('chk')], added: [tx('odd', { amount: -9, merchant_name: 'Other', name: 'OTHER REFUND' })] } }));
-  await db.run("UPDATE transactions SET category_id = ?, category_source = 'plaid' WHERE transaction_id = 'odd'", await catId(db, 'Other income'));
+  await db.run("UPDATE transactions SET category_id = ?, category_source = 'plaid' WHERE transaction_id = 'odd'", await catId(db, 'Other Income'));
   await L.findRefunds(db);
   assert.deepEqual((await refunds(db)).find((x) => x.refund_id === 'odd')!.reason, 'income_category');
   close();
@@ -390,8 +390,8 @@ test('1B.4: each open kind appears once with its income and expense amounts; a c
   assert.equal(p.excluded.foreign_currency, 1);
   const csv = (await L.reportCsv(db, await master(db), ...DEC, NOW)).csv;
   assert.match(csv, /"Open: Uncategorized \(1\) expenses, USD only","10.00"/);
-  assert.match(csv, /"Open: Currency not checked \(1\) expenses, USD only","0.00"/);
-  assert.match(csv, /"Open: Currency not checked in another or unchecked currency, not added","1"/);
+  assert.match(csv, /"Open: Currency Not Checked \(1\) expenses, USD only","0.00"/);
+  assert.match(csv, /"Open: Currency Not Checked in another or unchecked currency, not added","1"/);
   assert.match(csv, /"currency_foreign"/);
   assert.match(csv, /"EUR","confirmed_foreign"/);
   const clean = await pnl(db, '2026-10-01', '2026-10-31');
@@ -526,10 +526,10 @@ test('1B done-when: a month with a refund, a card payment, an equal-amount non-t
     ] },
   }));
   const cat = async (id: string, name: string) => L.setCategory(db, id, await catId(db, name));
-  await cat('client', 'Sales / revenue');
+  await cat('client', 'Sales / Revenue');
   await cat('buy', 'Supplies');
-  await cat('joe', 'Contract labor');
-  await cat('deposit', 'Sales / revenue');
+  await cat('joe', 'Contract Labor');
+  await cat('deposit', 'Sales / Revenue');
   await cat('hotel', 'Travel');
   await cat('grocer', 'Supplies');
   await L.setUse(db, 'grocer', 'personal'); // a personal purchase on the Ask card
@@ -569,7 +569,7 @@ test('PR 22 review: confirming a transfer twice keeps the original categories fo
   await L.syncAll(db, bank({ i1: { accounts: accounts.i1, added: [
     tx('o1', { amount: 75, name: 'Transfer to Savings 2222' }), tx('i1x', { account_id: 'sav', amount: -75, name: 'Transfer from Checking' }),
   ] } }));
-  const other = await catId(db, 'Other expense');
+  const other = await catId(db, 'Other Expense');
   await db.run("UPDATE transactions SET category_id = ?, category_source = 'rule' WHERE transaction_id = 'o1'", other);
   const [l] = await L.transferLinks(db, await master(db));
   await L.decideTransfer(db, l.id, 'confirm');

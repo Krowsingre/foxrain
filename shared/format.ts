@@ -1,7 +1,7 @@
 // Formatting, colors, icon paths and chart math shared by the Windows and iPhone
 // apps. Matches design/approved (Krowsingre Publishing). No UI framework code here.
 import type { AccountUse, BalanceRecord, Category, Flexibility, CategoryKind, CurrencyState, DayTotals, DuplicateAction, FlowType, HistoryItem, Pnl, ProfileBalance, TxnRow, Use } from './ledger';
-import { OPEN_LABELS, categoryFits } from './ledger';
+import { OPEN_LABELS, categoryFits, starterName } from './ledger';
 
 export const ICON_PATHS = {
   ledger: 'M4 4h16v16H4zM4 9h16M9 9v11M12 13h5m-5 3h5',
@@ -46,9 +46,9 @@ export function transferNote(l: { status: string; out: { origin: string }; in: {
   if (!l.in) return 'The other side is no longer in your books. Only this side is left.';
   if (l.status === 'needs_review') {
     const manual = [l.out.origin, l.in.origin].filter((o) => o === 'manual').length;
-    return manual === 2 ? 'Changed since you entered it' : manual === 0 ? 'Changed by the bank' : 'Changed since you confirmed it';
+    return manual === 2 ? 'Changed Since You Entered It' : manual === 0 ? 'Changed by the Bank' : 'Changed Since You Confirmed It';
   }
-  return l.ambiguous ? 'More than one match' : '';
+  return l.ambiguous ? 'More Than One Match' : '';
 }
 
 /** A transaction amount as money in (+) or out (−). Plaid amounts are positive for money out. */
@@ -59,7 +59,7 @@ export const signed = (amount_cents: number, currency?: string | null) => {
 /** A cash flow figure (money in is positive): + for in, − for out. */
 export const flowSigned = (cents: number) => signed(-cents);
 /** Cash change, or why a profile with a shared account has none (P2). */
-export const cashChangeText = (cents: number | null) => (cents == null ? 'Includes a shared account' : flowSigned(cents));
+export const cashChangeText = (cents: number | null) => (cents == null ? 'Includes a Shared Account' : flowSigned(cents));
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const parse = (iso: string) => {
@@ -100,25 +100,25 @@ const TILE_COLORS = ['#6458d8', '#cd4337', '#a47748', '#a4427c', '#315c54', '#2e
 export const tileColor = (name: string) => TILE_COLORS[hash(name.toLowerCase()) % TILE_COLORS.length];
 
 const CATEGORY_COLORS: Record<string, string> = {
-  'Sales / revenue': '#3d8a76',
-  'Other income': '#218577',
-  'Software & subscriptions': '#8881bd',
+  'Sales / Revenue': '#3d8a76',
+  'Other Income': '#218577',
+  'Software & Subscriptions': '#8881bd',
   Supplies: '#638ab5',
   Meals: '#c47d53',
   Travel: '#9a8241',
-  'Office expense': '#668c99',
+  'Office Expense': '#668c99',
   Advertising: '#ba6983',
-  'Transfer between accounts': '#929594',
-  'Credit card payment': '#929594',
+  'Transfer between Accounts': '#929594',
+  'Credit Card Payment': '#929594',
 };
 const OTHER_COLORS = ['#6f8f6a', '#b07a4f', '#5f7fa8', '#9b6b9e', '#a08a3e', '#5d8f8a', '#b0655e'];
 export const categoryColor = (c: Pick<Category, 'name' | 'kind'>) =>
-  CATEGORY_COLORS[c.name] ?? (c.kind === 'transfer' ? '#929594' : OTHER_COLORS[hash(c.name) % OTHER_COLORS.length]);
+  CATEGORY_COLORS[starterName(c.name)] ?? (c.kind === 'transfer' ? '#929594' : OTHER_COLORS[hash(c.name) % OTHER_COLORS.length]);
 
-export const KIND_LABEL: Record<CategoryKind, string> = { income: 'Income', expense: 'Expenses', transfer: 'Not income or expense' };
+export const KIND_LABEL: Record<CategoryKind, string> = { income: 'Income', expense: 'Expenses', transfer: 'Not Income or Expense' };
 
 /** Where a category came from, as shown under the category picker. */
-export const SOURCE_LABEL: Record<string, string> = { you: 'Set by you', rule: 'Set by a rule', plaid: 'Set by auto sort' };
+export const SOURCE_LABEL: Record<string, string> = { you: 'Set by You', rule: 'Set by a Rule', plaid: 'Set by Auto Sort' };
 
 export type Period = { id: string; label: string; from: string; to: string };
 
@@ -134,10 +134,10 @@ export function periodFor(id: string, custom: [string, string] = ['', '']): Peri
   if (id === 'custom') {
     const ok = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
     // An unfinished range is invalid (from after to), so nothing is queried until both dates are set.
-    if (!ok(custom[0]) || !ok(custom[1])) return { id, label: 'Custom range', from: '9999-12-31', to: '0000-01-01' };
+    if (!ok(custom[0]) || !ok(custom[1])) return { id, label: 'Custom Range', from: '9999-12-31', to: '0000-01-01' };
     return { id, label: `${shortDate(custom[0], true)} to ${shortDate(custom[1], true)}`, from: custom[0], to: custom[1] };
   }
-  return { id: 'all', label: 'All time', from: '1900-01-01', to: '2999-12-31' };
+  return { id: 'all', label: 'All Time', from: '1900-01-01', to: '2999-12-31' };
 }
 
 /** Running-total polyline points for a 120x44 sparkline, or null when there is too little data. */
@@ -174,21 +174,21 @@ export function duplicateView(row: Pick<TxnRow, 'duplicate_status' | 'decision_s
   switch (row.duplicate_status) {
     case 'possible':
       return {
-        badge: 'Possible duplicate',
+        badge: 'Possible Duplicate',
         text: 'This looks like a copy of another charge. It stays out of profit and loss until you decide.',
         actions: [
-          { label: 'Keep both charges', action: 'keep', done: 'Both charges included' },
-          { label: 'Confirm duplicate', action: 'confirm', done: 'Duplicate excluded' },
+          { label: 'Keep Both Charges', action: 'keep', done: 'Both Charges Included' },
+          { label: 'Confirm Duplicate', action: 'confirm', done: 'Duplicate Excluded' },
         ],
       };
     case 'confirmed_copy':
       return row.decision_state === 'needs_review'
         ? {
-          badge: 'Check again',
+          badge: 'Check Again',
           text: 'This changed since you decided. Check again?',
           actions: [
-            { label: 'Confirm duplicate', action: 'confirm', done: 'Duplicate excluded' },
-            { label: 'Keep both charges', action: 'keep', done: 'Both charges included' },
+            { label: 'Confirm Duplicate', action: 'confirm', done: 'Duplicate Excluded' },
+            { label: 'Keep Both Charges', action: 'keep', done: 'Both Charges Included' },
             { label: 'Back to Review', action: 'reopen', done: 'Back in Review' },
           ],
         }
@@ -197,16 +197,16 @@ export function duplicateView(row: Pick<TxnRow, 'duplicate_status' | 'decision_s
           text: 'You confirmed this is a copy. It stays out of profit and loss.',
           actions: [
             { label: 'Back to Review', action: 'reopen', done: 'Back in Review' },
-            { label: 'Keep both charges', action: 'keep', done: 'Both charges included' },
+            { label: 'Keep Both Charges', action: 'keep', done: 'Both Charges Included' },
           ],
         };
     case 'orphaned':
       return {
-        badge: 'Check duplicate',
+        badge: 'Check Duplicate',
         text: 'The transaction you kept was removed by the bank. Count this one instead?',
         actions: [
-          { label: 'Count this one', action: 'keep', done: 'Counted' },
-          { label: 'Keep excluded', action: 'exclude', done: 'Kept excluded' },
+          { label: 'Count This One', action: 'keep', done: 'Counted' },
+          { label: 'Keep Excluded', action: 'exclude', done: 'Kept Excluded' },
         ],
       };
     default:
@@ -232,7 +232,7 @@ export function provisionalLines(p: Pnl): string[] {
 
 // ---- Phase 1B labels, shared by both apps -------------------------------------------------
 
-export const USE_LABEL: Record<Use, string> = { business: 'Business', personal: 'Personal', undecided: 'Needs a decision' };
+export const USE_LABEL: Record<Use, string> = { business: 'Business', personal: 'Personal', undecided: 'Needs a Decision' };
 export const ACCOUNT_USE_LABEL: Record<AccountUse, string> = { business: 'Business', personal: 'Personal', ask: 'Ask' };
 
 export function currencyStateLabel(state: CurrencyState, code: string | null): string {
@@ -240,8 +240,8 @@ export function currencyStateLabel(state: CurrencyState, code: string | null): s
     case 'confirmed_usd': return 'USD';
     case 'confirmed_foreign': return `${code ?? 'Other'} (not counted)`;
     case 'unknown': return 'Unknown';
-    case 'backfill_failed': return 'Check failed, retried next sync';
-    default: return 'Waiting for the next sync';
+    case 'backfill_failed': return 'Check Failed, Retried Next Sync';
+    default: return 'Waiting for the Next Sync';
   }
 }
 
@@ -274,9 +274,9 @@ export function typeFits(t: FlowType, row: TxnRow) {
 }
 
 /** F4: flexibility of a personal spending category, as shown. */
-export const FLEXIBILITY_LABEL: Record<Flexibility, string> = { fixed: 'Fixed', needed: 'Needed but flexible', optional: 'Optional', irregular: 'Irregular' };
+export const FLEXIBILITY_LABEL: Record<Flexibility, string> = { fixed: 'Fixed', needed: 'Needed but Flexible', optional: 'Optional', irregular: 'Irregular' };
 /** The order categories are grouped in on the Rules page and in pickers. */
-export const CATEGORY_GROUPS = ['Business income', 'Business expenses', 'Personal income', 'Personal expenses', KIND_LABEL.transfer];
+export const CATEGORY_GROUPS = ['Business Income', 'Business Expenses', 'Personal Income', 'Personal Expenses', KIND_LABEL.transfer];
 
 /** F4: the line Review shows on a row whose category is of the other use. Null when it fits. */
 export function scopeQuestionText(row: Pick<TxnRow, 'scope_question' | 'use'>): string | null {
@@ -287,7 +287,7 @@ export function scopeQuestionText(row: Pick<TxnRow, 'scope_question' | 'use'>): 
 /** F4: a category's group in pickers: its use and kind. */
 export function categoryGroup(c: Pick<Category, 'scope' | 'kind'>): string {
   if (c.kind === 'transfer') return KIND_LABEL.transfer;
-  return `${c.scope === 'personal' ? 'Personal' : 'Business'} ${c.kind === 'income' ? 'income' : 'expenses'}`;
+  return `${c.scope === 'personal' ? 'Personal' : 'Business'} ${c.kind === 'income' ? 'Income' : 'Expenses'}`;
 }
 /**
  * F4: the categories a picker offers, in order: not archived, and, when a use is given, only those
@@ -304,7 +304,7 @@ export function categoryChoices(cats: Category[], use?: Use, current?: number | 
 export function balanceLine(b: BalanceRecord | null): string | null {
   if (!b) return null;
   const code = b.currency_code ?? 'USD';
-  const parts = [b.current_cents == null ? 'Balance not given' : `Balance ${money(b.current_cents, code)}`];
+  const parts = [b.current_cents == null ? 'Balance Not Given' : `Balance ${money(b.current_cents, code)}`];
   if (b.available_cents != null) parts.push(`Available ${money(b.available_cents, code)}`);
   parts.push(b.source_as_of ? `as of ${shortDate(b.source_as_of.slice(0, 10))}` : 'Bank didn’t say how current this is');
   return parts.join(' · ');
@@ -312,16 +312,16 @@ export function balanceLine(b: BalanceRecord | null): string | null {
 
 /** F2: a history interval's plain label. */
 export const HISTORY_STATE_LABEL: Record<'provider_limited' | 'unknown_start' | 'gap' | 'invalidated', string> = {
-  provider_limited: 'Before the bank’s history window',
-  unknown_start: 'Before the first transaction received',
-  gap: 'Sync missed',
-  invalidated: 'Checked statement changed',
+  provider_limited: 'Before the Bank’s History Window',
+  unknown_start: 'Before the First Transaction Received',
+  gap: 'Sync Missed',
+  invalidated: 'Checked Statement Changed',
 };
 
 /** F2: a History row's label: why the interval isn't known, and its dates with years. */
 export function historyItemText(h: HistoryItem): string {
-  const label = h.reason === 'download_not_finished' ? 'Bank history download not finished'
-    : h.reason === 'entered_by_hand' ? 'Entered by hand' : HISTORY_STATE_LABEL[h.state];
+  const label = h.reason === 'download_not_finished' ? 'Bank History Download Not Finished'
+    : h.reason === 'entered_by_hand' ? 'Entered by Hand' : HISTORY_STATE_LABEL[h.state];
   return `${label} · ${h.from_date ? `${shortDate(h.from_date, true)} to ${shortDate(h.to_date, true)}` : `Up to ${shortDate(h.to_date, true)}`}`;
 }
 
@@ -339,7 +339,7 @@ export function incompleteRuns(months: string[]): string[] {
 
 export function incompleteHistoryLine(p: Pnl): string | null {
   if (!p.incomplete_months.length) return null;
-  return `History incomplete: ${incompleteRuns(p.incomplete_months).join(', ')}`;
+  return `History Incomplete: ${incompleteRuns(p.incomplete_months).join(', ')}`;
 }
 
 /** The History tile (P4): short, however long the period. */
@@ -351,7 +351,7 @@ export function historyTileText(p: Pnl): string {
 
 /** Where a transaction's type came from (F1). */
 export const FLOW_SOURCE_LABEL: Record<string, string> = {
-  you: 'Set by you', pairing: 'From a confirmed pair', legacy: 'From before 0.12', rule: 'From the category',
+  you: 'Set by You', pairing: 'From a Confirmed Pair', legacy: 'From before 0.12', rule: 'From the Category',
 };
 
 /** The figures an earlier version reported, while a period still has unchecked currency (1B.5). */
@@ -365,7 +365,7 @@ export function referenceLine(p: Pnl): string | null {
 }
 
 /** Where a transaction's Business or Personal came from. */
-export const USE_SOURCE_LABEL: Record<string, string> = { you: 'Set by you', account: 'Account default', legacy: 'From before 0.10', none: 'Not set' };
+export const USE_SOURCE_LABEL: Record<string, string> = { you: 'Set by You', account: 'Account Default', legacy: 'From before 0.10', none: 'Not Set' };
 
 /** Manual account kinds (1C). */
 export const MANUAL_KIND_LABEL: Record<'cash' | 'bank' | 'card', string> = { cash: 'Cash', bank: 'Bank', card: 'Card' };
@@ -398,8 +398,8 @@ export function headlineFor(prefs: Record<string, string>, template: 'business' 
   return template === 'business' ? 'pnl' : 'cash';
 }
 
-export const CASH_TILES = [['surplus', 'Operating surplus'], ['income', 'Earned income'], ['spending', 'Spending'], ['balance', 'Balance'], ['coverage', 'History']] as const;
-export const PNL_TILES = [['net', 'Business net profit'], ['income', 'Business income'], ['expenses', 'Business expenses']] as const;
+export const CASH_TILES = [['surplus', 'Operating Surplus'], ['income', 'Earned Income'], ['spending', 'Spending'], ['balance', 'Balance'], ['coverage', 'History']] as const;
+export const PNL_TILES = [['net', 'Business Net Profit'], ['income', 'Business Income'], ['expenses', 'Business Expenses']] as const;
 
 /** The dashboard tiles the profile chose, in their fixed order; all of them until it chooses. */
 export function pickTiles<T extends readonly (readonly [string, string])[]>(prefs: Record<string, string>, all: T): T[number][] {
@@ -411,8 +411,8 @@ export function pickTiles<T extends readonly (readonly [string, string])[]>(pref
 export function balanceText(b: ProfileBalance | null): string {
   if (!b) return '';
   if (b.reason === 'shared_account') return 'Includes a shared account. No combined balance.';
-  if (b.reason === 'empty') return 'No accounts';
-  if (b.reason === 'no_eligible_balance' || b.cents == null) return 'No balance from the bank';
+  if (b.reason === 'empty') return 'No Accounts';
+  if (b.reason === 'no_eligible_balance' || b.cents == null) return 'No Balance from the Bank';
   return money(b.cents);
 }
 
