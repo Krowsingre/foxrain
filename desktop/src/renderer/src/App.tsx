@@ -1058,7 +1058,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
                 ['all', 'All', n], ['uncategorized', 'Uncategorized', ctx.review.uncategorized], ['duplicates', 'Duplicates', ctx.review.duplicates],
                 ['decision', 'Needs a decision', ctx.review.decision], ['transfers', 'Transfers', ctx.review.transfers],
                 ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency], ['type', 'Type', ctx.review.type], ['scope', 'Category use', ctx.review.scope], ['history', 'History', history.length],
-                ...(showRestored ? [['restored', 'After restoring', ctx.review.incoming]] as const : []),
+                ...(showRestored ? [['restored', 'After Restoring', ctx.review.incoming]] as const : []),
               ] as const).map(([v, label, count]) => (
                 <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
                   {label}
@@ -1191,7 +1191,7 @@ function RestoredList({ ctx, notReturned }: { ctx: Ctx; notReturned: NotReturned
                     Yes: {c.merchant ?? c.description ?? 'Transaction'} · {shortDate(c.date)}
                   </button>
                 ))}
-                <button className="btn" onClick={() => decide(r, { kind: 'new' })}>No, it’s new</button>
+                <button className="btn" onClick={() => decide(r, { kind: 'new' })}>No, It’s New</button>
               </div>
             </div>
           ))}
@@ -1199,7 +1199,7 @@ function RestoredList({ ctx, notReturned }: { ctx: Ctx; notReturned: NotReturned
       )}
       {notReturned.length > 0 && (
         <>
-          <h3 className="sub">Not sent again by the bank</h3>
+          <h3 className="sub">Not Sent Again by the Bank</h3>
           <p className="quiet">{NOT_RETURNED_NOTE}</p>
           <div className="box">
             {notReturned.map((r) => (
@@ -1208,7 +1208,7 @@ function RestoredList({ ctx, notReturned }: { ctx: Ctx; notReturned: NotReturned
               </div>
             ))}
           </div>
-          <button className="btn" onClick={async () => { await fx.hideNotReturned(); await ctx.refresh(); }}>Hide this list</button>
+          <button className="btn" onClick={async () => { await fx.hideNotReturned(); await ctx.refresh(); }}>Hide This List</button>
         </>
       )}
     </>
@@ -2653,8 +2653,8 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
       )}
       <h3 className="sub">Backup</h3>
       <div className="flex">
-        <button className="btn" onClick={() => setBackingUp(true)}>Back up books</button>
-        <button className="btn" onClick={() => setRestoring(true)}>Restore from backup</button>
+        <button className="btn" onClick={() => setBackingUp(true)}>Back Up Books</button>
+        <button className="btn" onClick={() => setRestoring(true)}>Restore from Backup</button>
       </div>
       {backingUp && <BackupDialog ctx={ctx} onClose={() => setBackingUp(false)} />}
       {restoring && <RestoreDialog onClose={() => setRestoring(false)} />}
@@ -2688,19 +2688,19 @@ function BackupDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
     }
   };
   return (
-    <Dialog title="Back up books" onClose={onClose}>
+    <Dialog title="Back Up Books" onClose={onClose}>
       <form className="setup-form" onSubmit={save}>
         <label>
-          Backup password
+          Backup Password
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />
         </label>
         <label>
-          Confirm password
+          Confirm Password
           <input type="password" value={again} onChange={(e) => setAgain(e.target.value)} required />
         </label>
         <small>{LOST_PASSWORD_NOTE}</small>
         {error && <p className="error">{error}</p>}
-        <button className="btn primary wide" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Choose where to save'}</button>
+        <button className="btn primary wide" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Choose Where to Save'}</button>
       </form>
     </Dialog>
   );
@@ -2757,27 +2757,27 @@ function RestoreDialog({ onClose }: { onClose: () => void }) {
     ['Accounts', (x) => String(x.accounts)],
     ['Transactions', (x) => String(x.transactions)],
     ['Rules', (x) => String(x.rules)],
-    ['Last change', (x) => (x.last_change ? when(x.last_change) : 'None')],
+    ['Last Change', (x) => (x.last_change ? when(x.last_change) : 'None')],
   ];
   return (
-    <Dialog title="Restore from backup" onClose={close} wide={!!preview}>
+    <Dialog title="Restore from Backup" onClose={close} wide={!!preview}>
       <div className="flex">
-        <button className="btn" onClick={choose} disabled={!!busy}>{name ? 'Choose another file' : 'Choose backup file'}</button>
+        <button className="btn" onClick={choose} disabled={!!busy}>{name ? 'Choose Another File' : 'Choose Backup File'}</button>
         {name && <small>{name}</small>}
       </div>
       {name && !preview && (
         <form className="setup-form" onSubmit={open}>
           <label>
-            Backup password
+            Backup Password
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />
           </label>
-          <button className="btn primary wide" type="submit" disabled={!!busy}>{busy ?? 'Open backup'}</button>
+          <button className="btn primary wide" type="submit" disabled={!!busy}>{busy ?? 'Open Backup'}</button>
         </form>
       )}
       {preview && (
         <>
           <table className="restore-compare">
-            <thead><tr><th /><th>Backup</th><th>These books</th></tr></thead>
+            <thead><tr><th /><th>Backup</th><th>These Books</th></tr></thead>
             <tbody>
               <tr><td>Made</td><td>{when(preview.backup.created_at)} · Foxrain {preview.backup.app_version}</td><td /></tr>
               {rows.map(([label, f]) => <tr key={label}><td>{label}</td><td>{f(preview.backup)}</td><td>{f(preview.current)}</td></tr>)}
