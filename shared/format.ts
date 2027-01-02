@@ -426,7 +426,7 @@ export const ruleAlsoText = (n: number) => `Also fills ${n} other uncategorized 
 // ---- 2A.1 and 2B.1 labels, shared by both apps ----------------------------------------------
 
 /** The question on a row the bank sent again after a restore that isn't matched (2A.1). */
-export const INCOMING_QUESTION = 'New after restoring. Is this already in your books?';
+export const INCOMING_QUESTION = 'New after reconnecting. Is this already in your books?';
 export const NOT_RETURNED_NOTE = 'The bank didn’t send these again after the restore. They stay counted.';
 /** Shown where the backup password is set (2B.1). */
 export const LOST_PASSWORD_NOTE = 'There’s no way to recover a lost backup password. Keep it in a password manager. Your books on this device aren’t affected.';
