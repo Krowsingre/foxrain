@@ -696,6 +696,35 @@ function copyDurably(o: Options, from: string, to: string, ctx: { dir: string; l
   }
 }
 
+/**
+ * Puts back the safety copy this upgrade made, when a check that runs after the upgrade (the
+ * profiles upgrade's Master check) fails. Uses the same staged, resumable restore as a failed
+ * upgrade: the marker is written first, so a crash part way through finishes on the next open.
+ * The live ledger must be closed.
+ */
+export function restoreLatestSnapshot(o: Options, from: number, to: number, reason: string): OpenResult {
+  const ledger = join(o.dir, o.file ?? 'foxrain.db');
+  const snapshot = snapshotFiles(o).at(-1);
+  if (!snapshot) return { status: 'read-only', db: safeOpenReadOnly(ledger, o.key), message: MESSAGES.unconfirmed };
+  let snap: Sqlite | null = null;
+  let m: Manifest;
+  try {
+    snap = open(snapshot, o.key, true);
+    if (userVersion(snap) !== from) return { status: 'read-only', db: safeOpenReadOnly(ledger, o.key), message: MESSAGES.unconfirmed };
+    m = manifest(snap);
+  } catch {
+    return { status: 'read-only', db: safeOpenReadOnly(ledger, o.key), message: MESSAGES.unconfirmed };
+  } finally {
+    snap?.close();
+  }
+  const marker: Marker = {
+    from, to, snapshot, stage: 'restore_staging', startedAt: new Date().toISOString(),
+    manifest: m, snapshotSha256: sha256File(snapshot), reason,
+  };
+  writeMarker(o, marker, ledger);
+  return restore(o, ledger, marker);
+}
+
 export const _test = { snapshotFiles, basename };
 
 // ---- write gate ---------------------------------------------------------------------------

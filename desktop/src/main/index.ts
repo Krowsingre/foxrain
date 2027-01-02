@@ -12,7 +12,7 @@ import { autoUpdater } from 'electron-updater';
 import * as ledger from '../../../shared/ledger';
 import { MIGRATIONS } from './migrations';
 import { MESSAGES, WriteGate } from './safe-upgrade';
-import { failedMessage, openBooks, type Books, type BooksState } from './ledger-startup';
+import { failedMessage, openBooksChecked, type Books, type BooksState } from './ledger-startup';
 import { checkSetup, readSettings as readServerSettings, serverConfigured as serverSaved } from './server-settings';
 
 const dataDir = () => app.getPath('userData');
@@ -77,7 +77,7 @@ function startLedger() {
   ready = (async () => {
     let books: Books;
     try {
-      books = openBooks({ dir: dataDir(), key: dbKey(), migrations: MIGRATIONS });
+      books = await openBooksChecked({ dir: dataDir(), key: dbKey(), migrations: MIGRATIONS });
     } catch {
       books = { state: 'failed', db: null, message: failedMessage(dataDir()) };
     }

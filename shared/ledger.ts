@@ -4442,3 +4442,24 @@ async function restoreSplit(db: LedgerDb, survivor: number, split: number, choic
   for (const p of touched) await bumpMembership(db, p);
   if (snap) await db.run("UPDATE identity_merge_snapshots SET reversed_at = datetime('now') WHERE id = ?", snap.id);
 }
+
+// ---- P4 migration check --------------------------------------------------------------
+
+/** The whole ledger with no profile: the shape Master has. Used before the profiles upgrade, when no profile exists yet. */
+export const WHOLE_LEDGER: ProfileContext = { profile_id: 0, kind: 'master', name: 'Master', version: 0, members: [] };
+
+/**
+ * P4: every report figure Master must keep through the profiles upgrade, as one string: the
+ * business P&L and cash flow of each month with transactions and of all of them together.
+ * Computed with WHOLE_LEDGER just before the upgrade and with Master after it; the two must match.
+ */
+export async function masterFigures(db: LedgerDb, ctx: ProfileContext, now: Date): Promise<string> {
+  const months = [...await ledgerMonths(db, ctx)].sort();
+  const periods: [string, string][] = months.map((m) => [`${m}-01`, `${m}-31`]);
+  if (months.length) periods.push([`${months[0]}-01`, `${months[months.length - 1]}-31`]);
+  const out: unknown[] = [];
+  for (const [from, to] of periods) {
+    out.push([from, to, await profitAndLoss(db, ctx, from, to, now), await cashFlow(db, ctx, from, to)]);
+  }
+  return JSON.stringify(out);
+}

@@ -44,12 +44,19 @@ The auditor's five tests, unchanged, on the encrypted Windows driver (better-sql
 embre chose "Keep all six" on 2 January 2027, before this review arrived.
 
 - **Difference 4 (previews guarded by the membership version only):** now fixed by finding 1. The token covers the rows and their categories.
-- **Difference 5 (Master's check in tests, not during the upgrade):** left as embre approved it. The review recommends the planned upgrade-time check. That is a change to an approved decision, so it goes to embre.
+- **Difference 5 (Master's check in tests, not during the upgrade):** I first left it as approved and told embre afterwards. embre said: "yes i want it. you should have asked before deciding to leave it out." It is now built (Windows):
+  - `openBooksChecked` in `desktop/src/main/ledger-startup.ts`. Books older than version 7 are upgraded in three protected steps with the same runner: to 6, to 7, then to the latest. Each step has its own snapshot and checks.
+  - Between the first two steps, `masterFigures` (shared/ledger.ts) works out the business P&L and cash flow of every month with transactions and of all months together, using the whole ledger with no profile (`WHOLE_LEDGER`). It keeps them, with the time used for freshness, in `master-check.json`, written durably.
+  - After the step to 7, the same function runs with the real Master. The two strings must be identical.
+  - If they differ, or the check can't run, `restoreLatestSnapshot` (safe-upgrade.ts) puts back the version-6 copy through the runner's staged, resumable restore, and the books open read-only with the usual "put back the copy it made first" notice.
+  - The file stays until the check has run, so a crash between the step to 7 and the check runs it on the next open.
+  - Tests (`master-check.test.ts`, 4 tests): a 0.8.2-era ledger (version 2) passes, with no file left and Master equal to the version-6 copy; a faulty step to 7 that changes one amount is rolled back to version 6, read-only; a crash before the check runs it on the next open; books already at 7 and new books skip it.
+  - **iPhone: not built.** The iPhone has no protected upgrade and no safety copy yet (Phase 0 there waits for its driver check), so it couldn't put anything back. embre is asked whether it should block opening instead, or wait for the iPhone's Phase 0.
 
 ## 4. Tests
 
-- All eight tests in `profiles-independent.test.ts` pass: the auditor's five and three added with the fixes (the shortcut's left-out row, a stale save writing nothing then the new preview saving, and separate risk lines adding up).
-- The whole suite passes: 294 tests on the encrypted driver. Typechecks pass for desktop and app.
+- All eight tests in `profiles-independent.test.ts` and the four in `master-check.test.ts` pass: the auditor's five and three added with the fixes (the shortcut's left-out row, a stale save writing nothing then the new preview saving, and separate risk lines adding up).
+- The whole suite passes: 298 tests on the encrypted driver. Typechecks pass for desktop and app.
 
 ## 5. Walked in the Windows app
 

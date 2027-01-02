@@ -244,6 +244,7 @@ Code: `desktop/src/main/safe-upgrade.ts`, `migrations.ts`, `ledger-startup.ts`.
   - Version 2 adds the starter categories to an empty table.
   - Version 3 (0.9.0, not released) adds account identity, kept duplicate decisions and per-bank freshness. It leaves a note for the first writable open, which rebuilds the duplicate suggestions once before the first report. Your decisions aren't changed.
   - Books saved by a newer Foxrain aren't opened. The notice says to update Foxrain.
+  - **Profiles upgrade check (version 7, desktop 0.13.1 and later):** books older than version 7 are upgraded in protected steps: first to 6, then to 7, then to the latest. Between the first two steps, Foxrain works out every report figure of the whole ledger (the business P&L and cash flow of each month and of all months together) and keeps them in `master-check.json`. After the step to 7, Master must give the same figures to the cent. If it doesn't, the safety copy made by that step is put back and the books open read-only. The file stays until the check has run, so a crash in between runs the check on the next open (Windows only; see iPhone).
 - **If the books can't be opened safely,** a notice says so. It says nothing was deleted and where the books and copies are. The app stays read-only rather than failing.
 - The newest 3 snapshots are kept.
 - Tested by 62 tests on the real encrypted driver, on Linux and Windows CI. They include killing a real process at 12 upgrade points and 11 restore points.
