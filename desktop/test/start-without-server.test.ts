@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import * as L from '../../shared/ledger';
 import { readSettings, serverConfigured } from '../src/main/server-settings';
+import { master, accountsCtx } from './profile-ctx';
 
 function openLedger() {
   const dir = mkdtempSync(join(tmpdir(), 'foxrain-'));
@@ -65,7 +66,7 @@ async function staleBooks() {
 
 test('with no server, Auto sort still runs your rules and says the bank step needs a server', async () => {
   const { db, close } = await staleBooks();
-  const r = await L.autoSort(db, null);
+  const r = await L.autoSort(db, await master(db), null);
   assert.deepEqual(r, { sorted: 1, refresh: 'no-server' });
   assert.equal(L.autoSortText(r), '1 transaction sorted. Bank categories need a server.');
   close();
@@ -73,7 +74,7 @@ test('with no server, Auto sort still runs your rules and says the bank step nee
 
 test('offline, a failed re-download is reported and the local sorting still happens', async () => {
   const { db, close } = await staleBooks();
-  const r = await L.autoSort(db, api([], true).api);
+  const r = await L.autoSort(db, await master(db), api([], true).api);
   assert.deepEqual(r, { sorted: 1, refresh: 'failed', error: 'offline' });
   assert.equal(L.autoSortText(r), '1 transaction sorted. Bank categories couldn’t be downloaded: offline.');
   close();
@@ -82,7 +83,7 @@ test('offline, a failed re-download is reported and the local sorting still happ
 test('with a server, the re-download runs and is reported as done', async () => {
   const { db, close } = await staleBooks();
   const a = api([tx('t1', { personal_finance_category: { primary: 'FOOD_AND_DRINK', detailed: 'FOOD_AND_DRINK_COFFEE' } } as Partial<L.PlaidTransaction>)]);
-  const r = await L.autoSort(db, a.api);
+  const r = await L.autoSort(db, await master(db), a.api);
   assert.equal(a.calls(), 1);
   assert.equal(r.refresh, 'done');
   close();
@@ -91,7 +92,7 @@ test('with a server, the re-download runs and is reported as done', async () => 
 test('no re-download is tried when every bank already has bank categories', async () => {
   const l = openLedger();
   await L.prepareLedger(l.db);
-  const r = await L.autoSort(l.db, null);
+  const r = await L.autoSort(l.db, await master(l.db), null);
   assert.deepEqual(r, { sorted: 0, refresh: 'not-needed' });
   assert.equal(L.autoSortText(r), 'Nothing new to sort');
   l.close();

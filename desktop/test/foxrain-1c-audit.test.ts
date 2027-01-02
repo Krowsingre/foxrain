@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
+import { master, accountsCtx } from './profile-ctx';
 
 function wrap(s: Database.Database): L.LedgerDb {
   return {
@@ -60,7 +61,7 @@ function bank(pages: Record<string, Page>) {
 const catId = async (db: L.LedgerDb, name: string) => (await L.categories(db)).find((c) => c.name === name)!.id;
 const DEC = ['2026-12-01', '2026-12-31'] as const;
 const NOW = new Date();
-const pnl = (db: L.LedgerDb, from: string = DEC[0], to: string = DEC[1]) => L.profitAndLoss(db, from, to, NOW);
+const pnl = async (db: L.LedgerDb, from: string = DEC[0], to: string = DEC[1]) => L.profitAndLoss(db, await master(db), from, to, NOW);
 const row = (db: L.LedgerDb, id: string) => db.get<{ use: string; use_source: string | null; category_id: number | null; category_source: string | null; currency_state: string; currency_code: string | null; currency_source: string | null; currency_confirmed_at: string | null }>(
   'SELECT use, use_source, category_id, category_source, currency_state, currency_code, currency_source, currency_confirmed_at FROM transactions WHERE transaction_id = ?', id);
 
@@ -92,7 +93,7 @@ test('Control: a normal manual transfer and its retry produce one confirmed pair
   const { entry } = await personalPair(db);
   const id = await L.addManualEntry(db, entry);
   assert.equal(await L.addManualEntry(db, entry), id);
-  assert.equal((await L.transferLinks(db, ['confirmed'])).length, 1);
+  assert.equal((await L.transferLinks(db, await master(db), ['confirmed'])).length, 1);
   assert.equal((await L.manualAccounts(db)).reduce((n,a) => n + a.transactions, 0), 2);
 });
 
@@ -110,10 +111,10 @@ for (const side of ['out','in'] as const) {
     t.after(close);
     const { entry } = await personalPair(db);
     await L.addManualEntry(db, entry);
-    const [pair] = await L.transferLinks(db, ['confirmed']);
+    const [pair] = await L.transferLinks(db, await master(db), ['confirmed']);
     await L.deleteManualEntry(db, pair[side]!.transaction_id);
-    assert.equal((await L.transferLinks(db, ['needs_review'])).length, 1);
-    assert.equal((await L.reviewCounts(db, ...DEC)).transfers, 1);
+    assert.equal((await L.transferLinks(db, await master(db), ['needs_review'])).length, 1);
+    assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).transfers, 1);
     assert.equal((await pnl(db)).provisional, true);
   });
 }
@@ -130,7 +131,7 @@ test('C3: an interrupted save followed by a successful retry must leave one conf
   await assert.rejects(L.addManualEntry(interrupted, entry), /interrupted/);
   await L.prepareLedger(db);
   await L.addManualEntry(db, entry);
-  assert.equal((await L.transferLinks(db, ['confirmed'])).length, 1);
+  assert.equal((await L.transferLinks(db, await master(db), ['confirmed'])).length, 1);
   assert.equal((await L.manualAccounts(db)).reduce((n,a) => n + a.transactions, 0), 2);
 });
 
@@ -145,9 +146,9 @@ test('C3: failure during recheck cannot leave unequal amounts confirmed', async 
   } };
   await assert.rejects(L.updateManualEntry(interrupted, id, { ...entry, amount_cents: 3000 }), /recheck failed/);
   await L.prepareLedger(db);
-  const [pair] = await L.transferLinks(db, ['confirmed']);
+  const [pair] = await L.transferLinks(db, await master(db), ['confirmed']);
   if (pair) assert.equal(pair.out.amount_cents + pair.in!.amount_cents, 0);
-  else assert.equal((await L.reviewCounts(db, ...DEC)).transfers, 1);
+  else assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).transfers, 1);
 });
 
 test('C4: remove cannot cascade through a transfer saved after the empty check', async t => {
@@ -171,7 +172,7 @@ test('C4: remove cannot cascade through a transfer saved after the empty check',
     if (!/entries first/i.test(String(err))) throw err;
   });
   if (injected) {
-    const [pair] = await L.transferLinks(db, ['confirmed']);
+    const [pair] = await L.transferLinks(db, await master(db), ['confirmed']);
     assert.ok(pair?.in && pair.out.transaction_id !== pair.in.transaction_id, 'a confirmed transfer lost one leg');
     assert.ok((await L.manualAccounts(db)).some(x => x.account_id === a));
   } else {
@@ -204,10 +205,10 @@ for (const which of ['duplicate', 'transfer', 'refund'] as const) {
       await L.setCategory(db, 'other', await catId(db, 'Travel'));
       await L.decideDuplicate(db, 'other', 'confirm');
     } else if (which === 'transfer') {
-      await L.decideTransfer(db, (await L.transferLinks(db))[0].id, 'confirm');
+      await L.decideTransfer(db, (await L.transferLinks(db, await master(db)))[0].id, 'confirm');
     } else {
       await L.findRefunds(db);
-      await L.decideRefund(db, (await L.refundLinks(db))[0].id, 'confirm');
+      await L.decideRefund(db, (await L.refundLinks(db, await master(db)))[0].id, 'confirm');
     }
     const table = which === 'duplicate' ? 'duplicate_decisions' : which + '_links';
     const status = async () => (await db.get<{s: string}>(
@@ -217,7 +218,7 @@ for (const which of ['duplicate', 'transfer', 'refund'] as const) {
     await L.syncItem(db, bank({ i1: { accounts, modified: [{ ...changed, iso_currency_code: 'EUR' }] } }), 'i1');
     assert.equal((await row(db, changed.transaction_id))?.currency_code, 'EUR');
     const p = await pnl(db);
-    const review = await L.reviewCounts(db, ...DEC);
+    const review = await L.reviewCounts(db, await master(db), ...DEC);
     console.log(which, { state: await status(), expense: p.expense_cents, provisional: p.provisional, review });
     assert.equal(await status(), 'needs_review');
   });
@@ -261,6 +262,6 @@ test('Control: the shared iPhone preparation path runs twice on a v4 fixture wit
   s.close();
   closed = true;
   const after = readLedger(dir);
-  assert.equal(after.version, 6, 'ledger version 6 since F1 to F4');
+  assert.equal(after.version, 7, 'ledger version 7 since profiles (6 since F1 to F4)');
   assert.deepEqual(after.txns, before.txns);
 });

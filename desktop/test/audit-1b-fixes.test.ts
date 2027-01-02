@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3-multiple-ciphers';
 import * as L from '../../shared/ledger';
 import { openLines, referenceLine } from '../../shared/format';
+import { master, accountsCtx } from './profile-ctx';
 
 const range = { account_id: 'a', from: '2026-12-01', to: '2026-12-31' };
 type T = L.PlaidTransaction;
@@ -31,7 +32,7 @@ async function setup(t: TestContext) {
   await sync();
   for (const a of accounts) await L.setAccountDefaultUse(db, a.account_id, 'business');
   const cat = async (name: string) => (await L.categories(db)).find((c) => c.name === name)!.id;
-  const totals = (from = range.from, to = range.to) => L.profitAndLoss(db, from, to);
+  const totals = async (from = range.from, to = range.to) => L.profitAndLoss(db, await master(db), from, to);
   return { db, s, page, sync, cat, totals };
 }
 
@@ -40,7 +41,7 @@ test('A1, other order: a history download that finishes before a newer sync leav
   const x = entry('x', 95);
   await sync([x]);
   await L.setCategory(db, 'x', await cat('Supplies'));
-  await L.autoSort(db, { sync: async () => page([x]) } as unknown as L.Api);
+  await L.autoSort(db, await master(db), { sync: async () => page([x]) } as unknown as L.Api);
   await sync([], [entry('x', 100, { iso_currency_code: 'EUR' })]);
   assert.equal((await L.transactionById(db, 'x'))?.currency_code, 'EUR');
   assert.equal((await totals()).expense_cents, 0);
@@ -50,11 +51,11 @@ test('A1, other order: a history download that finishes before a newer sync leav
 test('A2: recategorizing one side of a confirmed transfer reopens it and puts the other side back', async (t) => {
   const { db, sync, cat, totals } = await setup(t);
   await sync([entry('o', 75, { name: 'To Savings 2222' }), entry('i', -75, { account_id: 'b' })]);
-  const [pair] = await L.transferLinks(db);
+  const [pair] = await L.transferLinks(db, await master(db));
   await L.decideTransfer(db, pair.id, 'confirm');
   await L.setCategory(db, 'o', await cat('Supplies'));
-  assert.equal((await L.transferLinks(db, ['confirmed'])).length, 0);
-  assert.deepEqual((await L.transferLinks(db, ['needs_review'])).map((l) => l.id), [pair.id]);
+  assert.equal((await L.transferLinks(db, await master(db), ['confirmed'])).length, 0);
+  assert.deepEqual((await L.transferLinks(db, await master(db), ['needs_review'])).map((l) => l.id), [pair.id]);
   const i = await L.transactionById(db, 'i');
   assert.equal(i?.category_source, null, 'the untouched side is back to what it was');
   assert.equal((await totals()).expense_cents, 7500);
@@ -64,21 +65,21 @@ test('A2: recategorizing one side of a confirmed transfer reopens it and puts th
 test('A4 probes: USD 75 and EUR 75 are never a transfer; a USD refund never links to a EUR purchase', async (t) => {
   const { db, sync, cat } = await setup(t);
   await sync([entry('o', 75, { name: 'To Savings 2222' }), entry('i', -75, { account_id: 'b', iso_currency_code: 'EUR' })]);
-  assert.deepEqual(await L.transferLinks(db), []);
+  assert.deepEqual(await L.transferLinks(db, await master(db)), []);
   await sync([entry('buy', 20, { merchant_name: 'Market', iso_currency_code: 'EUR', date: '2026-12-02' })]);
   await L.setCategory(db, 'buy', await cat('Supplies'));
   await sync([entry('back', -20, { merchant_name: 'Market', name: 'Refund' })]);
-  assert.equal((await L.refundLinks(db)).filter((l) => l.purchase).length, 0);
+  assert.equal((await L.refundLinks(db, await master(db))).filter((l) => l.purchase).length, 0);
 });
 
 test('A4: a currency confirmed later makes a pair possible, matching runs again', async (t) => {
   const { db, sync } = await setup(t);
   await sync([entry('o', 75, { name: 'To Savings 2222', iso_currency_code: null }), entry('i', -75, { account_id: 'b' })]);
-  assert.deepEqual(await L.transferLinks(db), []);
+  assert.deepEqual(await L.transferLinks(db, await master(db)), []);
   const req = { account_id: 'a', from: range.from, to: range.to };
   const p = await L.currencyPreview(db, req);
   await L.confirmCurrency(db, { ...req, code: 'USD', token: p.token });
-  assert.equal((await L.transferLinks(db)).length, 1);
+  assert.equal((await L.transferLinks(db, await master(db))).length, 1);
 });
 
 test('A4: open lines add dollars only and count the rest', async (t) => {
@@ -97,11 +98,11 @@ test('A3: a merchant correction with the same amount drops the refund suggestion
   await L.setCategory(db, 'buy', await cat('Supplies'));
   const credit = entry('credit', -20, { merchant_name: 'Market', name: 'Refund' });
   await sync([credit]);
-  const [link] = await L.refundLinks(db);
+  const [link] = await L.refundLinks(db, await master(db));
   assert.ok(link?.purchase);
   await sync([], [{ ...credit, merchant_name: 'Cafe' }]);
   await assert.rejects(L.decideRefund(db, link.id, 'confirm'));
-  assert.equal((await L.refundLinks(db)).filter((l) => l.purchase?.transaction_id === 'buy').length, 0);
+  assert.equal((await L.refundLinks(db, await master(db))).filter((l) => l.purchase?.transaction_id === 'buy').length, 0);
 });
 
 test('A3: two partial refunds of one purchase both confirm', async (t) => {
@@ -109,10 +110,10 @@ test('A3: two partial refunds of one purchase both confirm', async (t) => {
   await sync([entry('buy', 50, { merchant_name: 'Market', date: '2026-12-02' })]);
   await L.setCategory(db, 'buy', await cat('Supplies'));
   await sync([entry('r1', -20, { merchant_name: 'Market', name: 'Refund 1' })]);
-  await L.decideRefund(db, (await L.refundLinks(db))[0].id, 'confirm');
+  await L.decideRefund(db, (await L.refundLinks(db, await master(db)))[0].id, 'confirm');
   await sync([entry('r2', -30, { merchant_name: 'Market', name: 'Refund 2', date: '2026-12-09' })]);
-  await L.decideRefund(db, (await L.refundLinks(db))[0].id, 'confirm');
-  assert.equal((await L.refundLinks(db, ['confirmed'])).length, 2);
+  await L.decideRefund(db, (await L.refundLinks(db, await master(db)))[0].id, 'confirm');
+  assert.equal((await L.refundLinks(db, await master(db), ['confirmed'])).length, 2);
 });
 
 test('A6 probe: a currency you confirmed follows the row when it posts with no currency; a conflicting bank currency asks again', async (t) => {
@@ -141,9 +142,9 @@ test('A6: Undo still leaves alone a posted row you changed after the review', as
 test('Review period: a November pair is not listed in December, matching the count', async (t) => {
   const { db, sync } = await setup(t);
   await sync([entry('o', 75, { name: 'To Savings 2222', date: '2026-11-10' }), entry('i', -75, { account_id: 'b', date: '2026-11-11' })]);
-  assert.equal((await L.reviewCounts(db, range.from, range.to)).transfers, 0);
-  assert.deepEqual(await L.transferLinks(db, undefined, { from: range.from, to: range.to }), []);
-  assert.equal((await L.transferLinks(db, undefined, { from: '2026-11-01', to: '2026-11-30' })).length, 1);
+  assert.equal((await L.reviewCounts(db, await master(db), range.from, range.to)).transfers, 0);
+  assert.deepEqual(await L.transferLinks(db, await master(db), undefined, { from: range.from, to: range.to }), []);
+  assert.equal((await L.transferLinks(db, await master(db), undefined, { from: '2026-11-01', to: '2026-11-30' })).length, 1);
 });
 
 test('Reference line names the months it covers (embre, 1 January 2027)', () => {

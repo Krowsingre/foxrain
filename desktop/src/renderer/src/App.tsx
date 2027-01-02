@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness,
   FlowType, Flexibility, CategoryScope, HistoryItem, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
+  CashFlow, Profile, ProfileContext, ProfileAccountRow, UseFilter, AskPrompt, ProfileBalance, SplitChoice, SplitPreview,
 } from '../../../../shared/ledger';
-import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion } from '../../../../shared/ledger';
+import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion, USE_FILTER_LABEL, REMOVE_BANK_UNAVAILABLE } from '../../../../shared/ledger';
 import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
@@ -31,7 +32,7 @@ export default function App() {
   return (
     <>
       {notice && <div className="ledger-notice" role="alert">{notice}</div>}
-      <Shell />
+      <ProfileGate />
     </>
   );
 }
@@ -105,7 +106,7 @@ function PeriodPicker({ months, value, custom, onChange, onCustom }: {
 
 // ---- shell -----------------------------------------------------------------------
 
-type Page = 'ledger' | 'review' | 'reports' | 'rules' | 'banks';
+type Page = 'ledger' | 'review' | 'reports' | 'rules' | 'banks' | 'profiles';
 const NAV: { id: Page; label: string; icon: IconName }[] = [
   { id: 'ledger', label: 'Ledger', icon: 'ledger' },
   { id: 'review', label: 'Review', icon: 'review' },
@@ -120,6 +121,15 @@ type LedgerScope = { category?: number | 'none' | null; accountId?: string | nul
 type Toast = { text: string; undo?: () => Promise<void> };
 
 export type Ctx = {
+  /** The profile every figure on screen is for (P3). */
+  profile: ProfileContext;
+  profiles: Profile[];
+  switchProfile: (id: number) => void;
+  /** The profile's own preferences (P4): headline, period, color, tiles. */
+  prefs: Record<string, string>;
+  setPrefs: (p: Record<string, string>) => void;
+  /** Membership changed here: reload the profile so every figure uses the new version. */
+  reloadProfile: () => Promise<void>;
   period: Period;
   periodValid: boolean;
   categories: Category[];
@@ -138,8 +148,34 @@ export type Ctx = {
   header: (title: string, sub: React.ReactNode, actions?: React.ReactNode) => React.ReactNode;
 };
 
-function Shell() {
-  const [page, setPage] = useState<Page>('ledger');
+const PROFILE_KEY = 'foxrain.profile';
+
+/** Loads the profile the window last used on this device (P4), or Master, before anything else asks the ledger. */
+export function ProfileGate() {
+  const [profile, setProfile] = useState<ProfileContext | null>(null);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const load = useCallback(async (wanted?: number) => {
+    const list = await fx.profiles();
+    const master = list.find((p) => p.kind === 'master')!;
+    const saved = wanted ?? Number(localStorage.getItem(PROFILE_KEY));
+    const pick = list.find((p) => p.id === saved && p.status === 'active') ?? master;
+    const ctx = await fx.profileContext(pick.id);
+    fx.setProfile({ profile_id: ctx.profile_id, version: ctx.version });
+    localStorage.setItem(PROFILE_KEY, String(ctx.profile_id));
+    setProfiles(list);
+    setProfile(ctx);
+  }, []);
+  useEffect(() => {
+    load();
+    // Membership changed under a request: reload with the new version instead of showing old figures.
+    return fx.onProfileChanged(() => load());
+  }, [load]);
+  if (!profile) return null;
+  return <Shell key={`${profile.profile_id}:${profile.version}`} profile={profile} profiles={profiles} reload={load} />;
+}
+
+function Shell({ profile, profiles, reload }: { profile: ProfileContext; profiles: Profile[]; reload: (id?: number) => Promise<void> }) {
+  const [page, setPage] = useState<Page>(() => (sessionStorage.getItem('foxrain.page') as Page | null) ?? 'ledger');
   const [scope, setScope] = useState<LedgerScope>({});
   const [months, setMonths] = useState<string[]>([]);
   const [periodId, setPeriodId] = useState('');
@@ -185,14 +221,17 @@ function Shell() {
     return () => clearTimeout(timer);
   }, [toastState]);
 
+  const profilePeriodPref = useRef<string | null>(null);
   const refresh = useCallback(async () => {
+    if (profilePeriodPref.current == null) profilePeriodPref.current = (await fx.profilePrefs(profile.profile_id).catch(() => ({} as Record<string, string>))).period ?? 'latest';
     const [cats, ms] = await Promise.all([fx.categories(), fx.months()]);
     setCategories(cats);
     const current = isoDate(new Date()).slice(0, 7);
     setMonths(ms.length ? ms : [current]);
-    setPeriodId((p) => p || ms[0] || current);
+    const wanted = profilePeriodPref.current;
+    setPeriodId((p) => p || (wanted && wanted !== 'latest' ? wanted : ms[0] || current));
     setVersion((v) => v + 1);
-  }, []);
+  }, [profile.profile_id]);
   useEffect(() => {
     refresh();
   }, [refresh]);
@@ -222,6 +261,11 @@ function Shell() {
   }, [refresh, toast]);
 
   const [serverAsk, setServerAsk] = useState<(() => void) | null>(null);
+  const [joining, setJoining] = useState<{ ledger_account_id: number; name: string; mask: string | null }[] | null>(null);
+  const [prefs, setPrefs] = useState<Record<string, string>>({});
+  useEffect(() => {
+    fx.profilePrefs(profile.profile_id).then(setPrefs).catch(() => setPrefs({}));
+  }, [profile.profile_id]);
   const needServer = useCallback((fn: () => void) => {
     fx.setupStatus().then((s) => (s.configured ? fn() : setServerAsk(() => fn)));
   }, []);
@@ -240,13 +284,15 @@ function Shell() {
     const result = await openPlaidLink(await fx.linkToken());
     if (!result) return;
     setBusy('Saving transactions…');
-    const n = await fx.bankLinked(result.publicToken, result.institution, result.institutionId);
-    toast(`${result.institution ?? 'Bank'} linked · ${n} transactions`);
-  }), [run, toast]);
+    const r = await fx.bankLinked(result.publicToken, result.institution, result.institutionId);
+    toast(`${result.institution ?? 'Bank'} linked · ${r.changes} transactions`);
+    if (profiles.some((p) => p.kind === 'custom' && p.status === 'active') && r.accounts.length) setJoining(r.accounts);
+  }), [run, toast, profiles]);
   const linkBank = useCallback(() => needServer(linkNow), [needServer, linkNow]);
 
   const go = useCallback((p: Page, s: LedgerScope = {}) => {
     setPage(p);
+    sessionStorage.setItem('foxrain.page', p);
     setScope(s);
     window.scrollTo(0, 0);
   }, []);
@@ -261,7 +307,12 @@ function Shell() {
     </header>
   );
 
+  const switchProfile = useCallback((id: number) => {
+    reload(id);
+  }, [reload]);
   const ctx: Ctx = {
+    profile, profiles, switchProfile, prefs, setPrefs,
+    reloadProfile: () => reload(profile.profile_id),
     period, periodValid, categories, version, needServer, review, refresh, toast, open: setEditing, go, busy, run, sync, linkBank, header,
   };
   const picker = (
@@ -272,6 +323,7 @@ function Shell() {
     <>
       <aside className={collapsed ? 'collapsed' : undefined}>
         <Logo collapsed={collapsed} onToggle={toggleMenu} />
+        <ProfileSwitcher ctx={ctx} collapsed={collapsed} onExpand={toggleMenu} />
         <nav className="nav">
           {NAV.map((n) => (
             <button key={n.id} className={page === n.id ? 'on' : ''} aria-current={page === n.id ? 'page' : undefined} onClick={() => go(n.id)}
@@ -311,6 +363,7 @@ function Shell() {
         {page === 'reports' && <ReportsPage ctx={ctx} picker={picker} />}
         {page === 'rules' && <RulesPage ctx={ctx} />}
         {page === 'banks' && <BanksPage ctx={ctx} />}
+        {page === 'profiles' && <ProfilesPage ctx={ctx} />}
         <footer className="quiet">
           Books saved on this device ·{' '}
           <button className="link" onClick={() => setPrefsOpen(true)}>Preferences</button>
@@ -324,6 +377,7 @@ function Shell() {
           fx.markAssessmentSeen().catch(() => undefined);
         }} />
       )}
+      {joining && <JoinProfilesDialog ctx={ctx} accounts={joining} onClose={() => setJoining(null)} />}
       {serverAsk && (
         <ServerDialog
           onClose={() => setServerAsk(null)}
@@ -364,27 +418,90 @@ function Shell() {
 
 // ---- summary -----------------------------------------------------------------------
 
+/** P4: which report a profile leads with. Master leads with cash flow: business profit is never your overall position. */
+export function headlineOf(ctx: Ctx): 'pnl' | 'cash' {
+  const h = ctx.prefs.headline;
+  if (h === 'pnl' || h === 'cash') return h;
+  const me = ctx.profiles.find((p) => p.id === ctx.profile.profile_id);
+  return me?.template === 'business' ? 'pnl' : 'cash';
+}
+
+export const CASH_TILES = [['surplus', 'Operating surplus'], ['income', 'Earned income'], ['spending', 'Spending'], ['balance', 'Balance'], ['coverage', 'History']] as const;
+export const PNL_TILES = [['net', 'Business net profit'], ['income', 'Business income'], ['expenses', 'Business expenses']] as const;
+
+function tilesOf(ctx: Ctx, all: readonly (readonly [string, string])[]) {
+  const picked = ctx.prefs.tiles?.split(',').filter(Boolean);
+  return picked ? all.filter(([id]) => picked.includes(id)) : all;
+}
+
+function useCashFlow(ctx: Ctx, on: boolean) {
+  const [flow, setFlow] = useState<CashFlow | null>(null);
+  const [balance, setBalance] = useState<ProfileBalance | null>(null);
+  useEffect(() => {
+    if (!on || !ctx.periodValid) return;
+    fx.cashFlow(ctx.period.from, ctx.period.to).then(setFlow);
+    fx.profileBalance().then(setBalance);
+  }, [on, ctx.period, ctx.periodValid, ctx.version]);
+  return { flow, balance };
+}
+
+export function balanceText(b: ProfileBalance | null): string {
+  if (!b) return '';
+  if (b.reason === 'shared_account') return 'Includes a shared account. No combined balance.';
+  if (b.reason === 'empty') return 'No accounts';
+  if (b.reason === 'no_eligible_balance' || b.cents == null) return 'No balance from the bank';
+  return money(b.cents);
+}
+
 function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotals[] }) {
   const { from, to, label } = ctx.period;
+  const headline = headlineOf(ctx);
+  const { flow, balance } = useCashFlow(ctx, headline === 'cash');
   const provisional = !!pnl?.provisional;
+  if (headline === 'cash') {
+    const atRisk = !!flow && flow.at_risk.count > 0;
+    const value: Record<string, string> = {
+      surplus: flow ? money(flow.operating_surplus_cents) : '',
+      income: flow ? money(flow.earned_income_cents) : '',
+      spending: flow ? money(flow.spending_cents) : '',
+      balance: balanceText(balance),
+      coverage: pnl ? (incompleteHistoryLine(pnl) ?? 'Complete') : '',
+    };
+    return (
+      <section className="summary">
+        {tilesOf(ctx, CASH_TILES).map(([id, name], i) => (
+          <button key={id} className="stat" onClick={() => ctx.go('reports')}>
+            <span>
+              {name}
+              {i === 0 && atRisk && <em className="prov">Provisional</em>}
+            </span>
+            <b className={id === 'balance' || id === 'coverage' ? 'small' : undefined}>{value[id]}</b>
+          </button>
+        ))}
+      </section>
+    );
+  }
   const stats = [
-    { name: 'Net profit', value: pnl?.net_cents ?? 0, color: '#327360', pick: (d: DayTotals) => d.income_cents - d.expense_cents },
-    { name: 'Income', value: pnl?.income_cents ?? 0, color: '#388475', pick: (d: DayTotals) => d.income_cents },
-    { name: 'Expenses', value: pnl?.expense_cents ?? 0, color: '#c3693e', pick: (d: DayTotals) => d.expense_cents },
+    { id: 'net', value: pnl?.net_cents ?? 0, color: '#327360', pick: (d: DayTotals) => d.income_cents - d.expense_cents },
+    { id: 'income', value: pnl?.income_cents ?? 0, color: '#388475', pick: (d: DayTotals) => d.income_cents },
+    { id: 'expenses', value: pnl?.expense_cents ?? 0, color: '#c3693e', pick: (d: DayTotals) => d.expense_cents },
   ];
   return (
     <section className="summary">
-      {stats.map((s, i) => (
-        <button key={s.name} className="stat" onClick={() => ctx.go('reports')}>
-          <span>
-            <i className="dot" style={{ color: s.color }} />
-            {s.name}
-            {i === 0 && provisional && <em className="prov">Provisional</em>}
-          </span>
-          <b>{money(s.value)}</b>
-          <Spark days={days} from={from} to={to} pick={s.pick} color={s.color} id={String(i)} label={`${s.name} running total, ${label}`} />
-        </button>
-      ))}
+      {tilesOf(ctx, PNL_TILES).map(([id, name], i) => {
+        const s = stats.find((x) => x.id === id)!;
+        return (
+          <button key={id} className="stat" onClick={() => ctx.go('reports')}>
+            <span>
+              <i className="dot" style={{ color: s.color }} />
+              {name}
+              {i === 0 && provisional && <em className="prov">Provisional</em>}
+            </span>
+            <b>{money(s.value)}</b>
+            <Spark days={days} from={from} to={to} pick={s.pick} color={s.color} id={id} label={`${name} running total, ${label}`} />
+          </button>
+        );
+      })}
     </section>
   );
 }
@@ -590,7 +707,8 @@ function LedgerPage({ ctx, picker, scope, setScope }: { ctx: Ctx; picker: React.
                 <button className="btn primary" onClick={ctx.linkBank}>Link bank</button>
                 <button className="btn" onClick={() => ctx.go('banks')}>Add manual account</button>
               </>
-            ) : 'No matching transactions'}
+            ) : ctx.profile.kind === 'custom' && !scope.search && scope.category === undefined && !scope.accountId && !scope.itemId
+              ? 'No transactions in this profile for this period' : 'No matching transactions'}
           />
           {filtersOpen && (
             <FiltersDialog
@@ -1258,14 +1376,30 @@ function AssessmentDialog({ rows, onClose }: { rows: AssessmentRow[]; onClose: (
 function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
   const { pnl, days } = usePnl(ctx);
   const [exportOpen, setExportOpen] = useState(false);
+  const [report, setReport] = useState<'pnl' | 'cash'>(() => headlineOf(ctx));
   const n = ctx.review.total;
   const x = pnl?.excluded;
+  const tabs = (
+    <div className="tabs" role="tablist" aria-label="Report">
+      <button role="tab" aria-selected={report === 'pnl'} className={report === 'pnl' ? 'on' : ''} onClick={() => setReport('pnl')}>Business P&amp;L</button>
+      <button role="tab" aria-selected={report === 'cash'} className={report === 'cash' ? 'on' : ''} onClick={() => setReport('cash')}>Cash flow</button>
+    </div>
+  );
+  if (report === 'cash') {
+    return (
+      <>
+        {ctx.header('Cash flow', ctx.profile.name, <>{tabs}{picker}</>)}
+        {!ctx.periodValid ? <InvalidRange /> : <CashFlowReport ctx={ctx} pnl={pnl} />}
+      </>
+    );
+  }
   return (
     <>
       {ctx.header(
         'Profit & loss',
         'Posted business activity',
         <>
+          {tabs}
           {picker}
           <button className="btn primary" onClick={() => setExportOpen(true)}>
             <Icon name="export" />
@@ -1326,6 +1460,56 @@ function ReportsPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
   );
 }
 
+function CashFlowReport({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
+  const { flow, balance } = useCashFlow(ctx, true);
+  if (!flow) return null;
+  const f = flow;
+  const lines: [string, number][] = [
+    ['Earned income', f.earned_income_cents],
+    ['Refunds', f.refunds_cents],
+    ['Spending', -f.spending_cents],
+    ['Interest and fees', -f.interest_fees_cents],
+    ['Loan principal paid', -f.debt_principal_cents],
+  ];
+  const empty = f.earned_income_cents === 0 && f.refunds_cents === 0 && f.spending_cents === 0 && f.interest_fees_cents === 0
+    && f.debt_principal_cents === 0 && f.financing_in_cents === 0 && f.moved_in_cents === 0 && f.moved_out_cents === 0
+    && f.cash_change_cents === 0 && f.at_risk.count === 0 && f.paid_from_outside_cents === 0;
+  if (empty) return <div className="empty">No transactions in this profile for this period</div>;
+  return (
+    <>
+      {f.at_risk.count > 0 && (
+        <section className="box provisional">
+          <h3>Provisional</h3>
+          <div className="line"><span>Income at risk</span><strong>{money(f.at_risk.money_in_cents)}</strong></div>
+          <div className="line"><span>Spending at risk</span><strong>{money(f.at_risk.money_out_cents)}</strong></div>
+          <div className="line"><span className="quiet">{f.at_risk.count} transaction{f.at_risk.count === 1 ? '' : 's'} not counted until reviewed</span></div>
+        </section>
+      )}
+      <div className="grid">
+        <section className="box">
+          <h3>Operating surplus</h3>
+          {lines.map(([name, cents]) => <div key={name} className="line"><span>{name}</span><strong>{signed(cents)}</strong></div>)}
+          <div className="line"><span><b>Operating surplus</b></span><strong>{signed(f.operating_surplus_cents)}</strong></div>
+          {f.type_unconfirmed.count > 0 && (
+            <div className="line"><span className="quiet">If uncertain income is a loan: {signed(f.operating_surplus_lower_cents)}</span></div>
+          )}
+        </section>
+        <section className="box">
+          <h3>Other money movements</h3>
+          <div className="line"><span>Loans and credit received</span><strong>{money(f.financing_in_cents)}</strong></div>
+          <div className="line"><span>Moved in</span><strong>{money(f.moved_in_cents)}</strong></div>
+          <div className="line"><span>Moved out</span><strong>{money(f.moved_out_cents)}</strong></div>
+          {f.paid_from_outside_cents > 0 && <div className="line"><span>Paid from outside this profile</span><strong>{money(f.paid_from_outside_cents)}</strong></div>}
+          <div className="line"><span><b>Cash change</b></span><strong>{signed(f.cash_change_cents)}</strong></div>
+          <div className="line"><span>Balance</span><strong>{balanceText(balance)}</strong></div>
+        </section>
+      </div>
+      {f.not_usd > 0 && <p className="quiet">{f.not_usd} transaction{f.not_usd === 1 ? ' is' : 's are'} in another or unchecked currency and not added.</p>}
+      {pnl && incompleteHistoryLine(pnl) && <p className="quiet">{incompleteHistoryLine(pnl)}</p>}
+    </>
+  );
+}
+
 // ---- rules ---------------------------------------------------------------------------------
 
 function RulesPage({ ctx }: { ctx: Ctx }) {
@@ -1340,7 +1524,7 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
     <>
       {ctx.header(
         'Rules',
-        'Fill blank categories',
+        'Fill blank categories · Rules apply in every profile',
         <>
           <button
             className="btn"
@@ -1414,7 +1598,7 @@ function RulesPage({ ctx }: { ctx: Ctx }) {
 function RuleDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   const [text, setText] = useState('');
   const [category, setCategory] = useState<number | null>(null);
-  const [preview, setPreview] = useState<RulePreview>({ wins: 0, lostToOtherRules: 0, plan: [] });
+  const [preview, setPreview] = useState<RulePreview>({ wins: 0, lostToOtherRules: 0, outsideProfile: 0, plan: [] });
   const [error, setError] = useState('');
   useEffect(() => {
     const t = setTimeout(() => fx.rulePreview(text, category).then(setPreview), 150);
@@ -1441,6 +1625,8 @@ function RuleDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       <CategorySelect id="r-cat" categories={ctx.categories} value={category} onChange={setCategory} />
       {error && <p className="error">{error}</p>}
       {lost > 0 && <small>{lost} more match but another rule fills them</small>}
+      {preview.outsideProfile > 0 && <small>{preview.outsideProfile} of them {preview.outsideProfile === 1 ? 'is' : 'are'} outside this profile</small>}
+      <small>Rules apply in every profile</small>
       <button className="btn primary wide" onClick={add}>
         Apply to {wins} uncategorized entr{wins === 1 ? 'y' : 'ies'}
       </button>
@@ -1561,8 +1747,18 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
     fx.manualAccounts().then(setManual);
   }, [ctx.version]);
   const stale = new Set(fresh?.needsAttention.map((b) => b.item_id));
+  const [splitting, setSplitting] = useState<{ s: AccountSuggestion; preview: SplitPreview } | null>(null);
   const answer = (s: AccountSuggestion, d: 'same' | 'different') => ctx.run('', async () => {
+    if (d === 'different') {
+      // P1: undoing a merge shows what happens to profile memberships before anything changes.
+      const preview = await fx.splitPreview(s.a.account_id, s.b.account_id);
+      if (preview.restored.length || preview.choose.length) {
+        setSplitting({ s, preview });
+        return;
+      }
+    }
     await fx.decideAccounts(s.a.account_id, s.b.account_id, d);
+    await ctx.reloadProfile();
     ctx.toast(d === 'same' ? 'Marked as the same account' : 'Marked as different accounts');
   });
   const setDefault = (account_id: string, use: AccountUse) => ctx.run('', async () => {
@@ -1710,30 +1906,322 @@ function BanksPage({ ctx }: { ctx: Ctx }) {
       )}
       {reviewing && <UseReviewDialog ctx={ctx} account={reviewing} onClose={() => setReviewing(null)} />}
       {removing && (
-        <Dialog title={`Remove ${removing.institution_name ?? 'bank'}?`} onClose={() => setRemoving(null)}>
-          <p className="quiet">
-            Disconnects {removing.institution_name ?? 'this bank'} and deletes its {removing.transactions} transactions,
-            their categories and notes from this device. This can’t be undone.
-          </p>
-          <button
-            className="btn danger wide"
-            onClick={() => {
-              const b = removing;
-              setRemoving(null);
-              ctx.needServer(() => ctx.run('Removing…', async () => {
-                await fx.removeBank(b.item_id);
-                ctx.toast(`Removed ${b.institution_name ?? 'the bank'}`);
-              }));
-            }}
-          >
-            Remove and delete {removing.transactions} transactions
-          </button>
-          <button className="btn wide" onClick={() => setRemoving(null)}>Cancel</button>
+        <Dialog title={`Remove ${removing.institution_name ?? 'bank'}`} onClose={() => setRemoving(null)}>
+          <p className="quiet">{REMOVE_BANK_UNAVAILABLE}</p>
+          <button className="btn wide" onClick={() => setRemoving(null)}>Close</button>
+        </Dialog>
+      )}
+      {splitting && (
+        <SplitDialog ctx={ctx} s={splitting.s} preview={splitting.preview} onClose={() => setSplitting(null)} />
+      )}
+    </>
+  );
+}
+
+/** P1: undoing a merge. Shows the memberships that go back, and asks where later ones belong. Nothing changes until Confirm. */
+function SplitDialog({ ctx, s, preview, onClose }: { ctx: Ctx; s: AccountSuggestion; preview: SplitPreview; onClose: () => void }) {
+  const [choices, setChoices] = useState<Record<number, SplitChoice>>({});
+  const ready = preview.choose.every((c) => choices[c.profile_id]);
+  return (
+    <Dialog title="Mark as different accounts" onClose={onClose}>
+      {preview.restored.length > 0 && (
+        <>
+          <p>These profile memberships go back to how they were before:</p>
+          {preview.restored.map((r) => (
+            <div key={`${r.profile}-${r.account}`} className="line"><span>{r.profile}</span><span>{r.account} · {USE_FILTER_LABEL[r.use_filter]}</span></div>
+          ))}
+        </>
+      )}
+      {preview.choose.map((c) => (
+        <div key={c.profile_id}>
+          <label htmlFor={`split-${c.profile_id}`}>{c.profile} ({USE_FILTER_LABEL[c.use_filter]}) was set after the merge. Which account does it apply to?</label>
+          <select id={`split-${c.profile_id}`} value={choices[c.profile_id] ?? ''} onChange={(e) => setChoices({ ...choices, [c.profile_id]: e.target.value as SplitChoice })}>
+            <option value="" disabled>Choose</option>
+            <option value="survivor">{preview.survivor_name}</option>
+            <option value="split">{preview.split_name}</option>
+            <option value="both">Both</option>
+          </select>
+        </div>
+      ))}
+      <button className="btn primary wide" disabled={!ready} onClick={() => ctx.run('', async () => {
+        await fx.decideAccounts(s.a.account_id, s.b.account_id, 'different', choices);
+        onClose();
+        await ctx.reloadProfile();
+        ctx.toast('Marked as different accounts');
+      })}>Confirm</button>
+      <button className="btn wide" onClick={onClose}>Cancel</button>
+    </Dialog>
+  );
+}
+
+/** P1: after linking, which profiles the new accounts join. None is preselected; they are always in Master. */
+function JoinProfilesDialog({ ctx, accounts, onClose }: { ctx: Ctx; accounts: { ledger_account_id: number; name: string; mask: string | null }[]; onClose: () => void }) {
+  const custom = ctx.profiles.filter((p) => p.kind === 'custom' && p.status === 'active');
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const key = (p: number, a: number) => `${p}:${a}`;
+  const save = () => ctx.run('', async () => {
+    for (const p of custom) for (const a of accounts) if (picked[key(p.id, a.ledger_account_id)]) await fx.setProfileAccount(p.id, a.ledger_account_id, 'all');
+    onClose();
+    await ctx.reloadProfile();
+  });
+  return (
+    <Dialog title="Which profiles should these accounts join?" onClose={onClose}>
+      <p className="quiet">They are always in Master.</p>
+      {accounts.map((a) => (
+        <fieldset key={a.ledger_account_id} className="box">
+          <legend>{a.name}{a.mask ? ` ··${a.mask}` : ''}</legend>
+          {custom.map((p) => (
+            <label key={p.id} className="check">
+              <input type="checkbox" checked={!!picked[key(p.id, a.ledger_account_id)]}
+                onChange={(e) => setPicked({ ...picked, [key(p.id, a.ledger_account_id)]: e.target.checked })} />
+              {p.name}
+            </label>
+          ))}
+        </fieldset>
+      ))}
+      <button className="btn primary wide" onClick={save}>Save</button>
+      <button className="btn wide" onClick={onClose}>Skip</button>
+    </Dialog>
+  );
+}
+
+// ---- profiles ------------------------------------------------------------------------------
+
+/** P4: at the top of the menu. Folded, it's the profile's initial. */
+function ProfileSwitcher({ ctx, collapsed, onExpand }: { ctx: Ctx; collapsed: boolean; onExpand: () => void }) {
+  const active = ctx.profiles.filter((p) => p.status === 'active');
+  if (collapsed) {
+    return (
+      <button className="profile-initial" title={ctx.profile.name} aria-label={`Profile: ${ctx.profile.name}`} onClick={onExpand}
+        style={ctx.prefs.color ? { background: ctx.prefs.color, color: '#fff' } : undefined}>
+        {ctx.profile.name.slice(0, 1).toUpperCase()}
+      </button>
+    );
+  }
+  return (
+    <div className="profile-switch" style={ctx.prefs.color ? { borderLeft: `4px solid ${ctx.prefs.color}` } : undefined}>
+      <select aria-label="Profile" value={ctx.profile.profile_id} onChange={(e) => ctx.switchProfile(Number(e.target.value))}>
+        {active.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+      <button className="link" onClick={() => ctx.go('profiles')}>Profiles</button>
+    </div>
+  );
+}
+
+function ProfilesPage({ ctx }: { ctx: Ctx }) {
+  const [list, setList] = useState<Profile[]>(ctx.profiles);
+  const [selected, setSelected] = useState<number>(ctx.profile.profile_id);
+  const [adding, setAdding] = useState(false);
+  const [renaming, setRenaming] = useState<Profile | null>(null);
+  const [deleting, setDeleting] = useState<Profile | null>(null);
+  const [asks, setAsks] = useState<AskPrompt[]>([]);
+  const load = useCallback(async () => {
+    setList(await fx.profiles());
+    setAsks(await fx.askPrompts());
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load, ctx.version]);
+  const sel = list.find((p) => p.id === selected) ?? list[0];
+  const after = async () => {
+    await load();
+    await ctx.reloadProfile();
+  };
+  return (
+    <>
+      {ctx.header('Profiles', 'Each profile shows the accounts you choose. Master has every account.',
+        <button className="btn primary" onClick={() => setAdding(true)}><Icon name="add" />Add profile</button>)}
+      {asks.length > 0 && (
+        <section className="box">
+          {asks.map((a) => (
+            <div key={a.ledger_account_id} className="line">
+              <span>This account ({a.name}{a.mask ? ` ··${a.mask}` : ''}) is in {a.filters.join(' and ')}. Set new transactions to Ask?</span>
+              <span>
+                <button className="btn" onClick={() => ctx.run('', async () => { await fx.answerAsk(a.ledger_account_id, 'ask'); await after(); })}>Set to Ask</button>
+                <button className="btn" onClick={() => ctx.run('', async () => { await fx.answerAsk(a.ledger_account_id, 'keep'); await after(); })}>Keep</button>
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+      <div className="grid">
+        <section className="box">
+          <h3>Profiles</h3>
+          {list.map((p, i) => (
+            <div key={p.id} className={`line${p.id === sel?.id ? ' hot' : ''}`}>
+              <button className="link" onClick={() => setSelected(p.id)}>
+                {p.name}{p.status === 'archived' ? ' (Archived)' : ''}
+                <small>{p.accounts} account{p.accounts === 1 ? '' : 's'}</small>
+              </button>
+              {p.kind === 'custom' && (
+                <span>
+                  <button className="btn" aria-label={`Move ${p.name} up`} disabled={i <= 1} onClick={() => ctx.run('', async () => { await fx.moveProfile(p.id, -1); await after(); })}>↑</button>
+                  <button className="btn" aria-label={`Move ${p.name} down`} disabled={i === list.length - 1} onClick={() => ctx.run('', async () => { await fx.moveProfile(p.id, 1); await after(); })}>↓</button>
+                </span>
+              )}
+            </div>
+          ))}
+        </section>
+        {sel && <ProfileDetail ctx={ctx} p={sel} onChanged={after} onRename={() => setRenaming(sel)} onDelete={() => setDeleting(sel)} />}
+      </div>
+      {adding && <ProfileNameDialog title="Add profile" withTemplate onClose={() => setAdding(false)}
+        onSave={(name, template) => ctx.run('', async () => {
+          const id = await fx.addProfile(name, template);
+          setAdding(false);
+          setSelected(id);
+          await after();
+        })} />}
+      {renaming && <ProfileNameDialog title="Rename profile" initial={renaming.name} onClose={() => setRenaming(null)}
+        onSave={(name) => ctx.run('', async () => {
+          await fx.renameProfile(renaming.id, name);
+          setRenaming(null);
+          await after();
+        })} />}
+      {deleting && (
+        <Dialog title={`Delete ${deleting.name}?`} onClose={() => setDeleting(null)}>
+          <p className="quiet">Removes the profile, its account list and its preferences. Transactions and accounts stay in Master.</p>
+          <button className="btn danger wide" onClick={() => ctx.run('', async () => {
+            const d = deleting;
+            setDeleting(null);
+            await fx.deleteProfile(d.id);
+            setSelected(ctx.profiles[0]?.id ?? 0);
+            if (d.id === ctx.profile.profile_id) localStorage.removeItem('foxrain.profile');
+            await after();
+          })}>Delete profile</button>
+          <button className="btn wide" onClick={() => setDeleting(null)}>Cancel</button>
         </Dialog>
       )}
     </>
   );
 }
+
+function ProfileNameDialog({ title, initial = '', withTemplate = false, onSave, onClose }: {
+  title: string; initial?: string; withTemplate?: boolean; onSave: (name: string, template: 'business' | 'personal' | null) => void; onClose: () => void;
+}) {
+  const [name, setName] = useState(initial);
+  const [template, setTemplate] = useState<'' | 'business' | 'personal'>('');
+  return (
+    <Dialog title={title} onClose={onClose}>
+      <label htmlFor="p-name">Name</label>
+      <input id="p-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+      {withTemplate && (
+        <>
+          <label htmlFor="p-template">Start from</label>
+          <select id="p-template" value={template} onChange={(e) => {
+            const t = e.target.value as '' | 'business' | 'personal';
+            setTemplate(t);
+            if (!name.trim() && t) setName(t === 'business' ? 'Business' : 'Personal');
+          }}>
+            <option value="">Empty</option>
+            <option value="business">Business template</option>
+            <option value="personal">Personal template</option>
+          </select>
+        </>
+      )}
+      <button className="btn primary wide" disabled={!name.trim()} onClick={() => onSave(name, template || null)}>Save</button>
+      <button className="btn wide" onClick={onClose}>Cancel</button>
+    </Dialog>
+  );
+}
+
+const PERIOD_PREFS: [string, string][] = [['latest', 'Latest month'], ['this-year', 'This year'], ['last-year', 'Last year'], ['all', 'All time']];
+
+function ProfileDetail({ ctx, p, onChanged, onRename, onDelete }: { ctx: Ctx; p: Profile; onChanged: () => Promise<void>; onRename: () => void; onDelete: () => void }) {
+  const [rows, setRows] = useState<ProfileAccountRow[] | null>(null);
+  const [prefs, setPrefsHere] = useState<Record<string, string>>({});
+  useEffect(() => {
+    fx.profileAccounts(p.id).then(setRows);
+    fx.profilePrefs(p.id).then(setPrefsHere);
+  }, [p.id, p.membership_version, ctx.version]);
+  const setMember = (a: ProfileAccountRow, f: UseFilter | null) => ctx.run('', async () => {
+    await fx.setProfileAccount(p.id, a.ledger_account_id, f);
+    await onChanged();
+  });
+  const setPref = async (key: 'headline' | 'period' | 'color' | 'tiles', value: string | null) => {
+    await fx.setProfilePref(p.id, key, value);
+    // The two headlines have different tiles, so a new headline starts with all of its own.
+    if (key === 'headline') await fx.setProfilePref(p.id, 'tiles', null);
+    const next = await fx.profilePrefs(p.id);
+    setPrefsHere(next);
+    if (p.id === ctx.profile.profile_id) ctx.setPrefs(next);
+  };
+  const headline = prefs.headline === 'pnl' || prefs.headline === 'cash' ? prefs.headline : (p.template === 'business' ? 'pnl' : 'cash');
+  const allTiles = headline === 'cash' ? CASH_TILES : PNL_TILES;
+  const shown = prefs.tiles?.split(',').filter(Boolean) ?? allTiles.map(([id]) => id);
+  const master = p.kind === 'master';
+  return (
+    <section className="box">
+      <h3>{p.name}</h3>
+      {!master && (
+        <div className="line">
+          <span>
+            <button className="btn" onClick={onRename}>Rename</button>
+            <button className="btn" onClick={() => ctx.run('', async () => { await fx.archiveProfile(p.id, p.status === 'active'); await onChanged(); })}>
+              {p.status === 'active' ? 'Archive' : 'Restore'}
+            </button>
+            <button className="btn" onClick={onDelete}>Delete</button>
+          </span>
+        </div>
+      )}
+      <h4>Accounts</h4>
+      {master && <p className="quiet">Master always has every account.</p>}
+      {rows?.map((a) => (
+        <div key={a.ledger_account_id} className="line">
+          <span>
+            {master ? a.name : (
+              <label className="check">
+                <input type="checkbox" checked={a.member} onChange={(e) => setMember(a, e.target.checked ? 'all' : null)} />
+                {a.name}
+              </label>
+            )}
+            {a.mask ? ` ··${a.mask}` : ''}
+            <small>
+              {[a.institution_name ?? (a.source === 'manual' ? 'Manual account' : null), a.archived ? 'Archived' : null,
+                a.also_in.length ? `Also in: ${a.also_in.join(', ')}` : null].filter(Boolean).join(' · ')}
+            </small>
+            {a.provisional && <small className="warn">Choose how this account belongs here</small>}
+          </span>
+          {!master && a.member && (
+            <select aria-label={`${a.name} transactions`} value={a.provisional ? '' : a.use_filter ?? 'all'} onChange={(e) => setMember(a, e.target.value as UseFilter)}>
+              {a.provisional && <option value="" disabled>Choose</option>}
+              {(a.provisional ? a.conflict_with : (['all', 'business', 'personal'] as UseFilter[])).map((f) => (
+                <option key={f} value={f}>{USE_FILTER_LABEL[f]}</option>
+              ))}
+            </select>
+          )}
+        </div>
+      ))}
+      {rows && rows.length === 0 && <p className="quiet">No accounts yet</p>}
+      <h4>Preferences</h4>
+      <label htmlFor="pp-headline">Headline report</label>
+      <select id="pp-headline" value={headline} onChange={(e) => setPref('headline', e.target.value)}>
+        <option value="cash">Cash flow</option>
+        <option value="pnl">Business P&amp;L</option>
+      </select>
+      <label htmlFor="pp-period">Default period</label>
+      <select id="pp-period" value={prefs.period ?? 'latest'} onChange={(e) => setPref('period', e.target.value)}>
+        {PERIOD_PREFS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select>
+      <span className="label">Dashboard tiles</span>
+      {allTiles.map(([id, label]) => (
+        <label key={id} className="check">
+          <input type="checkbox" checked={shown.includes(id)} onChange={(e) => {
+            const next = allTiles.map(([t]) => t).filter((t) => (t === id ? e.target.checked : shown.includes(t)));
+            setPref('tiles', next.join(','));
+          }} />
+          {label}
+        </label>
+      ))}
+      <label htmlFor="pp-color">Colour</label>
+      <select id="pp-color" value={prefs.color ?? ''} onChange={(e) => setPref('color', e.target.value || null)}>
+        <option value="">Default</option>
+        {PROFILE_COLORS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select>
+    </section>
+  );
+}
+
+const PROFILE_COLORS: [string, string][] = [['#9f3d19', 'Rust'], ['#327360', 'Green'], ['#3b5f8a', 'Blue'], ['#6b4f8a', 'Purple'], ['#595e55', 'Grey']];
 
 /** Add or edit an account you keep by hand (1C). It is never synced. */
 function ManualAccountDialog({ ctx, account, onClose }: { ctx: Ctx; account: ManualAccount | null; onClose: () => void }) {

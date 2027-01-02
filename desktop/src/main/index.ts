@@ -164,7 +164,6 @@ function api(): ledger.Api {
 
 /** What every profile-scoped request carries (P3): which profile, and the membership version the window last saw. */
 type ProfileRef = { profile_id: number; version: number };
-export const PROFILE_CHANGED = 'PROFILE_CHANGED';
 
 /**
  * P3: resolves the profile's membership snapshot when the request starts and uses it until it
@@ -173,11 +172,8 @@ export const PROFILE_CHANGED = 'PROFILE_CHANGED';
  */
 function scoped<A extends unknown[], R>(fn: (db: ledger.LedgerDb, ctx: ledger.ProfileContext, ...args: A) => Promise<R>, writable = false) {
   return async (_e: Electron.IpcMainInvokeEvent, ref: ProfileRef, ...args: A): Promise<R> => {
-    if (!ref || !Number.isSafeInteger(ref.profile_id)) throw new Error('No profile given.');
     const db = writable ? await getWritableDb() : await getDb();
-    const ctx = await ledger.profileContext(db, ref.profile_id);
-    if (ctx.version !== ref.version) throw new Error(PROFILE_CHANGED);
-    return fn(db, ctx, ...args);
+    return fn(db, await ledger.contextForRequest(db, ref), ...args);
   };
 }
 
@@ -202,7 +198,9 @@ function handlers() {
     const d = await getWritableDb();
     const { item_id } = await a.exchange(publicToken, institution);
     await ledger.saveLinkedItem(d, item_id, institution, institutionId);
-    return ledger.syncItem(d, a, item_id);
+    const changes = await ledger.syncItem(d, a, item_id);
+    // P1: the window then asks which profiles these accounts join, with none preselected.
+    return { changes, item_id, accounts: await ledger.itemLedgerAccounts(d, item_id) };
   });
 
   ipcMain.handle('bank:syncAll', async () => ledger.syncAll(await getWritableDb(), api()));

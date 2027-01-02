@@ -12,6 +12,7 @@ import { openLedgerSafely } from '../src/main/safe-upgrade';
 import { MIGRATIONS } from '../src/main/migrations';
 import { checkSetup } from '../src/main/server-settings';
 import { KEY, makeLedger } from './upgrade-fixtures';
+import { master, accountsCtx } from './profile-ctx';
 
 function wrap(s: Database.Database): L.LedgerDb {
   return {
@@ -101,21 +102,21 @@ test('finding 1: normal sync removes the cancelled $50 charge', async () => {
   const { db, close } = await fiftyDollarCharge();
   const { api } = removingBank();
   await L.syncBank(db, api, 'i1');
-  assert.equal((await L.profitAndLoss(db, ...DEC, NOW)).expense_cents, 0);
+  assert.equal((await L.profitAndLoss(db, await master(db), ...DEC, NOW)).expense_cents, 0);
   close();
 });
 
 test('finding 1: Auto sort first, then sync, also removes it; Auto sort leaves the sync position alone', async () => {
   const { db, close } = await fiftyDollarCharge();
   const { api, asked } = removingBank();
-  await L.autoSort(db, api);
+  await L.autoSort(db, await master(db), api);
   assert.equal(await cursorOf(db), 'old', 'Auto sort must not move the sync position');
-  assert.equal((await L.profitAndLoss(db, ...DEC, NOW)).expense_cents, 5000, 'Auto sort deletes nothing on its own');
-  await L.autoSort(db, api); // a retry changes nothing either
+  assert.equal((await L.profitAndLoss(db, await master(db), ...DEC, NOW)).expense_cents, 5000, 'Auto sort deletes nothing on its own');
+  await L.autoSort(db, await master(db), api); // a retry changes nothing either
   assert.equal(await cursorOf(db), 'old');
   await L.syncBank(db, api, 'i1');
   assert.deepEqual(asked, [null, null, 'old']);
-  assert.equal((await L.profitAndLoss(db, ...DEC, NOW)).expense_cents, 0);
+  assert.equal((await L.profitAndLoss(db, await master(db), ...DEC, NOW)).expense_cents, 0);
   close();
 });
 
@@ -123,11 +124,11 @@ test('finding 1: a failed or partial category download changes nothing; the next
   for (const o of [{ failFresh: true }, { partial: true }]) {
     const { db, close } = await fiftyDollarCharge();
     const { api } = removingBank(o);
-    const r = await L.autoSort(db, api);
+    const r = await L.autoSort(db, await master(db), api);
     assert.equal(r.refresh, 'failed', JSON.stringify(o));
     assert.equal(await cursorOf(db), 'old');
     await L.syncBank(db, api, 'i1');
-    assert.equal((await L.profitAndLoss(db, ...DEC, NOW)).expense_cents, 0, JSON.stringify(o));
+    assert.equal((await L.profitAndLoss(db, await master(db), ...DEC, NOW)).expense_cents, 0, JSON.stringify(o));
     close();
   }
 });
@@ -162,14 +163,14 @@ test('finding 1: removal of a kept row whose copy you confirmed: the copy enters
       : c === 'old' ? page({ next_cursor: 'new', removed: [{ transaction_id: 'k1' }] }) : page({ next_cursor: c }),
     removeItem: async () => ({}),
   } as unknown as L.Api;
-  await L.autoSort(db, bank);
+  await L.autoSort(db, await master(db), bank);
   await L.syncBank(db, bank, 'i1');
   await L.syncBank(db, bank, 'i1');
-  const p = await L.profitAndLoss(db, ...DEC, NOW);
+  const p = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   assert.equal(p.expense_cents, 0);
   assert.equal(p.at_risk.expense_cents, 5000);
   assert.equal(p.provisional_reasons.orphaned_duplicates, 1);
-  assert.equal((await L.reviewCounts(db, ...DEC)).duplicates, 1);
+  assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).duplicates, 1);
   close();
 });
 
@@ -186,7 +187,7 @@ test('finding 5: local rules are saved while the bank download is still pending'
     sync: () => new Promise<L.SyncResult>((resolve) => { release = () => resolve(page({ next_cursor: 'new' })); }),
     removeItem: async () => ({}),
   } as unknown as L.Api;
-  const run = L.autoSort(db, stalled);
+  const run = L.autoSort(db, await master(db), stalled);
   for (let i = 0; i < 50 && !release; i++) await new Promise((r) => setTimeout(r, 5));
   assert.ok(release, 'the download started');
   const row = await db.get<{ c: number | null }>("SELECT category_id AS c FROM transactions WHERE transaction_id = 't1'");
@@ -212,7 +213,7 @@ test('finding 6: one rule fill is one sorted, however many rows the bank has', a
   await L.addRule(db, 'paper', await catId(db, 'Supplies'));
   await db.run('UPDATE transactions SET category_id = NULL, category_source = NULL');
   const twoNew = { sync: async () => page({ next_cursor: 'new', added: [tx('u1', { amount: 3, name: 'Zed' }), tx('u2', { amount: 4, name: 'Zed' })] }), removeItem: async () => ({}) } as unknown as L.Api;
-  const r = await L.autoSort(db, twoNew);
+  const r = await L.autoSort(db, await master(db), twoNew);
   assert.equal(r.sorted, 1);
   assert.equal(L.autoSortText(r), '1 transaction sorted');
   close();
@@ -239,11 +240,11 @@ test('finding 2: the copy moved to January goes to Review, with $50 at risk and 
   const { db, close, modify } = await confirmedPair();
   await modify({ date: '2027-01-01' });
   assert.equal((await decision(db, 'B'))!.state, 'needs_review');
-  const jan = await L.profitAndLoss(db, '2027-01-01', '2027-01-31', NOW);
+  const jan = await L.profitAndLoss(db, await master(db), '2027-01-01', '2027-01-31', NOW);
   assert.equal(jan.expense_cents, 0);
   assert.equal(jan.at_risk.expense_cents, 5000);
   assert.equal(jan.provisional, true);
-  assert.equal((await L.reviewCounts(db, '2027-01-01', '2027-01-31')).duplicates, 1);
+  assert.equal((await L.reviewCounts(db, await master(db), '2027-01-01', '2027-01-31')).duplicates, 1);
   close();
 });
 
@@ -297,25 +298,25 @@ test('finding 3: after the Windows upgrade the first report already matches the 
   assert.equal(await L.rebuildSuggestions(db), true, 'the upgrade leaves the rebuild for the first writable open');
   // As after the 1B currency check (these rows came from Plaid in USD).
   await db.run("UPDATE transactions SET currency_state = 'confirmed_usd', currency_code = 'USD'");
-  const first = await L.profitAndLoss(db, ...DEC, NOW);
+  const first = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   assert.deepEqual([first.expense_cents, first.at_risk.expense_cents], [10000, 0]);
-  const csv = await L.reportCsv(db, ...DEC, NOW);
-  const days = await L.dailyTotals(db, ...DEC);
+  const csv = await L.reportCsv(db, await master(db), ...DEC, NOW);
+  const days = await L.dailyTotals(db, await master(db), ...DEC);
   // An empty sync changes nothing.
   await L.syncItem(db, { sync: async () => page({ next_cursor: 'c', accounts: [acct('a1', { name: 'Checking', mask: '1234' })] }), removeItem: async () => ({}) } as unknown as L.Api, 'i1');
-  assert.deepEqual(money(await L.profitAndLoss(db, ...DEC, NOW)), money(first));
-  assert.deepEqual(await L.dailyTotals(db, ...DEC), days);
+  assert.deepEqual(money(await L.profitAndLoss(db, await master(db), ...DEC, NOW)), money(first));
+  assert.deepEqual(await L.dailyTotals(db, await master(db), ...DEC), days);
   const rows = (c: string) => c.split('\r\n').filter((l) => !l.startsWith('"Open: Banks'));
-  assert.deepEqual(rows((await L.reportCsv(db, ...DEC, NOW)).csv), rows(csv.csv));
-  assert.equal(await L.transactionCount(db, { ...{ from: DEC[0], to: DEC[1] }, reportOnly: true }), 2);
-  assert.equal((await L.reviewCounts(db, ...DEC)).duplicates, 0);
+  assert.deepEqual(rows((await L.reportCsv(db, await master(db), ...DEC, NOW)).csv), rows(csv.csv));
+  assert.equal(await L.transactionCount(db, await master(db), { ...{ from: DEC[0], to: DEC[1] }, reportOnly: true }), 2);
+  assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).duplicates, 0);
   assert.equal(await L.rebuildSuggestions(db), false, 'runs once');
   s.close();
   // A cold restart keeps the same answer.
   const again = openLedgerSafely({ dir, key: KEY, migrations: MIGRATIONS });
   const db2 = wrap((again as { db: Database.Database }).db);
   assert.equal(await L.rebuildSuggestions(db2), false);
-  assert.deepEqual(money(await L.profitAndLoss(db2, ...DEC, NOW)), money(first));
+  assert.deepEqual(money(await L.profitAndLoss(db2, await master(db2), ...DEC, NOW)), money(first));
   (again as { db: Database.Database }).db.close();
   rmSync(dir, { recursive: true, force: true });
 });

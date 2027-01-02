@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3-multiple-ciphers';
 import * as L from '../../shared/ledger';
+import { master, accountsCtx } from './profile-ctx';
 
 const range = { account_id: 'a', from: '2026-12-01', to: '2026-12-31' };
 type T = L.PlaidTransaction;
@@ -45,7 +46,7 @@ async function setup(t: TestContext) {
   for (const account of accounts) await L.setAccountDefaultUse(db, account.account_id, 'business');
   const cats = await L.categories(db);
   const supplies = cats.find(x => x.name === 'Supplies')!.id;
-  const totals = () => L.profitAndLoss(db, range.from, range.to);
+  const totals = async () => L.profitAndLoss(db, await master(db), range.from, range.to);
   const read = (id: string) => L.transactionById(db,id);
   return {db, page, sync, supplies, totals, read};
 }
@@ -53,9 +54,9 @@ async function setup(t: TestContext) {
 test('Control: a valid equal transfer can be confirmed', async t => {
   const {db,sync} = await setup(t);
   await sync([entry('o',75,{name:'To Savings 2222'}),entry('i',-75,{account_id:'b'})]);
-  const [pair] = await L.transferLinks(db);
+  const [pair] = await L.transferLinks(db, await master(db));
   await L.decideTransfer(db,pair.id,'confirm');
-  assert.equal((await L.transferLinks(db,['confirmed'])).length,1);
+  assert.equal((await L.transferLinks(db, await master(db), ['confirmed'])).length,1);
 });
 
 test('A1: an older Auto sort response cannot restore USD after a newer bank correction', async t => {
@@ -67,7 +68,7 @@ test('A1: an older Auto sort response cannot restore USD after a newer bank corr
   let started!: () => void;
   const paused = new Promise<void>(resolve => { resume=resolve; });
   const began = new Promise<void>(resolve => { started=resolve; });
-  const job = L.autoSort(db,{sync:async()=>{ started(); await paused; return page([original]); }} as unknown as L.Api);
+  const job = L.autoSort(db, await master(db), {sync:async()=>{ started(); await paused; return page([original]); }} as unknown as L.Api);
   await began;
   try { await sync([],[entry('x',100,{iso_currency_code:'EUR'})]); }
   finally { resume(); await job; }
@@ -79,20 +80,20 @@ test('A2: a changed amount cannot be reconfirmed as a balanced transfer', async 
   const {db,sync} = await setup(t);
   const incoming = entry('i',-75,{account_id:'b'});
   await sync([entry('o',75,{name:'To Savings 2222'}),incoming]);
-  const [pair] = await L.transferLinks(db);
+  const [pair] = await L.transferLinks(db, await master(db));
   await L.decideTransfer(db,pair.id,'confirm');
   await sync([],[{...incoming,amount:-70}]);
-  assert.equal((await L.transferLinks(db))[0]?.status,'needs_review');
+  assert.equal((await L.transferLinks(db, await master(db)))[0]?.status,'needs_review');
   await assert.rejects(L.decideTransfer(db,pair.id,'confirm'));
 });
 
 test('A2: editing one category cannot leave a confirmed one-sided transfer', async t => {
   const {db,sync,supplies,totals} = await setup(t);
   await sync([entry('o',75,{name:'To Savings 2222'}),entry('i',-75,{account_id:'b'})]);
-  const [pair] = await L.transferLinks(db);
+  const [pair] = await L.transferLinks(db, await master(db));
   await L.decideTransfer(db,pair.id,'confirm');
   try { await L.setCategory(db,'o',supplies); } catch { /* refusing a direct edit is also safe */ }
-  const confirmed = (await L.transferLinks(db,['confirmed'])).length;
+  const confirmed = (await L.transferLinks(db, await master(db), ['confirmed'])).length;
   assert.ok(!confirmed || (await totals()).expense_cents===0);
 });
 
@@ -102,7 +103,7 @@ test('A3: a pending refund suggestion cannot turn a debit into a negative refund
   await L.setCategory(db,'buy',supplies);
   const credit=entry('credit',-20,{merchant_name:'Market',name:'Refund'});
   await sync([credit]);
-  const [link] = await L.refundLinks(db);
+  const [link] = await L.refundLinks(db, await master(db));
   await sync([],[{...credit,amount:20,name:'Purchase'}]);
   await assert.rejects(L.decideRefund(db,link.id,'confirm'));
 });
@@ -113,11 +114,11 @@ test('A3: a credit cannot settle a transfer and be classified as a refund too', 
   await L.setCategory(db,'buy',supplies);
   await sync([entry('credit',-20,{merchant_name:'Market',name:'Refund Savings 2222'}),
     entry('o',20,{name:'Transfer to checking',account_id:'b'})]);
-  const [pair] = await L.transferLinks(db);
-  const [refund] = await L.refundLinks(db);
+  const [pair] = await L.transferLinks(db, await master(db));
+  const [refund] = await L.refundLinks(db, await master(db));
   if (!pair || !refund) return;
   await L.decideTransfer(db,pair.id,'confirm');
-  assert.equal((await L.refundLinks(db)).length,0);
+  assert.equal((await L.refundLinks(db, await master(db))).length,0);
   await assert.rejects(L.decideRefund(db,refund.id,'confirm'));
 });
 

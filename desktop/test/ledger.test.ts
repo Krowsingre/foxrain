@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import * as L from "../../shared/ledger";
+import { master, accountsCtx } from './profile-ctx';
 
 function openLedger() {
   const dir = mkdtempSync(join(tmpdir(), 'foxrain-'));
@@ -74,10 +75,10 @@ test('an existing row stays the kept copy when an identical one arrives', async 
   const rows = await db.all<{ transaction_id: string; duplicate_of: string | null; is_business: number }>('SELECT transaction_id, duplicate_of, is_business FROM transactions ORDER BY transaction_id');
   assert.deepEqual(rows, [{ transaction_id: 'a', duplicate_of: 'z', is_business: 1 }, { transaction_id: 'z', duplicate_of: null, is_business: 0 }]);
   // Review shows the new copy; Keep both survives another sync.
-  assert.equal((await L.reviewCounts(db, '2026-12-01', '2026-12-31')).duplicates, 1);
+  assert.equal((await L.reviewCounts(db, await master(db), '2026-12-01', '2026-12-31')).duplicates, 1);
   await L.decideDuplicate(db, 'a', 'keep');
   await L.syncItem(db, fakeApi({ i1: { added: [tx('a'), tx('z')] } }), 'i1');
-  assert.equal(await L.duplicateCount(db), 0);
+  assert.equal(await L.duplicateCount(db, await master(db)), 0);
   close();
 });
 
@@ -89,20 +90,20 @@ test('confirming a duplicate takes it out of Review and reports; reopening bring
   await L.saveLinkedItem(db, 'i2', 'Blue');
   const api = fakeApi({ i1: { added: [tx('x1')] }, i2: { accounts: [acct('a2')], added: [tx('x2', { account_id: 'a2' })] } });
   await L.syncAll(db, api);
-  assert.equal((await L.reviewCounts(db, '2026-12-01', '2026-12-31')).duplicates, 0);
+  assert.equal((await L.reviewCounts(db, await master(db), '2026-12-01', '2026-12-31')).duplicates, 0);
   assert.equal((await L.accountSuggestions(db)).length, 1);
   await L.decideAccounts(db, 'a1', 'a2', 'same');
-  assert.equal((await L.reviewCounts(db, '2026-12-01', '2026-12-31')).duplicates, 1);
+  assert.equal((await L.reviewCounts(db, await master(db), '2026-12-01', '2026-12-31')).duplicates, 1);
   await L.decideDuplicate(db, 'x2', 'confirm');
-  assert.equal((await L.reviewCounts(db, '2026-12-01', '2026-12-31')).duplicates, 0);
-  assert.equal((await L.confirmedDuplicates(db)).length, 1);
+  assert.equal((await L.reviewCounts(db, await master(db), '2026-12-01', '2026-12-31')).duplicates, 0);
+  assert.equal((await L.confirmedDuplicates(db, await master(db))).length, 1);
   await L.syncAll(db, api);
-  assert.equal((await L.confirmedDuplicates(db)).length, 1, 'decision survives a sync');
+  assert.equal((await L.confirmedDuplicates(db, await master(db))).length, 1, 'decision survives a sync');
   await L.decideDuplicate(db, 'x2', 'reopen');
-  assert.equal((await L.reviewCounts(db, '2026-12-01', '2026-12-31')).duplicates, 1);
+  assert.equal((await L.reviewCounts(db, await master(db), '2026-12-01', '2026-12-31')).duplicates, 1);
   await L.decideDuplicate(db, 'x2', 'confirm');
   await L.decideDuplicate(db, 'x2', 'keep');
-  assert.equal((await L.confirmedDuplicates(db)).length, 0, 'restoring a confirmed copy clears the confirmation');
+  assert.equal((await L.confirmedDuplicates(db, await master(db))).length, 0, 'restoring a confirmed copy clears the confirmation');
   close();
 });
 
@@ -136,8 +137,8 @@ test('report CSV holds exactly the profit and loss rows and totals match to the 
   await L.setCategory(db, 'per', await catId(db, 'Meals'));
   await L.setBusiness(db, 'per', false);
   await L.setCategory(db, 'pen', await catId(db, 'Meals'));
-  const pnl = await L.profitAndLoss(db, '2026-12-01', '2026-12-31');
-  const { csv, count } = await L.reportCsv(db, '2026-12-01', '2026-12-31');
+  const pnl = await L.profitAndLoss(db, await master(db), '2026-12-01', '2026-12-31');
+  const { csv, count } = await L.reportCsv(db, await master(db), '2026-12-01', '2026-12-31');
   assert.equal(count, 5, 'every row in the period, counted or not');
   const lines = csv.trim().split('\r\n');
   const table = lines.slice(lines.indexOf('') + 2).map((l) => l.slice(1, -1).split('","'));
@@ -158,7 +159,7 @@ test('rules fill blanks only, record where a category came from, and preview fir
   await L.saveLinkedItem(db, 'i1', 'Blue');
   await L.syncItem(db, fakeApi({ i1: { added: [tx('u1', { name: 'Uber 1', merchant_name: 'Uber' }), tx('u2', { name: 'Uber 2', merchant_name: 'Uber', amount: 6 })] } }), 'i1');
   await L.setCategory(db, 'u1', await catId(db, 'Meals'));
-  assert.equal((await L.rulePreview(db, 'uber')).wins, 1);
+  assert.equal((await L.rulePreview(db, await master(db), 'uber')).wins, 1);
   await L.addRule(db, 'uber', await catId(db, 'Travel'));
   const rows = await db.all<{ transaction_id: string; category_source: string }>('SELECT transaction_id, category_source FROM transactions ORDER BY transaction_id');
   assert.deepEqual(rows.map((r) => r.category_source), ['you', 'rule']);

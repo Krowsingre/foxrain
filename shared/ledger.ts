@@ -228,6 +228,55 @@ CREATE TABLE IF NOT EXISTS currency_assessment (
 );
 `;
 
+/** Tables added in ledger version 7 (profiles). Windows creates them in desktop/src/main/migrations.ts (frozen copy). */
+export const SCHEMA_V7_TABLES = `
+-- P1: named views over the one ledger. Master is built in and holds every account.
+CREATE TABLE IF NOT EXISTS profiles (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  name                TEXT NOT NULL,
+  kind                TEXT NOT NULL CHECK (kind IN ('master', 'custom')),
+  status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+  template            TEXT CHECK (template IN ('business', 'personal')),
+  sort_order          INTEGER NOT NULL DEFAULT 0,
+  membership_version  INTEGER NOT NULL DEFAULT 0,
+  created_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_master ON profiles(kind) WHERE kind = 'master';
+-- P1: a custom profile's accounts, by permanent identity. conflict_with is set while a merge left two filters to choose from.
+CREATE TABLE IF NOT EXISTS profile_accounts (
+  profile_id         INTEGER NOT NULL REFERENCES profiles(id),
+  ledger_account_id  INTEGER NOT NULL REFERENCES ledger_accounts(id),
+  use_filter         TEXT NOT NULL DEFAULT 'all' CHECK (use_filter IN ('all', 'business', 'personal')),
+  added_at           TEXT NOT NULL DEFAULT (datetime('now')),
+  conflict_with      TEXT,
+  PRIMARY KEY (profile_id, ledger_account_id)
+);
+-- P1: what changed and when, for the record and for stored plans. Reports use current membership for all dates.
+CREATE TABLE IF NOT EXISTS profile_account_history (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  profile_id         INTEGER NOT NULL,
+  ledger_account_id  INTEGER NOT NULL,
+  use_filter         TEXT,
+  from_at            TEXT NOT NULL DEFAULT (datetime('now')),
+  to_at              TEXT
+);
+-- P1: memberships of both accounts just before a merge, so a reversal can restore them.
+CREATE TABLE IF NOT EXISTS identity_merge_snapshots (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_ledger_id     INTEGER NOT NULL,
+  to_ledger_id       INTEGER NOT NULL,
+  memberships_json   TEXT NOT NULL,
+  created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+  reversed_at        TEXT
+);
+-- P4: per-profile preferences. Device settings stay on the device.
+CREATE TABLE IF NOT EXISTS profile_prefs (
+  profile_id  INTEGER NOT NULL REFERENCES profiles(id),
+  key         TEXT NOT NULL,
+  value       TEXT,
+  PRIMARY KEY (profile_id, key)
+);
+`;
 export const SCHEMA = `
 PRAGMA foreign_keys = ON;
 
@@ -392,8 +441,9 @@ CREATE TABLE IF NOT EXISTS ledger_meta (
   value  TEXT
 );
 ${SCHEMA_V4_TABLES}
-${SCHEMA_V6_TABLES}`;
-// SCHEMA_V7_TABLES is added by upgradeToVersion7 (the iPhone) and migration 7 (Windows).
+${SCHEMA_V6_TABLES}
+${SCHEMA_V7_TABLES}`;
+// Existing iPhone ledgers get SCHEMA_V7_TABLES from upgradeToVersion7; Windows from migration 7.
 
 /** The item that manual accounts belong to. It is never synced, listed as a bank, or removed. */
 export const MANUAL_ITEM = 'manual';
@@ -2677,14 +2727,14 @@ async function csvOf(db: LedgerDb, ctx: ProfileContext, f: TxnFilter): Promise<{
       csvText(c?.name ?? null), csvText(c?.tax_line ?? null), csvText(r.use),
       csvText(r.pending ? 'yes' : 'no'), csvText(status), csvText(r.currency_code ?? r.currency_state)].join(',');
   });
-  return { csv: [...profileHeader(ctx), head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: rows.length };
+  return { csv: [...profileHeader(ctx), '', head.map(csvText).join(','), ...body].join('\r\n') + '\r\n', count: rows.length };
 }
 
 /** P3: exports name the profile and the memberships they were made with. */
 function profileHeader(ctx: ProfileContext): string[] {
   const members = ctx.kind === 'master' ? 'every account' : ctx.members.map((m) => `${m.ledger_account_id}:${m.use_filter}${m.provisional ? ':provisional' : ''}`).join(' ') || 'none';
   return [`${csvText('Profile')},${csvText(ctx.name)}`, `${csvText('Profile id')},${csvText(String(ctx.profile_id))}`,
-    `${csvText('Profile accounts')},${csvText(members)}`, `${csvText('Membership version')},${csvText(String(ctx.version))}`, ''];
+    `${csvText('Profile accounts')},${csvText(members)}`, `${csvText('Membership version')},${csvText(String(ctx.version))}`];
 }
 
 /** The report CSV's columns after the basic ones (1A.2a). Defined next to the policy so they can't drift. */
@@ -3897,55 +3947,6 @@ export async function savingsEligible(db: LedgerDb, account_id: string): Promise
 
 // ---- profiles (P1 to P5) ----------------------------------------------------------
 
-/** Tables added in ledger version 7 (profiles). Windows creates them in desktop/src/main/migrations.ts (frozen copy). */
-export const SCHEMA_V7_TABLES = `
--- P1: named views over the one ledger. Master is built in and holds every account.
-CREATE TABLE IF NOT EXISTS profiles (
-  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-  name                TEXT NOT NULL,
-  kind                TEXT NOT NULL CHECK (kind IN ('master', 'custom')),
-  status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
-  template            TEXT CHECK (template IN ('business', 'personal')),
-  sort_order          INTEGER NOT NULL DEFAULT 0,
-  membership_version  INTEGER NOT NULL DEFAULT 0,
-  created_at          TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_master ON profiles(kind) WHERE kind = 'master';
--- P1: a custom profile's accounts, by permanent identity. conflict_with is set while a merge left two filters to choose from.
-CREATE TABLE IF NOT EXISTS profile_accounts (
-  profile_id         INTEGER NOT NULL REFERENCES profiles(id),
-  ledger_account_id  INTEGER NOT NULL REFERENCES ledger_accounts(id),
-  use_filter         TEXT NOT NULL DEFAULT 'all' CHECK (use_filter IN ('all', 'business', 'personal')),
-  added_at           TEXT NOT NULL DEFAULT (datetime('now')),
-  conflict_with      TEXT,
-  PRIMARY KEY (profile_id, ledger_account_id)
-);
--- P1: what changed and when, for the record and for stored plans. Reports use current membership for all dates.
-CREATE TABLE IF NOT EXISTS profile_account_history (
-  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-  profile_id         INTEGER NOT NULL,
-  ledger_account_id  INTEGER NOT NULL,
-  use_filter         TEXT,
-  from_at            TEXT NOT NULL DEFAULT (datetime('now')),
-  to_at              TEXT
-);
--- P1: memberships of both accounts just before a merge, so a reversal can restore them.
-CREATE TABLE IF NOT EXISTS identity_merge_snapshots (
-  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-  from_ledger_id     INTEGER NOT NULL,
-  to_ledger_id       INTEGER NOT NULL,
-  memberships_json   TEXT NOT NULL,
-  created_at         TEXT NOT NULL DEFAULT (datetime('now')),
-  reversed_at        TEXT
-);
--- P4: per-profile preferences. Device settings stay on the device.
-CREATE TABLE IF NOT EXISTS profile_prefs (
-  profile_id  INTEGER NOT NULL REFERENCES profiles(id),
-  key         TEXT NOT NULL,
-  value       TEXT,
-  PRIMARY KEY (profile_id, key)
-);
-`;
 export const MASTER_SQL = "INSERT INTO profiles (name, kind, sort_order) SELECT 'Master', 'master', 0 WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE kind = 'master')";
 
 export type UseFilter = 'all' | 'business' | 'personal';
@@ -3986,6 +3987,18 @@ export async function profileContext(db: LedgerDb, profile_id: number): Promise<
     'SELECT ledger_account_id, use_filter, conflict_with FROM profile_accounts WHERE profile_id = ? ORDER BY ledger_account_id', profile_id))
     .map((m) => ({ ledger_account_id: m.ledger_account_id, use_filter: m.use_filter, provisional: m.conflict_with != null }));
   return { profile_id: p.id, kind: p.kind, name: p.name, version: p.membership_version, members };
+}
+
+/**
+ * P3: the context for one request. It is resolved when the request starts and used until it
+ * ends. If membership changed since the window read it, the request is refused with
+ * PROFILE_CHANGED so the window reloads and shows a new preview instead of applying an old one.
+ */
+export async function contextForRequest(db: LedgerDb, ref: { profile_id: number; version: number } | null | undefined): Promise<ProfileContext> {
+  if (!ref || !Number.isSafeInteger(ref.profile_id)) throw new Error('No profile given.');
+  const ctx = await profileContext(db, ref.profile_id);
+  if (ctx.version !== ref.version) throw new Error('PROFILE_CHANGED');
+  return ctx;
 }
 
 export async function masterContext(db: LedgerDb): Promise<ProfileContext> {
@@ -4203,7 +4216,14 @@ export async function profilePrefs(db: LedgerDb, profile_id: number): Promise<Re
   return Object.fromEntries(rows.filter((r) => r.value != null).map((r) => [r.key, r.value as string]));
 }
 
-export const PROFILE_PREF_KEYS = ['headline', 'period', 'color'] as const;
+export const PROFILE_PREF_KEYS = ['headline', 'period', 'color', 'tiles'] as const;
+
+/** P1: the permanent accounts of one bank link, for "Which profiles should these accounts join?". */
+export function itemLedgerAccounts(db: LedgerDb, item_id: string): Promise<{ ledger_account_id: number; name: string; mask: string | null }[]> {
+  return db.all(
+    `SELECT DISTINCT a.ledger_account_id, a.name, a.mask FROM accounts a
+      WHERE a.item_id = ? AND a.ledger_account_id IS NOT NULL ORDER BY a.name, a.mask`, item_id);
+}
 export async function setProfilePref(db: LedgerDb, profile_id: number, key: (typeof PROFILE_PREF_KEYS)[number], value: string | null) {
   if (!PROFILE_PREF_KEYS.includes(key)) throw new Error('Unknown preference.');
   if (!(await db.get('SELECT 1 AS x FROM profiles WHERE id = ?', profile_id))) throw new Error('That profile no longer exists.');
@@ -4228,6 +4248,7 @@ export async function profileBalance(db: LedgerDb, ctx: ProfileContext): Promise
   }
   if (!ledgerIds.length) return { cents: null, reason: 'empty' };
   let total = 0;
+  let counted = 0;
   for (const id of ledgerIds) {
     const accts = await db.all<{ account_id: string; source: string; type: string | null }>('SELECT account_id, source, type FROM accounts WHERE ledger_account_id = ?', id);
     let best: { cents: number; at: string } | null = null;
@@ -4243,9 +4264,15 @@ export async function profileBalance(db: LedgerDb, ctx: ProfileContext): Promise
       const at = b.source_as_of ?? '';
       if (!best || at > best.at) best = { cents: b.current_cents, at };
     }
-    if (!best) return { cents: null, reason: 'no_eligible_balance' };
+    // Master's tile counts eligible accounts only (P4); a custom profile needs every member eligible (P2).
+    if (!best) {
+      if (ctx.kind === 'master') continue;
+      return { cents: null, reason: 'no_eligible_balance' };
+    }
     total += best.cents;
+    counted++;
   }
+  if (!counted) return { cents: null, reason: 'no_eligible_balance' };
   return { cents: total, reason: 'ok' };
 }
 

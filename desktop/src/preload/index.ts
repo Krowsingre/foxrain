@@ -14,26 +14,9 @@ type AccountChoice = Awaited<ReturnType<typeof import('../../../shared/ledger').
 
 const call = <T,>(channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args) as Promise<T>;
 
-// P3: the profile every scoped request carries. generation goes up on every switch and every
-// reload; a response from an older generation is dropped (never delivered), so switching
-// A to B and back to A can't show A's old results.
-let profile: { profile_id: number; version: number } | null = null;
-let generation = 0;
-const changedListeners = new Set<() => void>();
-const scoped = <T,>(channel: string, ...args: unknown[]): Promise<T> => {
-  if (!profile) return new Promise<T>(() => {});
-  const g = generation;
-  return (ipcRenderer.invoke(channel, { ...profile }, ...args) as Promise<T>).then(
-    (r) => (g === generation ? r : new Promise<T>(() => {})),
-    (e: unknown) => {
-      if (g !== generation) return new Promise<T>(() => {});
-      if (e instanceof Error && e.message.includes('PROFILE_CHANGED')) {
-        changedListeners.forEach((fn) => fn());
-        return new Promise<T>(() => {});
-      }
-      throw e;
-    });
-};
+import { profileGate } from './profile-gate';
+const gate = profileGate((channel, ...args) => ipcRenderer.invoke(channel, ...args));
+const scoped = <T,>(channel: string, ...args: unknown[]) => gate.scoped<T>(channel, ...args);
 
 const foxrain = {
   setupStatus: () => call<{ configured: boolean; serverUrl: string }>('setup:status'),
@@ -41,7 +24,7 @@ const foxrain = {
 
   linkToken: () => call<string>('bank:linkToken'),
   bankLinked: (publicToken: string, institution: string | null, institutionId: string | null) =>
-    call<number>('bank:linked', publicToken, institution, institutionId),
+    call<{ changes: number; item_id: string; accounts: { ledger_account_id: number; name: string; mask: string | null }[] }>('bank:linked', publicToken, institution, institutionId),
   syncAll: () => call<SyncSummary>('bank:syncAll'),
   syncBank: (itemId: string) => call<number>('bank:sync', itemId),
   lastSynced: () => call<string | null>('bank:lastSynced'),
@@ -53,16 +36,8 @@ const foxrain = {
   splitPreview: (a: string, b: string) => call<SplitPreview>('bank:splitPreview', a, b),
 
   /** Sets the profile every scoped request uses and drops results from the one before. */
-  setProfile: (ref: { profile_id: number; version: number }) => {
-    profile = { profile_id: ref.profile_id, version: ref.version };
-    generation++;
-  },
-  onProfileChanged: (fn: () => void) => {
-    changedListeners.add(fn);
-    return () => {
-      changedListeners.delete(fn);
-    };
-  },
+  setProfile: (ref: { profile_id: number; version: number }) => gate.set(ref),
+  onProfileChanged: (fn: () => void) => gate.onChanged(fn),
   profiles: () => call<Profile[]>('profile:list'),
   profileContext: (id: number) => call<ProfileContext>('profile:context', id),
   addProfile: (name: string, template: 'business' | 'personal' | null) => call<number>('profile:add', name, template),
@@ -75,7 +50,7 @@ const foxrain = {
   askPrompts: () => call<AskPrompt[]>('profile:askPrompts'),
   answerAsk: (ledgerAccountId: number, a: 'ask' | 'keep') => call<void>('profile:answerAsk', ledgerAccountId, a),
   profilePrefs: (id: number) => call<Record<string, string>>('profile:prefs', id),
-  setProfilePref: (id: number, key: 'headline' | 'period' | 'color', value: string | null) => call<void>('profile:setPref', id, key, value),
+  setProfilePref: (id: number, key: 'headline' | 'period' | 'color' | 'tiles', value: string | null) => call<void>('profile:setPref', id, key, value),
   profileBalance: () => scoped<ProfileBalance>('profile:balance'),
   removeBank: (itemId: string) => call<void>('bank:remove', itemId),
 
