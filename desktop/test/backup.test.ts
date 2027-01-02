@@ -78,7 +78,7 @@ function bank(rows = ROWS, calls: string[] = []) {
   return {
     sync: async (item: string, cursor: string | null) => {
       calls.push(`${item}:${cursor ?? 'none'}`);
-      return { item_id: item, next_cursor: `c${calls.length}`, has_more: false, accounts: ACCOUNTS[item as 'i1'] ?? [], added: rows, modified: [], removed: [] };
+      return { item_id: item, next_cursor: `c${calls.length}`, has_more: false, accounts: ACCOUNTS[item as 'i1'] ?? [], added: rows, modified: [], removed: [], transactions_update_status: 'HISTORICAL_UPDATE_COMPLETE' };
     },
     removeItem: async () => ({ ok: true }),
   } as unknown as L.Api;
@@ -253,6 +253,32 @@ test('2B.0: restore needs books at the backup’s ledger version', async () => {
     src.s.exec('PRAGMA user_version = 6');
     await assert.rejects(B.restoreInto(src.db, parsed), /ledger version/);
     src.s.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2B.0: restored history coverage is marked restored until a sync made after the restore', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'foxrain-backup-'));
+  try {
+    const src = await phoneBooks(dir, 'k');
+    await rich(src.db);
+    await L.refreshCoverage(src.db);
+    const states = (db: Database.Database) => db.prepare("SELECT state, evidence FROM coverage_intervals WHERE superseded_at IS NULL AND source = 'sync' AND state = 'provider_complete'").all() as { state: string; evidence: string }[];
+    const before = states(src.s);
+    assert.ok(before.length > 0, 'the fixture has verified history');
+    const { text } = await B.exportStream(src.db, '0.14.0', node);
+    src.s.close();
+    const dst = windowsBooks(join(dir, 'w'), 'k2');
+    await B.restoreInto(dst.db, B.parseStream(text, V, node));
+    const restored = states(dst.s);
+    assert.equal(restored.length, before.length, 'the same intervals still count');
+    assert.ok(restored.every((r) => JSON.parse(r.evidence).restored === true), 'each is marked restored');
+    await L.syncAll(dst.db, bank());
+    await L.refreshCoverage(dst.db);
+    const after = states(dst.s);
+    assert.ok(after.some((r) => !JSON.parse(r.evidence).restored), 'a sync after the restore verifies from then on');
+    dst.s.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
