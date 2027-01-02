@@ -470,6 +470,10 @@ export type TxnSort = 'date' | 'description' | 'category' | 'account' | 'amount'
 /** The active duplicate decision for t, if any (alias d). */
 const DUP_JOIN = 'LEFT JOIN duplicate_decisions d ON d.transaction_id = t.transaction_id AND d.superseded_at IS NULL';
 
+/** The matcher's currency condition for two rows: the same code (or both none) and the same check state. */
+const SAME_DUP_CURRENCY = (a: string, b: string) =>
+  `(COALESCE(${a}.currency_code, '') = COALESCE(${b}.currency_code, '') AND ${a}.currency_state = ${b}.currency_state)`;
+
 /** A row's fingerprint for a duplicate decision: what the matcher compares, except the account. */
 const KEY_OF = (id: string) =>
   `(SELECT x.date || '|' || x.amount_cents || '|' || COALESCE(x.merchant, '') || '|' || COALESCE(x.description, '') || '|' || x.pending
@@ -1447,7 +1451,7 @@ export async function setCategoryFlexibility(db: LedgerDb, id: number, flexibili
   const c = await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', id);
   if (!c || c.scope !== 'personal' || c.kind !== 'expense') throw new Error('Flexibility is for personal spending categories.');
   if (!['fixed', 'needed', 'optional', 'irregular'].includes(flexibility)) throw new Error('Unknown flexibility.');
-  if (!Number.isInteger(protected_cents) || protected_cents < 0) throw new Error('Enter the protected amount in dollars and cents.');
+  if (!Number.isSafeInteger(protected_cents) || protected_cents < 0) throw new Error('Enter the protected amount in dollars and cents.');
   await db.run("UPDATE categories SET flexibility = ?, flexibility_source = 'you', protected_cents = ? WHERE id = ?", flexibility, protected_cents, id);
 }
 
@@ -1654,7 +1658,7 @@ const newId = async (db: LedgerDb) => `manual-${(await db.get<{ id: string }>('S
 function checkAccountInput(a: ManualAccountInput) {
   if (!a.name.trim()) throw new Error('Account name is empty.');
   if (!['cash', 'bank', 'card'].includes(a.kind)) throw new Error('Choose cash, bank or card.');
-  if (a.opening_balance_cents != null && !Number.isInteger(a.opening_balance_cents)) throw new Error('Opening balance is not an amount.');
+  if (a.opening_balance_cents != null && !Number.isSafeInteger(a.opening_balance_cents)) throw new Error('Opening balance is not an amount.');
   if (a.opening_balance_cents != null && !isDate(a.opening_balance_date))
     throw new Error('An opening balance needs its date.');
 }
@@ -1693,12 +1697,16 @@ export async function updateManualAccount(db: LedgerDb, account_id: string, a: M
 }
 
 /** Only an account with no entries can be removed, so no history is lost. */
-export async function removeManualAccount(db: LedgerDb, account_id: string) {
-  const n = await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions WHERE account_id = ?', account_id);
-  if (n!.n > 0) throw new Error('Delete this account’s entries first.');
-  if (!(await db.get("SELECT 1 AS x FROM accounts WHERE account_id = ? AND source = 'manual'", account_id)))
-    throw new Error('Manual account not found.');
-  await db.run('DELETE FROM accounts WHERE account_id = ?', account_id);
+export function removeManualAccount(db: LedgerDb, account_id: string): Promise<void> {
+  // One write, under the write lock: the empty check is part of the delete, so an entry saved
+  // meanwhile can never be removed with the account (audit C4).
+  return serialized(() => db.transaction(async () => {
+    if (!(await db.get("SELECT 1 AS x FROM accounts WHERE account_id = ? AND source = 'manual'", account_id)))
+      throw new Error('Manual account not found.');
+    await db.run(`DELETE FROM accounts WHERE account_id = ? AND source = 'manual'
+                    AND NOT EXISTS (SELECT 1 FROM transactions WHERE account_id = ?)`, account_id, account_id);
+    if (await db.get('SELECT 1 AS x FROM accounts WHERE account_id = ?', account_id)) throw new Error('Delete this account’s entries first.');
+  }));
 }
 
 export function manualAccounts(db: LedgerDb): Promise<ManualAccount[]> {
@@ -1730,7 +1738,7 @@ export type ManualEntryInput = {
 
 function checkEntry(e: Pick<ManualEntryInput, 'date' | 'amount_cents' | 'direction' | 'description'>) {
   if (!isDate(e.date)) throw new Error('Enter a real date, as YYYY-MM-DD.');
-  if (!Number.isInteger(e.amount_cents) || e.amount_cents <= 0) throw new Error('Amount must be more than 0.');
+  if (!Number.isSafeInteger(e.amount_cents) || e.amount_cents <= 0) throw new Error('Amount must be more than 0.');
   if (e.direction !== 'in' && e.direction !== 'out') throw new Error('Choose money in or money out.');
   if (!e.description.trim()) throw new Error('Description is empty.');
 }
@@ -1773,9 +1781,16 @@ export function addManualEntry(db: LedgerDb, e: ManualEntryInput): Promise<strin
     checkEntry(e);
     if (!e.entry_key) throw new Error('Entry key is missing.');
     const seen = await db.get<{ transaction_id: string }>('SELECT transaction_id FROM transactions WHERE entry_key = ?', e.entry_key);
-    if (seen) return seen.transaction_id;
+    if (seen) {
+      // A transfer saved before 0.12.1 could stop between its rows and its confirmation (audit C3).
+      // A retry finishes it if it still matches; otherwise the pair waits in Review.
+      const open = await db.get<{ id: number }>(
+        "SELECT id FROM transfer_links WHERE status = 'suggested' AND evidence = 'entered' AND ? IN (out_id, in_id)", seen.transaction_id);
+      if (open) await db.transaction(() => decideTransferIn(db, open.id, 'confirm')).catch(() => undefined);
+      return seen.transaction_id;
+    }
     const signed = e.direction === 'out' ? e.amount_cents : -e.amount_cents;
-    let linkId: number | null = null;
+    let transfer = false;
     let id = '';
     await db.transaction(async () => {
       if (e.transfer_account_id) {
@@ -1789,26 +1804,17 @@ export function addManualEntry(db: LedgerDb, e: ManualEntryInput): Promise<strin
         const other = await insertEntry(db, `${e.entry_key}:other`, e.transfer_account_id, { ...e, note: null }, -signed, null, null);
         const [out_id, in_id] = signed > 0 ? [mine, other] : [other, mine];
         await db.run("INSERT INTO transfer_links (out_id, in_id, status, evidence) VALUES (?, ?, 'suggested', 'entered')", out_id, in_id);
-        linkId = (await db.get<{ id: number }>('SELECT id FROM transfer_links WHERE out_id = ? AND in_id = ?', out_id, in_id))!.id;
+        const linkId = (await db.get<{ id: number }>('SELECT id FROM transfer_links WHERE out_id = ? AND in_id = ?', out_id, in_id))!.id;
+        // Confirmed in the same transaction: both rows and the pair are saved together, or nothing is.
+        await decideTransferIn(db, linkId, 'confirm');
+        transfer = true;
         id = mine;
         return;
       }
       const cat = e.category_id ?? null;
       id = await insertEntry(db, e.entry_key, e.account_id, e, signed, cat, cat == null ? null : 'you');
     });
-    if (linkId != null) {
-      try {
-        await confirmTransfer(db, linkId);
-      } catch (err) {
-        // Nothing half-saved: remove both sides and their link, so a retry starts clean (Codex review on #25).
-        await db.transaction(async () => {
-          const l = await db.get<{ out_id: string; in_id: string }>('SELECT out_id, in_id FROM transfer_links WHERE id = ?', linkId);
-          await db.run('DELETE FROM transfer_links WHERE id = ?', linkId);
-          if (l) await db.run("DELETE FROM transactions WHERE origin = 'manual' AND transaction_id IN (?, ?)", l.out_id, l.in_id);
-        });
-        throw err;
-      }
-    } else {
+    if (!transfer) {
       await writeRulePlan(db, await planRules(db));
       await findTransfers(db);
       await findRefunds(db);
@@ -1824,10 +1830,13 @@ export function updateManualEntry(db: LedgerDb, transaction_id: string,
     checkEntry(e);
     if (!(await db.get("SELECT 1 AS x FROM transactions WHERE transaction_id = ? AND origin = 'manual'", transaction_id)))
       throw new Error('Only entries you added can be changed.');
-    await db.run(
-      'UPDATE transactions SET date = ?, amount_cents = ?, description = ? WHERE transaction_id = ?',
-      e.date, e.direction === 'out' ? e.amount_cents : -e.amount_cents, e.description.trim(), transaction_id);
-    await recheckLinks(db);
+    // The edit and the recheck of any pair it's in are one transaction (audit C3).
+    await db.transaction(async () => {
+      await db.run(
+        'UPDATE transactions SET date = ?, amount_cents = ?, description = ? WHERE transaction_id = ?',
+        e.date, e.direction === 'out' ? e.amount_cents : -e.amount_cents, e.description.trim(), transaction_id);
+      await recheckLinks(db);
+    });
     await findTransfers(db);
     await findRefunds(db);
   });
@@ -1842,8 +1851,16 @@ export function deleteManualEntry(db: LedgerDb, transaction_id: string): Promise
     await db.run('DELETE FROM receipts WHERE transaction_id = ?', transaction_id);
     await db.run('DELETE FROM transactions WHERE transaction_id = ?', transaction_id);
     await recheckLinks(db);
-    await db.run("DELETE FROM transfer_links WHERE status <> 'confirmed' AND (out_id = ? OR in_id = ?)", transaction_id, transaction_id);
-    await db.run("DELETE FROM refund_links WHERE status <> 'confirmed' AND (refund_id = ? OR purchase_id = ?)", transaction_id, transaction_id);
+    // Suggestions for the deleted row go. A pair it was confirmed in stays in Review while the other
+    // side is still in your books, and goes once both sides are gone (audit C2).
+    await db.run("DELETE FROM transfer_links WHERE status IN ('suggested', 'rejected') AND (out_id = ? OR in_id = ?)", transaction_id, transaction_id);
+    await db.run(`DELETE FROM transfer_links WHERE status = 'needs_review' AND (out_id = ? OR in_id = ?)
+                    AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id IN (transfer_links.out_id, transfer_links.in_id))`,
+      transaction_id, transaction_id);
+    await db.run("DELETE FROM refund_links WHERE status IN ('suggested', 'rejected') AND (refund_id = ? OR purchase_id = ?)", transaction_id, transaction_id);
+    await db.run(`DELETE FROM refund_links WHERE status = 'needs_review' AND (refund_id = ? OR purchase_id = ?)
+                    AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id IN (refund_links.refund_id, refund_links.purchase_id))`,
+      transaction_id, transaction_id);
   }));
 }
 
@@ -2011,7 +2028,9 @@ export async function markDuplicates(db: LedgerDb): Promise<number> {
                   OR COALESCE(o.description, '') <> COALESCE(duplicate_decisions.decided_other_description, '')
                   -- date, merchant and pending too (audit of 1A, finding 2)
                   OR ${KEY_OF('t.transaction_id')} IS NOT COALESCE(duplicate_decisions.decided_key, ${KEY_OF('t.transaction_id')})
-                  OR ${KEY_OF('o.transaction_id')} IS NOT COALESCE(duplicate_decisions.decided_other_key, ${KEY_OF('o.transaction_id')})))`,
+                  OR ${KEY_OF('o.transaction_id')} IS NOT COALESCE(duplicate_decisions.decided_other_key, ${KEY_OF('o.transaction_id')})
+                  -- the matcher's currency condition: a currency-only correction asks again (audit B1)
+                  OR ${SAME_DUP_CURRENCY('t', 'o')} = 0))`,
   );
   const r = await db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM transactions t ${DUP_JOIN} WHERE ${POSSIBLE}`);
   return r?.n ?? 0;
@@ -2100,6 +2119,7 @@ export function duplicateCandidates(db: LedgerDb, transaction_id: string): Promi
         AND COALESCE(a.ledger_account_id, a.account_id) = COALESCE(sa.ledger_account_id, sa.account_id)
         AND t.date = s.date AND t.amount_cents = s.amount_cents AND t.pending = s.pending
         AND COALESCE(t.merchant, '') = COALESCE(s.merchant, '') AND COALESCE(t.description, '') = COALESCE(s.description, '')
+        AND ${SAME_DUP_CURRENCY('t', 's')} AND t.origin = 'bank' AND s.origin = 'bank'
       ORDER BY t.rowid`,
     transaction_id,
   );
@@ -2113,6 +2133,9 @@ export function confirmLegacyDecision(db: LedgerDb, transaction_id: string, othe
     const t = await db.get<{ amount_cents: number; description: string | null }>(
       'SELECT amount_cents, description FROM transactions WHERE transaction_id = ?', transaction_id);
     if (!d || !t) return;
+    // The pair you pick is checked again when it's saved, with the picker's rules (audit B2).
+    if (other_transaction_id != null && !(await duplicateCandidates(db, transaction_id)).some((c) => c.transaction_id === other_transaction_id))
+      throw new Error('That transaction can’t be a copy of this one.');
     await db.run("UPDATE duplicate_decisions SET superseded_at = datetime('now') WHERE transaction_id = ? AND superseded_at IS NULL", transaction_id);
     await db.run(
       `INSERT INTO duplicate_decisions (transaction_id, other_transaction_id, verdict, state, decided_at, decided_amount_cents, decided_description,
@@ -2842,6 +2865,9 @@ export function decideAccounts(db: LedgerDb, accountA: string, accountB: string,
     const la = await db.get<{ id: number }>('SELECT ledger_account_id AS id FROM accounts WHERE account_id = ?', a);
     const lb = await db.get<{ id: number }>('SELECT ledger_account_id AS id FROM accounts WHERE account_id = ?', b);
     if (!la || !lb) throw new Error('Account not found.');
+    // Linking a manual account to a bank account is a later step (MERGER §2.4): refused here, not only in the picker (audit C5).
+    if (await db.get("SELECT 1 AS x FROM accounts WHERE account_id IN (?, ?) AND source = 'manual'", a, b))
+      throw new Error('A manual account can’t be joined to a bank account.');
     const prev = await db.get<{ decision: string; prev_ledger_account_id: number | null; moved_accounts: string | null }>(
       'SELECT decision, prev_ledger_account_id, moved_accounts FROM account_identity_decisions WHERE plaid_account_a = ? AND plaid_account_b = ?', a, b);
     let prevId = prev?.prev_ledger_account_id ?? null;
@@ -3094,10 +3120,14 @@ export function decideTransfer(db: LedgerDb, id: number, action: 'confirm' | 're
 }
 
 /** A transfer you entered between two manual accounts is your answer already. */
-const confirmTransfer = (db: LedgerDb, id: number) => decideTransferNow(db, id, 'confirm');
 
 function decideTransferNow(db: LedgerDb, id: number, action: 'confirm' | 'reject'): Promise<void> {
-  return (db.transaction(async () => {
+  return db.transaction(() => decideTransferIn(db, id, action));
+}
+
+/** A transfer decision, run inside the caller's transaction. */
+function decideTransferIn(db: LedgerDb, id: number, action: 'confirm' | 'reject'): Promise<void> {
+  return ((async () => {
     const l = await db.get<{ id: number; status: string; out_id: string; in_id: string;
       out_prev_category_id: number | null; out_prev_category_source: string | null; in_prev_category_id: number | null; in_prev_category_source: string | null }>(
       'SELECT * FROM transfer_links WHERE id = ?', id);
@@ -3150,7 +3180,7 @@ function decideTransferNow(db: LedgerDb, id: number, action: 'confirm' | 'reject
       if (was === 'confirmed' || was === 'needs_review') await restoreTransferCategories(db, l);
       await db.run("UPDATE transfer_links SET status = 'rejected', decided_at = datetime('now'), source = 'you' WHERE id = ?", id);
     }
-  }));
+  })());
 }
 
 async function restoreTransferCategories(db: LedgerDb, l: { out_id: string; in_id: string;
@@ -3171,7 +3201,9 @@ async function recheckLinks(db: LedgerDb) {
     `SELECT l.* FROM transfer_links l
        LEFT JOIN transactions o ON o.transaction_id = l.out_id LEFT JOIN transactions i ON i.transaction_id = l.in_id
       WHERE l.status = 'confirmed' AND (o.transaction_id IS NULL OR i.transaction_id IS NULL
-        OR o.amount_cents <> l.out_amount_cents OR i.amount_cents <> l.in_amount_cents OR o.date <> l.out_date OR i.date <> l.in_date)`);
+        OR o.amount_cents <> l.out_amount_cents OR i.amount_cents <> l.in_amount_cents OR o.date <> l.out_date OR i.date <> l.in_date
+        -- a currency-only correction too (audit B1)
+        OR NOT ${SAME_CURRENCY('o', 'i')})`);
   for (const l of changed) {
     await restoreTransferCategories(db, l);
     await db.run("UPDATE transfer_links SET status = 'needs_review' WHERE id = ?", l.id);
@@ -3180,7 +3212,7 @@ async function recheckLinks(db: LedgerDb) {
     `SELECT l.id, l.refund_id, l.prev_category_id, l.prev_category_source FROM refund_links l
        LEFT JOIN transactions r ON r.transaction_id = l.refund_id LEFT JOIN transactions p ON p.transaction_id = l.purchase_id
       WHERE l.status = 'confirmed' AND (r.transaction_id IS NULL OR p.transaction_id IS NULL
-        OR -r.amount_cents <> l.amount_cents OR p.amount_cents <> l.purchase_amount_cents)`);
+        OR -r.amount_cents <> l.amount_cents OR p.amount_cents <> l.purchase_amount_cents OR NOT ${SAME_CURRENCY('r', 'p')})`);
   for (const l of refunds) {
     await db.run("UPDATE transactions SET category_id = ?, category_source = ? WHERE transaction_id = ? AND category_source = 'refund'",
       l.prev_category_id, l.prev_category_source === 'none' ? null : l.prev_category_source, l.refund_id);
@@ -3735,7 +3767,7 @@ export type StatementResult =
 export async function checkStatement(db: LedgerDb, s: StatementCheck, now: Date = new Date()): Promise<StatementResult> {
   if (!isDate(s.from) || !isDate(s.to) || s.from > s.to) throw new Error('Enter the statement’s first and last dates, as YYYY-MM-DD.');
   for (const v of [s.opening_cents, s.closing_cents, s.money_in_cents, s.money_out_cents]) {
-    if (!Number.isInteger(v)) throw new Error('Enter each amount in dollars and cents.');
+    if (!Number.isSafeInteger(v)) throw new Error('Enter each amount in dollars and cents.');
   }
   if (s.money_in_cents < 0 || s.money_out_cents < 0) throw new Error('Enter money in and money out as amounts, without a minus sign.');
   const f = await rowsFingerprint(db, s.ledger_account_id, s.from, s.to);
