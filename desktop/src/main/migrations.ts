@@ -690,6 +690,51 @@ export const MIGRATIONS: Migration[] = [
         throw new Error('the upgrade invented continuity rows');
     },
   },
+  {
+    // Version 9 (desktop 0.14.0): starter category names in title case. A category you renamed keeps its name. Frozen copy.
+    to: 9,
+    changesRowsIn: ['categories'],
+    up: (db) => {
+      const rename = db.prepare(`UPDATE categories SET name = ? WHERE name = ?
+        AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.scope IS categories.scope AND c.name = ?)`);
+      for (const [from, to] of CATEGORY_NAMES_V9_FROZEN) rename.run(to, from, to);
+    },
+    check: (db) => {
+      const left = db.prepare('SELECT COUNT(*) AS n FROM categories c WHERE c.name = ? AND NOT EXISTS (SELECT 1 FROM categories d WHERE d.scope IS c.scope AND d.name = ?)');
+      for (const [from, to] of CATEGORY_NAMES_V9_FROZEN) if ((left.get(from, to) as { n: number }).n) throw new Error(`category ${from} was not renamed`);
+    },
+  },
+];
+
+/** The renames ledger version 9 makes (frozen copy of CATEGORY_NAMES_V9 in shared/ledger.ts). */
+const CATEGORY_NAMES_V9_FROZEN: [string, string][] = [
+      ['Sales / revenue', 'Sales / Revenue'],
+      ['Other income', 'Other Income'],
+      ['Car & truck', 'Car & Truck'],
+      ['Contract labor', 'Contract Labor'],
+      ['Interest & bank fees', 'Interest & Bank Fees'],
+      ['Legal & professional', 'Legal & Professional'],
+      ['Office expense', 'Office Expense'],
+      ['Rent or lease', 'Rent or Lease'],
+      ['Repairs & maintenance', 'Repairs & Maintenance'],
+      ['Taxes & licenses', 'Taxes & Licenses'],
+      ['Software & subscriptions', 'Software & Subscriptions'],
+      ['Other expense', 'Other Expense'],
+      ['Transfer between accounts', 'Transfer between Accounts'],
+      ['Credit card payment', 'Credit Card Payment'],
+      ['Home utilities', 'Home Utilities'],
+      ['Household essentials', 'Household Essentials'],
+      ['Dining out', 'Dining Out'],
+      ['Personal insurance', 'Personal Insurance'],
+      ['Education and childcare', 'Education and Childcare'],
+      ['Personal care', 'Personal Care'],
+      ['Gifts and giving', 'Gifts and Giving'],
+      ['Debt payments (principal)', 'Debt Payments (Principal)'],
+      ['Interest and fees', 'Interest and Fees'],
+      ['Taxes and reserves', 'Taxes and Reserves'],
+      ['Irregular and annual expenses', 'Irregular and Annual Expenses'],
+      ['Other personal', 'Other Personal'],
+      ['Personal income', 'Personal Income'],
 ];
 
 /** The personal categories ledger version 6 adds (frozen copy of PERSONAL_CATEGORIES in shared/ledger.ts). */

@@ -85,10 +85,10 @@ function Setup({ onDone }: { onDone: () => void }) {
   return (
     <View style={[s.fill, { paddingTop: insets.top + 40, paddingHorizontal: 22, gap: 14 }]}>
       <Logo />
-      <Text style={[s.h1, { marginTop: 10 }]}>Connect to your server</Text>
+      <Text style={[s.h1, { marginTop: 10 }]}>Connect to Your Server</Text>
       <P quiet>Paste the app token you set on your Foxrain server.</P>
       <TextInput style={s.input} value={token} onChangeText={setToken} autoCapitalize="none" autoCorrect={false} secureTextEntry
-        placeholder="App token" placeholderTextColor={C.muted} accessibilityLabel="App token" />
+        placeholder="App Token" placeholderTextColor={C.muted} accessibilityLabel="App Token" />
       <Btn kind="primary" label="Save" disabled={!token.trim()} onPress={async () => { await setAppToken(token); onDone(); }} />
     </View>
   );
@@ -159,13 +159,13 @@ function Shell({ profile, profiles, prefs: profilePrefs, reload }: {
 
   const sync = useCallback(() => run('Syncing', async () => {
     const r = await books.syncAll();
-    if (r.failed.length) showToast(`${r.failed.map((f) => f.institution_name ?? 'A bank').join(', ')} failed to sync. See Banks.`);
-    else showToast(r.changes ? `${r.changes} new or changed` : 'Up to date');
+    if (r.failed.length) showToast(`${r.failed.map((f) => f.institution_name ?? 'A Bank').join(', ')} failed to sync. See Banks.`);
+    else showToast(r.changes ? `${r.changes} new or changed` : 'Up to Date');
   }), [run, showToast]);
 
   const link = useCallback(() => run('Linking', async () => {
     if (await linkBank()) {
-      showToast('Bank linked');
+      showToast('Bank Linked');
       if (profiles.some((p) => p.kind === 'custom' && p.status === 'active') && lastLinked.length) setJoining(lastLinked);
     }
   }), [run, showToast, profiles]);
@@ -174,9 +174,9 @@ function Shell({ profile, profiles, prefs: profilePrefs, reload }: {
     const ids = months.includes(periodId) || !/^\d{4}-\d{2}$/.test(periodId) ? months : [periodId, ...months];
     return [
       ...ids.map((m) => ({ id: m, label: monthLabel(m) })),
-      { id: 'this-year', label: 'This year' },
-      { id: 'last-year', label: 'Last year' },
-      { id: 'all', label: 'All time' },
+      { id: 'this-year', label: 'This Year' },
+      { id: 'last-year', label: 'Last Year' },
+      { id: 'all', label: 'All Time' },
     ];
   }, [months, periodId]);
 
@@ -200,7 +200,7 @@ function Shell({ profile, profiles, prefs: profilePrefs, reload }: {
           <Text style={{ fontSize: 14, fontWeight: '600', color: C.ink }} numberOfLines={1}>{profile.name}</Text>
         </Pressable>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          {busy ? <ActivityIndicator style={{ width: 44 }} accessibilityLabel={busy} /> : <Btn kind="icon" icon="sync" a11y="Sync all banks" onPress={sync} style={{ borderWidth: 0 }} />}
+          {busy ? <ActivityIndicator style={{ width: 44 }} accessibilityLabel={busy} /> : <Btn kind="icon" icon="sync" a11y="Sync All Banks" onPress={sync} style={{ borderWidth: 0 }} />}
           <Btn kind="icon" icon="settings" a11y="Preferences" onPress={() => setPrefs(true)} style={{ borderWidth: 0 }} />
         </View>
       </View>

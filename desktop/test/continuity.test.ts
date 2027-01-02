@@ -95,10 +95,10 @@ async function restored(dir: string) {
   const cats = await L.categories(src.db);
   const id = (n: string) => cats.find((c) => c.name === n)!.id;
   await L.setUse(src.db, 'a-pay', 'business');
-  await L.setCategory(src.db, 'a-pay', id('Sales / revenue'));
+  await L.setCategory(src.db, 'a-pay', id('Sales / Revenue'));
   await L.setNote(src.db, 'a-pay', 'Invoice 14');
   await L.setUse(src.db, 'a-fuel', 'business');
-  await L.setCategory(src.db, 'a-fuel', id('Car & truck'));
+  await L.setCategory(src.db, 'a-fuel', id('Car & Truck'));
   const { text } = await B.exportStream(src.db, '0.14.0', node);
   const before = await totals(src.db);
   src.s.close();
@@ -238,7 +238,7 @@ test('2A.1: an unmatched new row inside the window waits in Review; a backup kee
   assert.deepEqual((await L.incomingRows(r.db, await L.masterContext(r.db))).map((i) => i.transaction_id), ['b-new']);
   assert.equal(row(r.s, 'b-new'), undefined, 'not in the books until you decide');
   const csv = (await L.reportCsv(r.db, await L.masterContext(r.db), ...DEC, NOW)).csv;
-  assert.match(csv, /"Expenses sent again after restoring, not decided","12.00"/);
+  assert.match(csv, /"Expenses Sent Again after Restoring, Not Decided","12.00"/);
   assert.match(csv, /"Hardware store".*"sent_again_after_restore"/);
   // Backed up and restored again, it's still waiting.
   const { text } = await B.exportStream(r.db, '0.14.0', node);

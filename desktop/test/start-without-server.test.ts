@@ -94,7 +94,7 @@ test('no re-download is tried when every bank already has bank categories', asyn
   await L.prepareLedger(l.db);
   const r = await L.autoSort(l.db, await master(l.db), null);
   assert.deepEqual(r, { sorted: 0, refresh: 'not-needed' });
-  assert.equal(L.autoSortText(r), 'Nothing new to sort');
+  assert.equal(L.autoSortText(r), 'Nothing New to Sort');
   l.close();
 });
 

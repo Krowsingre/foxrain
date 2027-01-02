@@ -132,7 +132,7 @@ test('F4: rules and Auto sort never cross uses, and the rule preview equals what
 test('F4: a new category carries over from pending to posted within its use', async () => {
   const { db, close } = await books();
   await personalChecking(db, [tx('pend', { name: 'CAFE', amount: 8, pending: true })]);
-  const dining = await catId(db, 'Dining out');
+  const dining = await catId(db, 'Dining Out');
   await L.setCategory(db, 'pend', dining);
   await L.syncAll(db, {
     sync: async (item: string) => ({ item_id: item, next_cursor: 'c2', has_more: false, accounts: ACCOUNTS[item as 'i1'] ?? [],
@@ -155,10 +155,10 @@ test('F4: a row whose use changes keeps its category, is listed in Review, and g
   assert.deepEqual([r.category_id, r.scope_question], [await catId(db, 'Meals'), 1], 'never cleared on its own');
   assert.equal(scopeQuestionText(r), 'A personal transaction with a business category.');
   assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).scope, 1);
-  assert.equal(L.scopeSuggestion(r, await L.categories(db))?.name, 'Dining out');
+  assert.equal(L.scopeSuggestion(r, await L.categories(db))?.name, 'Dining Out');
   assert.ok(categoryChoices(await L.categories(db), 'personal', r.category_id).some((c) => c.name === 'Meals'), 'the picker still shows the category it has');
   assert.notDeepEqual(before.expense_cents, (await L.profitAndLoss(db, await master(db), ...DEC, NOW)).expense_cents, 'personal leaves the business P&L');
-  await L.setCategory(db, 'm1', await catId(db, 'Dining out'));
+  await L.setCategory(db, 'm1', await catId(db, 'Dining Out'));
   assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).scope, 0);
   close();
 });
@@ -208,7 +208,7 @@ test('F4 upgrade (iPhone path): the same ledger through SCHEMA and prepareLedger
   const db = wrap(s);
   s.exec(L.SCHEMA);
   await L.prepareLedger(db);
-  assert.equal(s.pragma('user_version', { simple: true }), 8);
+  assert.equal(s.pragma('user_version', { simple: true }), 9);
   assert.deepEqual(s.prepare('PRAGMA foreign_key_check').all(), []);
   assert.deepEqual(s.prepare("SELECT id, name FROM categories WHERE scope = 'business' ORDER BY id").all(), ids);
   assert.deepEqual(P_AND_L(await L.profitAndLoss(db, await master(db), ...DEC, NOW)), [100000, 2500, 97500]);
@@ -216,7 +216,7 @@ test('F4 upgrade (iPhone path): the same ledger through SCHEMA and prepareLedger
   assert.deepEqual([mix.category_id, mix.category_source, mix.scope_question], [2, 'legacy', 1]);
   await L.addCategory(db, 'Sales', 'income', 'personal');
   await L.prepareLedger(db);
-  assert.equal(s.pragma('user_version', { simple: true }), 8, 'opening again changes nothing');
+  assert.equal(s.pragma('user_version', { simple: true }), 9, 'opening again changes nothing');
   s.close();
   rmSync(dir, { recursive: true, force: true });
 });

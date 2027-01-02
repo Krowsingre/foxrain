@@ -84,7 +84,7 @@ async function mixed() {
     i2: [tx('cb', { account_id: 'card', amount: 30 }), tx('cp', { account_id: 'card', amount: 40 }), tx('cu', { account_id: 'card', amount: 15 })],
   }, ACCOUNTS));
   const supplies = await catId(db, 'Supplies');
-  await L.setCategory(db, 'inc', await catId(db, 'Sales / revenue'));
+  await L.setCategory(db, 'inc', await catId(db, 'Sales / Revenue'));
   await L.setCategory(db, 'bexp', supplies);
   await L.setUse(db, 'cb', 'business');
   await L.setCategory(db, 'cb', supplies);
@@ -252,8 +252,8 @@ test('P2: duplicate and account-choice risk get separate lines and add up to at_
   assert.deepEqual(pnl.membership_risk,{income_cents:0,expense_cents:2500,count:1});
   assert.deepEqual(provisionalLines(pnl),['Waiting for an account choice: $0.00 income · $25.00 expenses']);
   const {csv} = await L.reportCsv(db,await ctxOf(db,p),...DEC,NOW);
-  assert.match(csv,/"Possible duplicate expenses","0\.00"/);
-  assert.match(csv,/"Expenses waiting for an account choice","25\.00"/);
+  assert.match(csv,/"Possible Duplicate Expenses","0\.00"/);
+  assert.match(csv,/"Expenses Waiting for an Account Choice","25\.00"/);
 });
 
 // ---- Added with the PR 33 review ---------------------------------------------------------

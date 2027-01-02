@@ -71,7 +71,7 @@ async function fin09(db: L.LedgerDb) {
   await L.syncAll(db, b.api);
   await L.setAccountDefaultUse(db, 'chk', 'business');
   for (const id of ['b1', 'b2']) await L.setUse(db, id, 'business');
-  await L.setCategory(db, 'b1', await catId(db, 'Office expense'));
+  await L.setCategory(db, 'b1', await catId(db, 'Office Expense'));
   await L.setCategory(db, 'b2', (await L.categories(db)).find((c) => c.kind === 'income')!.id);
   const cash = await L.addManualAccount(db, { name: 'Cash', kind: 'cash', opening_balance_cents: 10000, opening_balance_date: '2026-12-01', default_use: 'business' });
   const e = await L.addManualEntry(db, {

@@ -220,14 +220,14 @@ async function policyFixture() {
     tx('xfer', { amount: 50, name: 'To savings', merchant_name: 'Bank' }),
     tx('unc', { amount: 11, name: 'Mystery', merchant_name: 'Mystery' }),
   ] } }), 'i1');
-  const sales = await catId(db, 'Sales / revenue');
+  const sales = await catId(db, 'Sales / Revenue');
   const supplies = await catId(db, 'Supplies');
   for (const id of ['inc', 'inc2', 'cop']) await L.setCategory(db, id, sales);
   for (const id of ['exp', 'dupe', 'ref']) await L.setCategory(db, id, supplies);
   await L.setCategory(db, 'per', await catId(db, 'Meals'));
   await L.setBusiness(db, 'per', false);
   await L.setCategory(db, 'pen', supplies);
-  await L.setCategory(db, 'xfer', await catId(db, 'Transfer between accounts'));
+  await L.setCategory(db, 'xfer', await catId(db, 'Transfer between Accounts'));
   await L.decideDuplicate(db, 'cop', 'confirm');
   return b;
 }
@@ -277,10 +277,10 @@ test('1A.2a: the report CSV alone rebuilds the headline, the at-risk lines and P
   const provisional = rows.some((r) => ['possible', 'orphaned'].includes(r.duplicate_status)) || rows.some((r) => r.review_required === 'yes');
   assert.equal(provisional, true);
   // And the header block says the same.
-  assert.equal(Math.round(Number(header['Headline income']) * 100), HAND.income);
-  assert.equal(Math.round(Number(header['Headline expenses']) * 100), HAND.expense);
-  assert.equal(Math.round(Number(header['Headline net']) * 100), HAND.income - HAND.expense);
-  assert.equal(Math.round(Number(header['Possible duplicate expenses']) * 100), HAND.riskExpense);
+  assert.equal(Math.round(Number(header['Headline Income']) * 100), HAND.income);
+  assert.equal(Math.round(Number(header['Headline Expenses']) * 100), HAND.expense);
+  assert.equal(Math.round(Number(header['Headline Net']) * 100), HAND.income - HAND.expense);
+  assert.equal(Math.round(Number(header['Possible Duplicate Expenses']) * 100), HAND.riskExpense);
   assert.equal(header.Provisional, 'yes');
   const reason = Object.fromEntries(rows.map((r) => [r.Description, r.exclusion_reason]));
   assert.deepEqual(reason, {
@@ -297,7 +297,7 @@ test('1A.2: a report with nothing unresolved is not provisional', async () => {
   const { db, close } = await books();
   await L.saveLinkedItem(db, 'i1', 'Blue Bank');
   await L.syncItem(db, api({ i1: { added: [tx('a', { amount: -100 })] } }), 'i1');
-  await L.setCategory(db, 'a', await catId(db, 'Sales / revenue'));
+  await L.setCategory(db, 'a', await catId(db, 'Sales / Revenue'));
   const p = await pnl(db);
   assert.equal(p.provisional, false);
   assert.equal(p.income_cents, 10000);
@@ -547,7 +547,7 @@ test('1A.6: one bank syncing never makes a stale bank look current', async () =>
   // Partial failure.
   await L.syncAll(db, api({ i1: {}, i2: { accounts: [acct('b')] }, i3: { fail: true } }));
   let f = await L.freshness(db, await master(db));
-  assert.equal(L.freshnessText(f), '2 of 3 banks updated · 1 needs attention');
+  assert.equal(L.freshnessText(f), '2 of 3 Banks Updated · 1 Needs Attention');
   // Three days later, only i1 syncs.
   const later = new Date(Date.now() + 3.5 * 86_400_000);
   await db.run("UPDATE bank_items SET last_success_at = datetime('now', '-4 days') WHERE item_id = 'i2'");
@@ -556,9 +556,9 @@ test('1A.6: one bank syncing never makes a stale bank look current', async () =>
   assert.deepEqual(f.needsAttention.map((b) => b.item_id), ['i2', 'i3']);
   // Total failure, then recovery.
   await L.syncAll(db, api({ i1: { fail: true }, i2: { fail: true }, i3: { fail: true } }));
-  assert.equal(L.freshnessText(await L.freshness(db, await master(db), later)), '0 of 3 banks updated · 3 need attention');
+  assert.equal(L.freshnessText(await L.freshness(db, await master(db), later)), '0 of 3 Banks Updated · 3 Need Attention');
   await L.syncAll(db, api({ i1: {}, i2: { accounts: [acct('b')] }, i3: { accounts: [acct('c')] } }));
-  assert.equal(L.freshnessText(await L.freshness(db, await master(db))), '3 of 3 banks updated');
+  assert.equal(L.freshnessText(await L.freshness(db, await master(db))), '3 of 3 Banks Updated');
   const b = (await L.banks(db)).find((x) => x.item_id === 'i3')!;
   assert.ok(b.last_attempt_at && b.last_success_at);
   close();

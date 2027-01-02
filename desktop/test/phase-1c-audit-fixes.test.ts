@@ -127,9 +127,9 @@ import { master, accountsCtx } from './profile-ctx';
 test('0.12.1 follow-up: a missing transfer side is said plainly, and a manual edit isn’t blamed on the bank', () => {
   const m = { origin: 'manual' }, k = { origin: 'bank' };
   assert.equal(transferNote({ status: 'needs_review', out: m, in: null, ambiguous: false }), 'The other side is no longer in your books. Only this side is left.');
-  assert.equal(transferNote({ status: 'needs_review', out: m, in: m, ambiguous: false }), 'Changed since you entered it');
-  assert.equal(transferNote({ status: 'needs_review', out: k, in: k, ambiguous: false }), 'Changed by the bank');
-  assert.equal(transferNote({ status: 'needs_review', out: m, in: k, ambiguous: false }), 'Changed since you confirmed it');
+  assert.equal(transferNote({ status: 'needs_review', out: m, in: m, ambiguous: false }), 'Changed Since You Entered It');
+  assert.equal(transferNote({ status: 'needs_review', out: k, in: k, ambiguous: false }), 'Changed by the Bank');
+  assert.equal(transferNote({ status: 'needs_review', out: m, in: k, ambiguous: false }), 'Changed Since You Confirmed It');
   assert.equal(transferNote({ status: 'suggested', out: k, in: k, ambiguous: false }), '');
 });
 
@@ -146,7 +146,7 @@ test('0.12.1 follow-up: two manual entries matched by Foxrain and then edited ar
   await L.updateManualEntry(db, out, { amount_cents: 2500, direction: 'out', date: '2026-12-10', description: 'Move to Jar' });
   const [l] = await L.transferLinks(db, await master(db), ['needs_review']);
   assert.equal(l.status, 'needs_review');
-  assert.equal(transferNote(l), 'Changed since you entered it');
+  assert.equal(transferNote(l), 'Changed Since You Entered It');
   close();
 });
 test('0.12.1 follow-up: dollars only for confirmed US dollars', () => {

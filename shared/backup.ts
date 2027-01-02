@@ -81,6 +81,9 @@ BACKUP_POLICY[8] = {
   transaction_matches: { include: true, columns: ['new_id', 'old_id', 'method', 'status', 'decided_at'] },
 };
 
+// Version 9 renames starter categories only; the tables are as in version 8.
+BACKUP_POLICY[9] = { ...BACKUP_POLICY[8] };
+
 /** The columns a backup carries for a table: the included ones, in the allowlist's order. */
 function carried(p: Include): string[] {
   return p.columns.filter((c) => !p.exclude?.[c]);

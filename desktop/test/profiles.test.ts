@@ -89,7 +89,7 @@ async function mixed() {
     i2: [tx('cb', { account_id: 'card', amount: 30 }), tx('cp', { account_id: 'card', amount: 40 }), tx('cu', { account_id: 'card', amount: 15 })],
   }, ACCOUNTS));
   const supplies = await catId(db, 'Supplies');
-  await L.setCategory(db, 'inc', await catId(db, 'Sales / revenue'));
+  await L.setCategory(db, 'inc', await catId(db, 'Sales / Revenue'));
   await L.setCategory(db, 'bexp', supplies);
   await L.setUse(db, 'cb', 'business');
   await L.setCategory(db, 'cb', supplies);
@@ -136,7 +136,7 @@ test('P1: mixed filters prompt for Ask, and nothing changes until you answer', a
   await L.setAccountDefaultUse(db, 'card', 'business');
   const before = await snapshot(db);
   const asks = await L.askPrompts(db);
-  assert.deepEqual(asks.map((a) => [a.account_id, a.filters]), [['card', ['Business only', 'Personal only']]]);
+  assert.deepEqual(asks.map((a) => [a.account_id, a.filters]), [['card', ['Business Only', 'Personal Only']]]);
   assert.equal(await snapshot(db), before, 'showing the prompt changes nothing');
   await L.answerAskPrompt(db, asks[0].ledger_account_id, 'keep');
   assert.deepEqual(await L.askPrompts(db), [], 'Keep is remembered');
@@ -456,9 +456,9 @@ test('P3: export headers carry the profile and its membership snapshot', async (
   for (const csv of [(await L.reportCsv(db, ctx, ...DEC, NOW)).csv, (await L.filteredCsv(db, ctx, ALL)).csv]) {
     const head = csv.split('\r\n').slice(0, 4).join('\n');
     assert.match(head, /"Profile","Business"/);
-    assert.match(head, new RegExp(`"Profile id","${business}"`));
-    assert.match(head, new RegExp(`"Profile accounts","${await lid(db, 'chk')}:all ${await lid(db, 'card')}:business"`));
-    assert.match(head, new RegExp(`"Membership version","${ctx.version}"`));
+    assert.match(head, new RegExp(`"Profile Id","${business}"`));
+    assert.match(head, new RegExp(`"Profile Accounts","${await lid(db, 'chk')}:all ${await lid(db, 'card')}:business"`));
+    assert.match(head, new RegExp(`"Membership Version","${ctx.version}"`));
   }
   close();
 });
