@@ -263,3 +263,19 @@ test('2A.1: matching is one-to-one: two near matches for one row are left for yo
   assert.ok(L.descriptionSimilarity({ merchant: null, description: 'SHELL OIL 5521' }, { merchant: null, description: 'Shell Oil 5521' }) === 1);
   assert.ok(L.descriptionSimilarity({ merchant: null, description: 'Netflix' }, { merchant: null, description: 'Spotify' }) < 0.6);
 });
+
+test('2A.1 (Codex, PR 35): a new purchase like one still on its way is never matched to it before the history is complete', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'foxrain-cont-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const r = await restored(dir);
+  // First download after the restore, history not complete: a genuinely new $25 Paper Cafe purchase on Dec 7.
+  await L.syncAll(r.db, bank([tx('n-paper', { amount: 25, name: 'PAPER CAFE #12', merchant_name: 'Paper Cafe', date: '2026-12-07' })], 'INITIAL_UPDATE_COMPLETE'));
+  assert.equal(count(r.s, 'SELECT COUNT(*) AS n FROM transaction_matches'), 0, 'nothing matched yet');
+  assert.equal(count(r.s, "SELECT COUNT(*) AS n FROM incoming_transactions WHERE transaction_id = 'n-paper'"), 1, 'held, not counted');
+  // The rest of the history arrives, with the original Dec 5 purchase under its own id.
+  await L.syncAll(r.db, bank([tx('a-paper', { amount: 25, name: 'PAPER CAFE #12', merchant_name: 'Paper Cafe', date: '2026-12-05' })]));
+  assert.equal(count(r.s, 'SELECT COUNT(*) AS n FROM transaction_matches'), 0, 'the new purchase took nothing’s place');
+  assert.equal(count(r.s, "SELECT COUNT(*) AS n FROM incoming_transactions WHERE transaction_id = 'n-paper'"), 1, 'it waits in Review');
+  assert.ok(row(r.s, 'a-paper'), 'the original is still in the books');
+  r.s.close();
+});

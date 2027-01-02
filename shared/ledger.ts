@@ -1060,9 +1060,11 @@ export function syncItem(db: LedgerDb, api: Api, item_id: string, fromStart = fa
         await db.run("DELETE FROM transactions WHERE transaction_id = ? AND origin = 'bank'", id);
         if (matched) await db.run('DELETE FROM transaction_matches WHERE new_id = ?', t.transaction_id);
       }
-      await matchIncoming(db);
-      // Once the bank says its history is complete, nothing more is held for this bank's accounts.
+      // Rows are matched only once the bank says its history is complete: before that, a row already in
+      // the books may still be on its way with its own id, and a new purchase like it must not take its
+      // place (Codex, PR 35). Then nothing more is held for this bank's accounts.
       if (pages[pages.length - 1]?.transactions_update_status === 'HISTORICAL_UPDATE_COMPLETE') {
+        await matchIncoming(db);
         await db.run(`UPDATE continuity_windows SET closed_at = datetime('now')
                        WHERE closed_at IS NULL AND account_id IN (SELECT account_id FROM accounts WHERE item_id = ?)`, item_id);
       }

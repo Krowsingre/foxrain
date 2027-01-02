@@ -55,3 +55,9 @@ Labels: **Reproduced** means seen in the running app (the built Windows renderer
 - **No live bank.** The first sync after a restore was walked with a test bank, not Plaid sandbox. How much a real bank changes descriptions and dates when it sends history again is unknown.
 - The Yes buttons (likely candidates) were tested but not clicked in the walk.
 - Backup and restore weren't timed on books the size of embre's real ones.
+
+## 6. Codex review on PR 35
+
+- **Finding (P1):** matching ran on every download after a restore, even before the bank's history was complete. A genuinely new purchase could be matched to a row that was still on its way under its own id, and then that row arriving overwrote the same record: one purchase lost, expenses understated. **Reproduced** with a new test (it fails before the fix).
+- **Fix:** held rows are matched only in the download where the bank reports its history complete; until then they wait, uncounted, and can be answered in Review. The test passes after the fix; 344 tests pass.
+- **CI:** the ledger test jobs didn't install the iPhone app's packages, which the backup test needs for the iPhone crypto code. The workflow now installs them.
