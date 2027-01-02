@@ -8,13 +8,14 @@ import type {
   AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness,
   ManualAccount, ManualAccountKind, Pnl,
   RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, Use, UseReview, UseReviewPreview,
+  CashFlow, Profile, ProfileAccountRow, ProfileBalance, ProfileContext, SplitChoice, SplitPreview, UseFilter, AskPrompt,
 } from '../../shared/ledger';
-import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion, type CategoryScope, type Flexibility, type FlowType, type HistoryItem } from '../../shared/ledger';
+import { USE_FILTER_LABEL, REMOVE_BANK_UNAVAILABLE, FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion, type CategoryScope, type Flexibility, type FlowType, type HistoryItem } from '../../shared/ledger';
 import {
   KIND_LABEL, SOURCE_LABEL, accountLabel, categoryColor, duplicateView, errorText, longDate, merchantName, money, monthLabel,
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
-  MANUAL_KIND_LABEL, entryKey, AMOUNT_HELP, isoDate, moneyChecked, transferNote, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText,
+  MANUAL_KIND_LABEL, entryKey, AMOUNT_HELP, isoDate, moneyChecked, transferNote, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned, cashChangeText,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -25,6 +26,12 @@ export type LedgerScope = { category?: number | 'none' | null; accountId?: strin
 type Toast = { text: string; undo?: () => Promise<void> };
 
 export type Ctx = {
+  /** The profile every figure is for (P3), its preferences (P4) and the list of profiles. */
+  profile: ProfileContext;
+  profiles: Profile[];
+  prefs: Record<string, string>;
+  switchProfile: (id: number) => void;
+  reloadProfile: () => Promise<void>;
   period: Period;
   periodIds: { id: string; label: string }[];
   setPeriod: (id: string) => void;
@@ -95,7 +102,49 @@ function usePnl(ctx: Ctx) {
   return { pnl, days };
 }
 
+const headlineOf = (ctx: Ctx) => headlineFor(ctx.prefs, ctx.profiles.find((p) => p.id === ctx.profile.profile_id)?.template ?? null);
+
+function useCashFlow(ctx: Ctx, on: boolean) {
+  const [flow, setFlow] = useState<CashFlow | null>(null);
+  const [balance, setBalance] = useState<ProfileBalance | null>(null);
+  useEffect(() => {
+    if (!on) return;
+    books.cashFlow(ctx.period.from, ctx.period.to).then(setFlow).catch(() => setFlow(null));
+    books.profileBalance().then(setBalance).catch(() => setBalance(null));
+  }, [on, ctx.period.from, ctx.period.to, ctx.version]);
+  return { flow, balance };
+}
+
+/** P4: cash flow tiles, for a profile that leads with cash flow. */
+function CashSummary({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
+  const { flow, balance } = useCashFlow(ctx, true);
+  const value: Record<string, string> = {
+    surplus: flow ? money(flow.operating_surplus_cents) : '—',
+    income: flow ? money(flow.earned_income_cents) : '—',
+    spending: flow ? money(flow.spending_cents) : '—',
+    balance: balanceText(balance) || '—',
+    coverage: pnl ? historyTileText(pnl) : '—',
+  };
+  const tiles = pickTiles(ctx.prefs, CASH_TILES);
+  return (
+    <View style={{ marginTop: 20, borderWidth: 1, borderColor: '#e1e2d9', backgroundColor: '#f8f7f1', borderRadius: 17, padding: 19, gap: 12 }}>
+      {tiles.map(([id, name], i) => (
+        <Pressable key={id} accessibilityRole="button" accessibilityLabel={`${name}, ${value[id]}`} onPress={() => ctx.go('reports')}
+          style={[{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }, i > 0 && { borderTopWidth: 1, borderTopColor: '#dedfd5', paddingTop: 12 }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+            <Text style={{ fontSize: 13, fontWeight: '500', color: '#595e55' }}>{name}</Text>
+            {i === 0 && !!flow?.at_risk.count && <Text style={s.warn}>Provisional</Text>}
+          </View>
+          <Text style={[s.num, { fontSize: i === 0 ? 24 : 15, fontWeight: '600', color: C.ink, flexShrink: 1, textAlign: 'right' }]}>{value[id]}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotals[] }) {
+  if (headlineOf(ctx) === 'cash') return <CashSummary ctx={ctx} pnl={pnl} />;
+  const shown = new Set(pickTiles(ctx.prefs, PNL_TILES).map(([id]) => id));
   const provisional = !!pnl?.provisional;
   const { from, to } = ctx.period;
   return (
@@ -104,7 +153,7 @@ function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotal
         <View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
             <Dot color={C.green} />
-            <Text style={{ fontSize: 13, fontWeight: '500', color: '#595e55' }}>Net profit</Text>
+            <Text style={{ fontSize: 13, fontWeight: '500', color: '#595e55' }}>Business net profit</Text>
             {provisional && <Text style={s.warn}>Provisional</Text>}
           </View>
           <Text style={[s.num, { fontSize: 32, fontWeight: '600', letterSpacing: -1, marginTop: 8, color: C.ink }]}>
@@ -115,10 +164,10 @@ function Summary({ ctx, pnl, days }: { ctx: Ctx; pnl: Pnl | null; days: DayTotal
       </View>
       <View style={{ height: 1, backgroundColor: '#dedfd5', marginVertical: 16 }} />
       <View style={{ flexDirection: 'row' }}>
-        {[
-          ['Income', pnl?.income_cents, C.green],
-          ['Expenses', pnl?.expense_cents, '#c66232'],
-        ].map(([label, v, color], i) => (
+        {([
+          ['income', 'Business income', pnl?.income_cents, C.green],
+          ['expenses', 'Business expenses', pnl?.expense_cents, '#c66232'],
+        ] as const).filter(([id]) => shown.has(id)).map(([, ...rest]) => rest).map(([label, v, color], i) => (
           <View key={label as string} style={{ flex: 1, paddingLeft: i ? 18 : 0, borderLeftWidth: i ? 1 : 0, borderLeftColor: '#dedfd5' }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
               <Dot color={color as string} />
@@ -226,7 +275,7 @@ export function LedgerPage({ ctx }: { ctx: Ctx }) {
 
   const header = (
     <>
-      <PageHead ctx={ctx} title="Transactions" sub="All accounts" />
+      <PageHead ctx={ctx} title="Transactions" sub={ctx.profile.kind === 'master' ? 'All accounts' : ctx.profile.name} />
       {fresh && <Btn kind="link" label={freshnessText(fresh)} onPress={() => ctx.go('banks')} style={{ alignSelf: 'flex-start' }} />}
       <Btn icon="add" label="Add entry" onPress={() => setAdding(true)} style={{ alignSelf: 'flex-start', marginTop: 8 }} />
       <Summary ctx={ctx} pnl={pnl} days={days} />
@@ -252,7 +301,7 @@ export function LedgerPage({ ctx }: { ctx: Ctx }) {
         empty={
           narrowed ? <P quiet>No transactions match these filters.</P> : (
             <View style={{ alignItems: 'center', gap: 12 }}>
-              <P quiet>No transactions in {ctx.period.label}.</P>
+              <P quiet>{ctx.profile.kind === 'custom' ? 'No transactions in this profile for this period' : `No transactions in ${ctx.period.label}.`}</P>
               <Btn kind="primary" icon="add" label="Link bank" onPress={ctx.linkBank} />
               <Btn icon="add" label="Add manual account" onPress={() => ctx.go('banks')} />
             </View>
@@ -623,11 +672,70 @@ export function AssessmentSheet({ rows, onClose }: { rows: AssessmentRow[]; onCl
 
 // ---- Reports --------------------------------------------------------------------
 
+function CashFlowView({ ctx, pnl }: { ctx: Ctx; pnl: Pnl | null }) {
+  const { flow: f, balance } = useCashFlow(ctx, true);
+  if (!f) return <ActivityIndicator style={{ marginTop: 30 }} />;
+  const empty = [f.earned_income_cents, f.refunds_cents, f.spending_cents, f.interest_fees_cents, f.debt_principal_cents, f.financing_in_cents,
+    f.moved_in_cents, f.moved_out_cents, f.cash_change_cents ?? 0, f.at_risk.count, f.paid_from_outside_cents].every((v) => v === 0);
+  if (empty) return <P quiet style={{ marginTop: 24 }}>No transactions in this profile for this period</P>;
+  const line = (label: string, value: string, bold = false) => (
+    <View key={label} style={[s.line, s.lineSep]}>
+      <P style={[{ flex: 1 }, bold && { fontWeight: '600' }]}>{label}</P>
+      <Text style={[s.num, { fontWeight: '600', fontSize: 15, color: C.ink }]}>{value}</Text>
+    </View>
+  );
+  return (
+    <>
+      {f.at_risk.count > 0 && (
+        <View style={s.box}>
+          <Text style={[s.h3, { paddingTop: 14 }]}>Provisional</Text>
+          {line('Income at risk', money(f.at_risk.money_in_cents))}
+          {line('Spending at risk', money(f.at_risk.money_out_cents))}
+          <P small quiet style={{ paddingVertical: 10 }}>{f.at_risk.count} {f.at_risk.count === 1 ? 'transaction' : 'transactions'} not counted until reviewed</P>
+        </View>
+      )}
+      <View style={s.box}>
+        <Text style={[s.h3, { paddingTop: 14 }]}>Operating surplus</Text>
+        {line('Earned income', flowSigned(f.earned_income_cents))}
+        {line('Refunds', flowSigned(f.refunds_cents))}
+        {line('Spending', flowSigned(-f.spending_cents))}
+        {line('Interest and fees', flowSigned(-f.interest_fees_cents))}
+        {line('Loan principal paid', flowSigned(-f.debt_principal_cents))}
+        {line('Operating surplus', flowSigned(f.operating_surplus_cents), true)}
+        {f.type_unconfirmed.count > 0 && <P small quiet style={{ paddingVertical: 10 }}>If uncertain income is a loan: {flowSigned(f.operating_surplus_lower_cents)}</P>}
+      </View>
+      <View style={s.box}>
+        <Text style={[s.h3, { paddingTop: 14 }]}>Other money movements</Text>
+        {line('Loans and credit received', money(f.financing_in_cents))}
+        {line('Moved in', money(f.moved_in_cents))}
+        {line('Moved out', money(f.moved_out_cents))}
+        {f.paid_from_outside_cents > 0 && line('Paid from outside this profile', money(f.paid_from_outside_cents))}
+        {line('Cash change', cashChangeText(f.cash_change_cents), true)}
+        {line('Balance', balanceText(balance))}
+      </View>
+      {f.not_usd > 0 && <P small quiet style={{ marginTop: 10 }}>{f.not_usd} {f.not_usd === 1 ? 'transaction is' : 'transactions are'} in another or unchecked currency and not added.</P>}
+      {pnl && incompleteHistoryLine(pnl) && <P small quiet style={{ marginTop: 10 }}>{incompleteHistoryLine(pnl)}</P>}
+    </>
+  );
+}
+
 export function ReportsPage({ ctx }: { ctx: Ctx }) {
   const { pnl, days } = usePnl(ctx);
+  const [report, setReport] = useState<'pnl' | 'cash'>(() => headlineOf(ctx));
+  const tabs = <View style={{ marginTop: 14 }}><Tabs items={[{ id: 'pnl', label: 'Business P&L' }, { id: 'cash', label: 'Cash flow' }]} value={report} onChange={setReport} /></View>;
+  if (report === 'cash') {
+    return (
+      <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
+        <PageHead ctx={ctx} title="Cash flow" sub={ctx.profile.name} />
+        {tabs}
+        <CashFlowView ctx={ctx} pnl={pnl} />
+        <P small style={{ marginTop: 14 }}>Books saved on this device</P>
+      </ScrollView>
+    );
+  }
   const csv = () => ctx.run('Exporting', async () => {
     const { csv: text } = await books.reportCsv(ctx.period.from, ctx.period.to);
-    await Share.share({ title: `Foxrain profit and loss, ${ctx.period.label}.csv`, message: text });
+    await Share.share({ title: `Foxrain ${ctx.profile.name} profit and loss, ${ctx.period.label}.csv`, message: text });
   });
   const ex = pnl?.excluded;
   const parts = ex ? [
@@ -642,7 +750,8 @@ export function ReportsPage({ ctx }: { ctx: Ctx }) {
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
       <PageHead ctx={ctx} title="Profit & loss" sub="Posted business activity" />
-      <Summary ctx={ctx} pnl={pnl} days={days} />
+      {tabs}
+      <Summary ctx={{ ...ctx, prefs: { headline: 'pnl' } }} pnl={pnl} days={days} />
       {pnl?.provisional && (
         <View style={s.box}>
           <Text style={[s.h3, { paddingTop: 14 }]}>Provisional</Text>
@@ -760,6 +869,8 @@ function NewRuleSheet({ ctx, open, onClose, onSaved }: { ctx: Ctx; open: boolean
       <TextInput style={s.input} value={text} onChangeText={setText} autoCapitalize="none" autoCorrect={false} accessibilityLabel="Description contains" />
       {preview != null && <P small style={{ marginTop: 6 }}>Matches {preview.wins} uncategorized {preview.wins === 1 ? 'transaction' : 'transactions'}</P>}
       {preview != null && preview.lostToOtherRules > 0 && <P small>{preview.lostToOtherRules} more match but another rule fills them</P>}
+      {preview != null && preview.outsideProfile > 0 && <P small>{preview.outsideProfile} of them {preview.outsideProfile === 1 ? 'is' : 'are'} outside this profile</P>}
+      <P small>Rules apply in every profile</P>
       <Choice label="Category" value={cat} options={[{ value: null, label: 'Choose a category' }, ...categoryOptions(ctx.categories, undefined, null)]} onChange={setCat} />
       <Btn kind="primary" label="Save rule" disabled={!text.trim() || cat == null} style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
         const n = await books.addRule(text.trim(), cat!);
@@ -867,18 +978,21 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
       { text: 'Remove', style: 'destructive', onPress: () => ctx.run('', async () => { await books.removeManualAccount(a.account_id); await ctx.refresh(); ctx.toast(`Removed ${a.name}`); }) },
     ]);
   const stale = new Set(fresh?.needsAttention.map((b) => b.item_id));
+  const [splitting, setSplitting] = useState<{ sg: AccountSuggestion; preview: SplitPreview } | null>(null);
   const answer = (sg: AccountSuggestion, d: 'same' | 'different') => ctx.run('', async () => {
+    if (d === 'different') {
+      // P1: undoing a merge shows what happens to profile memberships before anything changes.
+      const preview = await books.splitPreview(sg.a.account_id, sg.b.account_id);
+      if (preview.restored.length || preview.choose.length) {
+        setSplitting({ sg, preview });
+        return;
+      }
+    }
     await books.decideAccounts(sg.a.account_id, sg.b.account_id, d);
-    await ctx.refresh();
+    await ctx.reloadProfile();
     ctx.toast(d === 'same' ? 'Marked as the same account' : 'Marked as different accounts');
   });
-  const remove = (b: BankRow) => {
-    const name = b.institution_name ?? 'this bank';
-    Alert.alert(`Remove ${name}?`, `This disconnects the bank and deletes its ${b.transactions.toLocaleString()} transactions from this iPhone. Your bank account is not affected.`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Remove', style: 'destructive', onPress: () => ctx.run('Removing', async () => { await books.removeBank(b.item_id); ctx.toast(`${name} removed`); }) },
-    ]);
-  };
+  const remove = (b: BankRow) => Alert.alert(`Remove ${b.institution_name ?? 'bank'}`, REMOVE_BANK_UNAVAILABLE, [{ text: 'OK' }]);
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 19, paddingBottom: 30 }}>
       <PageHead ctx={ctx} title="Banks" sub={fresh ? freshnessText(fresh) : ''} right={<View />} />
@@ -976,6 +1090,7 @@ export function BanksPage({ ctx }: { ctx: Ctx }) {
       )}
       <P quiet style={{ marginTop: 18 }}>Each device keeps its own books. Changes made here don’t reach Windows.</P>
       <UseReviewSheet ctx={ctx} account={reviewing} onClose={() => setReviewing(null)} />
+      {splitting && <SplitSheet ctx={ctx} sg={splitting.sg} preview={splitting.preview} onClose={() => setSplitting(null)} />}
       {editing && <ManualAccountSheet ctx={ctx} account={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
     </ScrollView>
   );
@@ -1364,3 +1479,260 @@ export function PrefsSheet({ ctx, open, onClose, version }: { ctx: Ctx; open: bo
   );
 }
 
+
+// ---- Profiles (P1 to P4) -----------------------------------------------------------------
+
+/** P1: undoing a merge. Shows the memberships that go back, and asks where later ones belong. Nothing changes until Confirm. */
+function SplitSheet({ ctx, sg, preview, onClose }: { ctx: Ctx; sg: AccountSuggestion; preview: SplitPreview; onClose: () => void }) {
+  const [choices, setChoices] = useState<Record<number, SplitChoice | null>>({});
+  const ready = preview.choose.every((c) => choices[c.profile_id]);
+  return (
+    <Sheet visible title="Mark as different accounts" onClose={onClose}>
+      {preview.restored.length > 0 && <P style={{ marginTop: 10 }}>These profile memberships go back to how they were before:</P>}
+      {preview.restored.map((r) => <P key={`${r.profile}-${r.account}`} small>{r.profile}: {r.account} · {USE_FILTER_LABEL[r.use_filter]}</P>)}
+      {preview.choose.map((c) => (
+        <Choice<SplitChoice | null> key={c.profile_id} label={`${c.profile} (${USE_FILTER_LABEL[c.use_filter]}) was set after the merge. Which account does it apply to?`}
+          value={choices[c.profile_id] ?? null}
+          options={[{ value: null, label: 'Choose' }, { value: 'survivor', label: preview.survivor_name }, { value: 'split', label: preview.split_name }, { value: 'both', label: 'Both' }]}
+          onChange={(v) => setChoices({ ...choices, [c.profile_id]: v })} />
+      ))}
+      <Btn kind="primary" label="Confirm" disabled={!ready} style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
+        await books.decideAccounts(sg.a.account_id, sg.b.account_id, 'different', choices as Record<number, SplitChoice>);
+        onClose();
+        await ctx.reloadProfile();
+        ctx.toast('Marked as different accounts');
+      })} />
+      <Btn label="Cancel" style={{ marginTop: 10 }} onPress={onClose} />
+    </Sheet>
+  );
+}
+
+/** P1: after linking, which profiles the new accounts join. None is preselected; they are always in Master. */
+export function JoinProfilesSheet({ ctx, accounts, onClose }: { ctx: Ctx; accounts: { ledger_account_id: number; name: string; mask: string | null }[]; onClose: () => void }) {
+  const custom = ctx.profiles.filter((p) => p.kind === 'custom' && p.status === 'active');
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const key = (p: number, a: number) => `${p}:${a}`;
+  return (
+    <Sheet visible title="Which profiles should these accounts join?" onClose={onClose}>
+      <P quiet style={{ marginTop: 6 }}>They are always in Master.</P>
+      {accounts.map((a) => (
+        <View key={a.ledger_account_id} style={s.box}>
+          <Text style={[s.h3, { paddingTop: 14 }]}>{accountLabel({ account_name: a.name, account_mask: a.mask })}</Text>
+          {custom.map((p) => (
+            <View key={p.id} style={[s.line, { justifyContent: 'space-between' }]}>
+              <P>{p.name}</P>
+              <Switch accessibilityLabel={`${a.name} in ${p.name}`} value={!!picked[key(p.id, a.ledger_account_id)]}
+                onValueChange={(v) => setPicked({ ...picked, [key(p.id, a.ledger_account_id)]: v })} />
+            </View>
+          ))}
+        </View>
+      ))}
+      <Btn kind="primary" label="Save" style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
+        for (const p of custom) for (const a of accounts) if (picked[key(p.id, a.ledger_account_id)]) await books.setProfileAccount(p.id, a.ledger_account_id, 'all');
+        onClose();
+        await ctx.reloadProfile();
+      })} />
+      <Btn label="Skip" style={{ marginTop: 10 }} onPress={onClose} />
+    </Sheet>
+  );
+}
+
+const PERIOD_PREFS: { value: string; label: string }[] = [
+  { value: 'latest', label: 'Latest month' }, { value: 'this-year', label: 'This year' }, { value: 'last-year', label: 'Last year' }, { value: 'all', label: 'All time' },
+];
+const PROFILE_COLORS: { value: string | null; label: string }[] = [
+  { value: null, label: 'Default' }, { value: '#9f3d19', label: 'Rust' }, { value: '#327360', label: 'Green' }, { value: '#3b5f8a', label: 'Blue' }, { value: '#6b4f8a', label: 'Purple' }, { value: '#595e55', label: 'Grey' },
+];
+
+/** P4: the switcher, and P1: managing profiles. One sheet: the list, then one profile's accounts and preferences. */
+export function ProfilesSheet({ ctx, open, onClose }: { ctx: Ctx; open: boolean; onClose: () => void }) {
+  const [list, setList] = useState<Profile[]>(ctx.profiles);
+  const [asks, setAsks] = useState<AskPrompt[]>([]);
+  const [editing, setEditing] = useState<Profile | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [template, setTemplate] = useState<'business' | 'personal' | null>(null);
+  const load = useCallback(async () => {
+    setList(await books.profiles());
+    setAsks(await books.askPrompts());
+  }, []);
+  useEffect(() => {
+    if (open) load().catch(() => undefined);
+    else { setEditing(null); setAdding(false); }
+  }, [open, load]);
+  const after = async () => {
+    await load();
+    await ctx.refresh();
+  };
+  const active = list.filter((p) => p.status === 'active');
+  if (editing) {
+    const p = list.find((x) => x.id === editing.id) ?? editing;
+    return <ProfileDetailSheet ctx={ctx} p={p} onBack={() => { setEditing(null); load().catch(() => undefined); }} onClose={onClose} />;
+  }
+  return (
+    <Sheet visible={open} title={adding ? 'Add profile' : 'Profiles'} onClose={onClose}>
+      {adding ? (
+        <>
+          <Text style={s.label}>Name</Text>
+          <TextInput style={s.input} value={name} onChangeText={setName} accessibilityLabel="Name" />
+          <Choice<'business' | 'personal' | null> label="Start from" value={template}
+            options={[{ value: null, label: 'Empty' }, { value: 'business', label: 'Business template' }, { value: 'personal', label: 'Personal template' }]}
+            onChange={(t) => { setTemplate(t); if (!name.trim() && t) setName(t === 'business' ? 'Business' : 'Personal'); }} />
+          <Btn kind="primary" label="Save" disabled={!name.trim()} style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
+            await books.addProfile(name, template);
+            setAdding(false);
+            setName('');
+            setTemplate(null);
+            await after();
+            await ctx.reloadProfile();
+          })} />
+          <Btn label="Cancel" style={{ marginTop: 10 }} onPress={() => setAdding(false)} />
+        </>
+      ) : (
+        <>
+          {asks.map((a) => (
+            <View key={a.ledger_account_id} style={[s.box, { paddingVertical: 12, gap: 8 }]}>
+              <P>This account ({accountLabel({ account_name: a.name, account_mask: a.mask })}) is in {a.filters.join(' and ')}. Set new transactions to Ask?</P>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <Btn label="Set to Ask" style={{ flex: 1 }} onPress={() => ctx.run('', async () => { await books.answerAsk(a.ledger_account_id, 'ask'); await after(); })} />
+                <Btn label="Keep" style={{ flex: 1 }} onPress={() => ctx.run('', async () => { await books.answerAsk(a.ledger_account_id, 'keep'); await after(); })} />
+              </View>
+            </View>
+          ))}
+          <View style={s.box}>
+            {active.map((p, i) => (
+              <Pressable key={p.id} accessibilityRole="button" accessibilityState={{ selected: p.id === ctx.profile.profile_id }}
+                accessibilityLabel={`${p.name}, ${p.accounts} ${p.accounts === 1 ? 'account' : 'accounts'}`}
+                onPress={() => { onClose(); if (p.id !== ctx.profile.profile_id) ctx.switchProfile(p.id); }}
+                style={[s.line, i > 0 && s.lineSep]}>
+                <View style={{ flex: 1 }}>
+                  <P style={p.id === ctx.profile.profile_id ? { color: C.rust, fontWeight: '600' } : undefined}>{p.name}</P>
+                  <P small>{p.accounts} {p.accounts === 1 ? 'account' : 'accounts'}</P>
+                </View>
+                <Btn kind="link" label="Edit" a11y={`Edit ${p.name}`} onPress={() => setEditing(p)} />
+              </Pressable>
+            ))}
+          </View>
+          {list.some((p) => p.status === 'archived') && (
+            <View style={s.box}>
+              <Text style={[s.h3, { paddingTop: 14 }]}>Archived</Text>
+              {list.filter((p) => p.status === 'archived').map((p) => (
+                <View key={p.id} style={[s.line, s.lineSep]}>
+                  <P style={{ flex: 1 }}>{p.name}</P>
+                  <Btn kind="link" label="Edit" a11y={`Edit ${p.name}`} onPress={() => setEditing(p)} />
+                </View>
+              ))}
+            </View>
+          )}
+          <Btn icon="add" label="Add profile" style={{ marginTop: 16 }} onPress={() => setAdding(true)} />
+        </>
+      )}
+    </Sheet>
+  );
+}
+
+function ProfileDetailSheet({ ctx, p, onBack, onClose }: { ctx: Ctx; p: Profile; onBack: () => void; onClose: () => void }) {
+  const [rows, setRows] = useState<ProfileAccountRow[] | null>(null);
+  const [prefs, setPrefs] = useState<Record<string, string>>({});
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    setRows(await books.profileAccounts(p.id));
+    setPrefs(await books.profilePrefs(p.id));
+  }, [p.id]);
+  useEffect(() => { load().catch(() => undefined); }, [load]);
+  const changed = async () => {
+    await load();
+    if (p.id === ctx.profile.profile_id) await ctx.reloadProfile();
+  };
+  const setMember = (a: ProfileAccountRow, f: UseFilter | null) => ctx.run('', async () => { await books.setProfileAccount(p.id, a.ledger_account_id, f); await changed(); });
+  const setPref = (key: 'headline' | 'period' | 'color' | 'tiles', value: string | null) => ctx.run('', async () => {
+    await books.setProfilePref(p.id, key, value);
+    if (key === 'headline') await books.setProfilePref(p.id, 'tiles', null);
+    await changed();
+  });
+  const headline = headlineFor(prefs, p.template);
+  const allTiles = headline === 'cash' ? CASH_TILES : PNL_TILES;
+  const shown = prefs.tiles?.split(',').filter(Boolean) ?? allTiles.map(([id]) => id);
+  const master = p.kind === 'master';
+  const del = () => Alert.alert(`Delete ${p.name}?`, 'Removes the profile, its account list and its preferences. Transactions and accounts stay in Master.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Delete profile', style: 'destructive', onPress: () => ctx.run('', async () => { await books.deleteProfile(p.id); onBack(); if (p.id === ctx.profile.profile_id) ctx.switchProfile(0); }) },
+  ]);
+  return (
+    <Sheet visible title={p.name} onClose={onClose}>
+      <Btn kind="link" label="‹ Profiles" onPress={onBack} style={{ alignSelf: 'flex-start', marginTop: 6 }} />
+      {!master && (
+        renaming != null ? (
+          <>
+            <Text style={s.label}>Name</Text>
+            <TextInput style={s.input} value={renaming} onChangeText={setRenaming} accessibilityLabel="Name" />
+            <Btn kind="primary" label="Save" disabled={!renaming.trim()} style={{ marginTop: 10 }} onPress={() => ctx.run('', async () => {
+              await books.renameProfile(p.id, renaming);
+              setRenaming(null);
+              onBack();
+              await ctx.reloadProfile();
+            })} />
+          </>
+        ) : (
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+            <Btn label="Rename" style={{ flex: 1 }} onPress={() => setRenaming(p.name)} />
+            <Btn label={p.status === 'active' ? 'Archive' : 'Restore'} style={{ flex: 1 }} onPress={() => ctx.run('', async () => {
+              await books.archiveProfile(p.id, p.status === 'active');
+              onBack();
+              if (p.id === ctx.profile.profile_id) ctx.switchProfile(0);
+            })} />
+            <Btn label="Delete" style={{ flex: 1 }} onPress={del} />
+          </View>
+        )
+      )}
+      {!master && (
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+          <Btn label="Move up" style={{ flex: 1 }} onPress={() => ctx.run('', async () => { await books.moveProfile(p.id, -1); await changed(); })} />
+          <Btn label="Move down" style={{ flex: 1 }} onPress={() => ctx.run('', async () => { await books.moveProfile(p.id, 1); await changed(); })} />
+        </View>
+      )}
+      <View style={s.box}>
+        <Text style={[s.h3, { paddingTop: 14 }]}>Accounts</Text>
+        {master && <P quiet style={{ paddingBottom: 10 }}>Master always has every account.</P>}
+        {rows?.length === 0 && <P quiet style={{ paddingBottom: 10 }}>No accounts yet</P>}
+        {rows?.map((a, i) => (
+          <View key={a.ledger_account_id} style={[{ paddingVertical: 12, gap: 6 }, i > 0 && s.lineSep]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <P>{accountLabel({ account_name: a.name, account_mask: a.mask })}</P>
+                <P small>{[a.institution_name ?? (a.source === 'manual' ? 'Manual account' : null), a.archived ? 'Archived' : null,
+                  a.also_in.length ? `Also in: ${a.also_in.join(', ')}` : null].filter(Boolean).join(' · ')}</P>
+                {a.provisional && <Text style={s.warn}>Choose how this account belongs here</Text>}
+              </View>
+              {!master && <Switch accessibilityLabel={`${a.name} in ${p.name}`} value={a.member} onValueChange={(v) => setMember(a, v ? 'all' : null)} />}
+            </View>
+            {!master && a.member && (
+              <Choice<UseFilter | null> label={`Transactions from ${a.name}`} value={a.provisional ? null : a.use_filter ?? 'all'}
+                options={[...(a.provisional ? [{ value: null, label: 'Choose' }] : []),
+                  ...(a.provisional ? a.conflict_with : (['all', 'business', 'personal'] as UseFilter[])).map((f) => ({ value: f, label: USE_FILTER_LABEL[f] }))]}
+                onChange={(f) => { if (f) setMember(a, f); }} />
+            )}
+          </View>
+        ))}
+      </View>
+      <View style={s.box}>
+        <Text style={[s.h3, { paddingTop: 14 }]}>Preferences</Text>
+        <Choice<'cash' | 'pnl'> label="Headline report" value={headline}
+          options={[{ value: 'cash', label: 'Cash flow' }, { value: 'pnl', label: 'Business P&L' }]} onChange={(v) => setPref('headline', v)} />
+        <Choice<string> label="Default period" value={prefs.period ?? 'latest'} options={PERIOD_PREFS} onChange={(v) => setPref('period', v)} />
+        <Text style={s.label}>Dashboard tiles</Text>
+        {allTiles.map(([id, label]) => (
+          <View key={id} style={[s.line, { justifyContent: 'space-between' }]}>
+            <P>{label}</P>
+            <Switch accessibilityLabel={label} value={shown.includes(id)} onValueChange={(v) => {
+              const next = allTiles.map(([t]) => t).filter((t) => (t === id ? v : shown.includes(t)));
+              setPref('tiles', next.join(','));
+            }} />
+          </View>
+        ))}
+        <Choice<string | null> label="Colour" value={prefs.color ?? null} options={PROFILE_COLORS} onChange={(v) => setPref('color', v)} />
+        <View style={{ height: 14 }} />
+      </View>
+    </Sheet>
+  );
+}

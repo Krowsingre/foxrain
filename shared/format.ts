@@ -1,6 +1,6 @@
 // Formatting, colors, icon paths and chart math shared by the Windows and iPhone
 // apps. Matches design/approved (Krowsingre Publishing). No UI framework code here.
-import type { AccountUse, BalanceRecord, Category, Flexibility, CategoryKind, CurrencyState, DayTotals, DuplicateAction, FlowType, HistoryItem, Pnl, TxnRow, Use } from './ledger';
+import type { AccountUse, BalanceRecord, Category, Flexibility, CategoryKind, CurrencyState, DayTotals, DuplicateAction, FlowType, HistoryItem, Pnl, ProfileBalance, TxnRow, Use } from './ledger';
 import { OPEN_LABELS, categoryFits } from './ledger';
 
 export const ICON_PATHS = {
@@ -56,6 +56,10 @@ export const signed = (amount_cents: number, currency?: string | null) => {
   const v = -amount_cents;
   return `${v > 0 ? '+' : ''}${money(v, currency)}`;
 };
+/** A cash flow figure (money in is positive): + for in, − for out. */
+export const flowSigned = (cents: number) => signed(-cents);
+/** Cash change, or why a profile with a shared account has none (P2). */
+export const cashChangeText = (cents: number | null) => (cents == null ? 'Includes a shared account' : flowSigned(cents));
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const parse = (iso: string) => {
@@ -315,9 +319,27 @@ export function historyItemText(h: HistoryItem): string {
 }
 
 /** F2: the report's note for months whose history isn't complete. Null when every month is. */
+/** Incomplete months as runs: "before March 2025", "May 2026", "June 2026 to August 2026". */
+export function incompleteRuns(months: string[]): string[] {
+  const next = (m: string) => { const [y, n] = m.split('-').map(Number); return n === 12 ? `${y + 1}-01` : `${y}-${String(n + 1).padStart(2, '0')}`; };
+  const runs: [string, string][] = [];
+  for (const m of [...months].sort()) {
+    const last = runs[runs.length - 1];
+    if (last && next(last[1]) === m) last[1] = m; else runs.push([m, m]);
+  }
+  return runs.map(([a, b]) => a <= '1900-01' ? `before ${monthLabel(next(b))}` : a === b ? monthLabel(a) : `${monthLabel(a)} to ${monthLabel(b)}`);
+}
+
 export function incompleteHistoryLine(p: Pnl): string | null {
   if (!p.incomplete_months.length) return null;
-  return `History incomplete: ${p.incomplete_months.map(monthLabel).join(', ')}`;
+  return `History incomplete: ${incompleteRuns(p.incomplete_months).join(', ')}`;
+}
+
+/** The History tile (P4): short, however long the period. */
+export function historyTileText(p: Pnl): string {
+  if (!p.incomplete_months.length) return 'Complete';
+  const runs = incompleteRuns(p.incomplete_months);
+  return runs.length <= 2 ? `Incomplete ${runs.join(', ')}` : `Incomplete: ${p.incomplete_months.length} months`;
 }
 
 /** Where a transaction's type came from (F1). */
@@ -359,3 +381,30 @@ export const entryKey = () => `${Date.now().toString(36)}-${Math.random().toStri
 
 /** What an amount box says when it can't read the text (audit C1). */
 export const AMOUNT_HELP = 'Enter an amount like 1,234.56.';
+
+// ---- profiles (P2, P4) -----------------------------------------------------------------
+
+/** P4: which report a profile leads with. By default Cash flow (business profit is never your overall position), or Business P&L for a profile made from the Business template. */
+export function headlineFor(prefs: Record<string, string>, template: 'business' | 'personal' | null): 'pnl' | 'cash' {
+  const h = prefs.headline;
+  if (h === 'pnl' || h === 'cash') return h;
+  return template === 'business' ? 'pnl' : 'cash';
+}
+
+export const CASH_TILES = [['surplus', 'Operating surplus'], ['income', 'Earned income'], ['spending', 'Spending'], ['balance', 'Balance'], ['coverage', 'History']] as const;
+export const PNL_TILES = [['net', 'Business net profit'], ['income', 'Business income'], ['expenses', 'Business expenses']] as const;
+
+/** The dashboard tiles the profile chose, in their fixed order; all of them until it chooses. */
+export function pickTiles<T extends readonly (readonly [string, string])[]>(prefs: Record<string, string>, all: T): T[number][] {
+  const picked = prefs.tiles?.split(',').filter(Boolean);
+  return picked ? all.filter(([id]) => picked.includes(id)) : [...all];
+}
+
+/** P2: a profile's combined balance, or why it has none. */
+export function balanceText(b: ProfileBalance | null): string {
+  if (!b) return '';
+  if (b.reason === 'shared_account') return 'Includes a shared account. No combined balance.';
+  if (b.reason === 'empty') return 'No accounts';
+  if (b.reason === 'no_eligible_balance' || b.cents == null) return 'No balance from the bank';
+  return money(b.cents);
+}

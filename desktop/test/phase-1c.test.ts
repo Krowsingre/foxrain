@@ -10,6 +10,7 @@ import * as L from '../../shared/ledger';
 import { openLedgerSafely } from '../src/main/safe-upgrade';
 import { LEDGER_VERSION, MIGRATIONS } from '../src/main/migrations';
 import { KEY, makeLedger, readLedger } from './upgrade-fixtures';
+import { master, accountsCtx } from './profile-ctx';
 
 function wrap(s: Database.Database): L.LedgerDb {
   return {
@@ -83,26 +84,26 @@ async function fin09(db: L.LedgerDb) {
 test('1C FIN-09: a $5 manual expense appears exactly once in the list, report, chart, detail and CSV rows', async () => {
   const { db, close } = await books();
   const { cash, e } = await fin09(db);
-  const list = await L.transactions(db, { from: DEC[0], to: DEC[1] });
+  const list = await L.transactions(db, await master(db), { from: DEC[0], to: DEC[1] });
   assert.equal(list.filter((r) => r.transaction_id === e).length, 1);
   assert.equal(list.length, 3);
-  assert.equal(await L.transactionCount(db, { from: DEC[0], to: DEC[1] }), 3);
-  const p = await L.profitAndLoss(db, DEC[0], DEC[1], NOW);
+  assert.equal(await L.transactionCount(db, await master(db), { from: DEC[0], to: DEC[1] }), 3);
+  const p = await L.profitAndLoss(db, await master(db), DEC[0], DEC[1], NOW);
   assert.equal(p.expense_cents, 4000 + 500);
   assert.equal(p.income_cents, 20000);
   assert.deepEqual(p.expenses.find((l) => l.name === 'Travel'), { category_id: await catId(db, 'Travel'), name: 'Travel', total_cents: 500, count: 1 });
-  const day = (await L.dailyTotals(db, DEC[0], DEC[1])).find((d) => d.date === '2026-12-12');
+  const day = (await L.dailyTotals(db, await master(db), DEC[0], DEC[1])).find((d) => d.date === '2026-12-12');
   assert.deepEqual(day, { date: '2026-12-12', income_cents: 0, expense_cents: 500 });
   const d = await L.transactionById(db, e);
   assert.equal(d?.account_id, cash);
   assert.equal(d?.amount_cents, 500);
   assert.equal(d?.origin, 'manual');
   assert.equal(d?.currency_state, 'confirmed_usd');
-  const rep = await L.reportCsv(db, DEC[0], DEC[1], NOW);
+  const rep = await L.reportCsv(db, await master(db), DEC[0], DEC[1], NOW);
   assert.equal(rep.csv.split('\n').filter((l) => l.includes('Taxi')).length, 1);
-  const all = await L.transactionsCsv(db, DEC[0], DEC[1]);
+  const all = await L.transactionsCsv(db, await master(db), DEC[0], DEC[1]);
   assert.equal(all.split('\n').filter((l) => l.includes('Taxi')).length, 1);
-  const fcsv = (await L.filteredCsv(db, { from: DEC[0], to: DEC[1] })).csv;
+  const fcsv = (await L.filteredCsv(db, await master(db), { from: DEC[0], to: DEC[1] })).csv;
   assert.equal(fcsv.split('\n').filter((l) => l.includes('Taxi')).length, 1);
   close();
 });
@@ -112,11 +113,11 @@ test('1C FIN-09: a bank-only filter leaves the manual entry out; the account fil
   const { cash, e } = await fin09(db);
   const banks = await L.banks(db);
   assert.deepEqual(banks.map((b) => b.item_id), ['i1'], 'the local item is never listed as a bank');
-  const onlyBank = await L.transactions(db, { itemId: 'i1', from: DEC[0], to: DEC[1] });
+  const onlyBank = await L.transactions(db, await master(db), { itemId: 'i1', from: DEC[0], to: DEC[1] });
   assert.equal(onlyBank.some((r) => r.transaction_id === e), false);
   assert.equal(onlyBank.length, 2);
-  assert.equal(await L.transactionCount(db, { itemId: 'i1', from: DEC[0], to: DEC[1] }), 2);
-  const byAccount = await L.transactions(db, { accountId: cash });
+  assert.equal(await L.transactionCount(db, await master(db), { itemId: 'i1', from: DEC[0], to: DEC[1] }), 2);
+  const byAccount = await L.transactions(db, await master(db), { accountId: cash });
   assert.deepEqual(byAccount.map((r) => r.transaction_id), [e]);
   assert.ok((await L.allAccounts(db)).some((a) => a.account_id === cash && a.source === 'manual'));
   close();
@@ -134,8 +135,8 @@ test('1C: a bank refresh never syncs a manual account or changes its ownership',
   assert.deepEqual(s.prepare('SELECT * FROM accounts WHERE account_id = ?').get(cash), before);
   assert.deepEqual(s.prepare('SELECT * FROM transactions WHERE transaction_id = ?').get(e), rowBefore);
   await assert.rejects(L.syncBank(db, b.api, L.MANUAL_ITEM), /never synced/);
-  await assert.rejects(L.removeBank(db, b.api, L.MANUAL_ITEM), /not a bank/);
-  const f = await L.freshness(db, NOW);
+  await assert.rejects(L.removeBank(db, b.api, L.MANUAL_ITEM), /isn’t available yet/);
+  const f = await L.freshness(db, await master(db), NOW);
   assert.equal(f.total, 1);
   close();
 });
@@ -144,10 +145,10 @@ test('1C: Auto sort re-download never passes the manual item to sync', async () 
   const { db, close } = await books();
   await fin09(db);
   const b = bank([{}]);
-  const r = await L.autoSort(db, b.api);
+  const r = await L.autoSort(db, await master(db), b.api);
   assert.equal(r.error ?? null, null);
   assert.equal(b.calls.includes(L.MANUAL_ITEM), false);
-  const offline = await L.autoSort(db, null);
+  const offline = await L.autoSort(db, await master(db), null);
   assert.equal(offline.error == null || !String(offline.error).includes('manual'), true);
   close();
 });
@@ -163,12 +164,12 @@ test('1C: identical manual entries are never flagged as duplicates; a repeated s
   const b = await L.addManualEntry(db, { ...coffee, entry_key: key() });
   assert.notEqual(a, b);
   await L.markDuplicates(db);
-  const rows = await L.transactions(db, { accountId: cash, showDuplicates: true });
+  const rows = await L.transactions(db, await master(db), { accountId: cash, showDuplicates: true });
   assert.equal(rows.length, 2);
   assert.deepEqual(rows.map((r) => [r.duplicate_of, r.duplicate_status]), [[null, 'none'], [null, 'none']]);
-  assert.equal(await L.duplicateCount(db), 0);
-  assert.equal((await L.reviewCounts(db, DEC[0], DEC[1])).duplicates, 0);
-  assert.equal((await L.profitAndLoss(db, DEC[0], DEC[1], NOW)).expense_cents, 0, 'no category yet, so not in the report');
+  assert.equal(await L.duplicateCount(db, await master(db)), 0);
+  assert.equal((await L.reviewCounts(db, await master(db), DEC[0], DEC[1])).duplicates, 0);
+  assert.equal((await L.profitAndLoss(db, await master(db), DEC[0], DEC[1], NOW)).expense_cents, 0, 'no category yet, so not in the report');
   close();
 });
 
@@ -182,7 +183,7 @@ test('1C: an opening balance sets the starting position and never counts as inco
   const [a] = await L.manualAccounts(db);
   assert.equal(a.balance_cents, 10000 + 2500 - 500);
   assert.equal(a.transactions, 3);
-  const p = await L.profitAndLoss(db, '2026-01-01', '2026-12-31', NOW);
+  const p = await L.profitAndLoss(db, await master(db), '2026-01-01', '2026-12-31', NOW);
   assert.equal(p.income_cents, 2500, 'the $100 opening balance is not income');
   assert.equal(p.expense_cents, 500);
   await assert.rejects(L.addManualAccount(db, { name: 'X', kind: 'cash', opening_balance_cents: 100 }), /needs its date/);
@@ -196,7 +197,7 @@ test('1C: an entry takes its account default use; Ask puts it in Review', async 
   const r = await L.transactionById(db, e);
   assert.equal(r?.use, 'undecided');
   assert.equal(r?.use_source, 'account');
-  assert.equal((await L.reviewCounts(db, DEC[0], DEC[1])).decision, 1);
+  assert.equal((await L.reviewCounts(db, await master(db), DEC[0], DEC[1])).decision, 1);
   await L.setUse(db, e, 'personal');
   assert.equal((await L.transactionById(db, e))?.use_source, 'you');
   close();
@@ -209,14 +210,14 @@ test('1C: a transfer between two manual accounts is one confirmed pair, neither 
   const k = key();
   const out = await L.addManualEntry(db, { entry_key: k, account_id: cash, date: '2026-12-06', amount_cents: 4000, direction: 'out', description: 'To the jar', transfer_account_id: jar });
   assert.equal(await L.addManualEntry(db, { entry_key: k, account_id: cash, date: '2026-12-06', amount_cents: 4000, direction: 'out', description: 'To the jar', transfer_account_id: jar }), out);
-  const links = await L.transferLinks(db, ['confirmed']);
+  const links = await L.transferLinks(db, await master(db), ['confirmed']);
   assert.equal(links.length, 1);
   const bal = Object.fromEntries((await L.manualAccounts(db)).map((a) => [a.name, a.balance_cents]));
   assert.deepEqual(bal, { Cash: -4000, Jar: 4000 });
-  const p = await L.profitAndLoss(db, DEC[0], DEC[1], NOW);
+  const p = await L.profitAndLoss(db, await master(db), DEC[0], DEC[1], NOW);
   assert.equal(p.income_cents, 0);
   assert.equal(p.expense_cents, 0);
-  assert.equal((await L.reviewCounts(db, DEC[0], DEC[1])).transfers, 0);
+  assert.equal((await L.reviewCounts(db, await master(db), DEC[0], DEC[1])).transfers, 0);
   close();
 });
 
@@ -226,18 +227,18 @@ test('1C: correcting or deleting an entry works only on entries you added; a lin
   await L.updateManualEntry(db, e, { date: '2026-12-13', amount_cents: 650, direction: 'out', description: 'Taxi home' });
   const r = await L.transactionById(db, e);
   assert.deepEqual([r?.date, r?.amount_cents, r?.description], ['2026-12-13', 650, 'Taxi home']);
-  assert.equal((await L.profitAndLoss(db, DEC[0], DEC[1], NOW)).expense_cents, 4000 + 650);
+  assert.equal((await L.profitAndLoss(db, await master(db), DEC[0], DEC[1], NOW)).expense_cents, 4000 + 650);
   await assert.rejects(L.updateManualEntry(db, 'b1', { date: '2026-12-13', amount_cents: 1, direction: 'out', description: 'x' }), /Only entries you added/);
   await assert.rejects(L.deleteManualEntry(db, 'b1'), /Only entries you added/);
   await L.deleteManualEntry(db, e);
   assert.equal(await L.transactionById(db, e), null);
-  assert.equal((await L.profitAndLoss(db, DEC[0], DEC[1], NOW)).expense_cents, 4000);
+  assert.equal((await L.profitAndLoss(db, await master(db), DEC[0], DEC[1], NOW)).expense_cents, 4000);
 
   const cash = await L.addManualAccount(db, { name: 'Cash2', kind: 'cash', default_use: 'business' });
   const jar = await L.addManualAccount(db, { name: 'Jar', kind: 'cash', default_use: 'business' });
   const t = await L.addManualEntry(db, { entry_key: key(), account_id: cash, date: '2026-12-06', amount_cents: 100, direction: 'out', description: 'Move', transfer_account_id: jar });
   await L.updateManualEntry(db, t, { date: '2026-12-06', amount_cents: 150, direction: 'out', description: 'Move' });
-  assert.equal((await L.transferLinks(db, ['needs_review'])).length, 1, 'a changed side asks again');
+  assert.equal((await L.transferLinks(db, await master(db), ['needs_review'])).length, 1, 'a changed side asks again');
   await assert.rejects(L.removeManualAccount(db, cash), /entries first/);
   close();
 });
@@ -273,17 +274,17 @@ test('1C upgrade (Windows): version 4 books get the new columns; every row keeps
 test('1C audit: Review, months and duplicate counts include a manual entry exactly once', async () => {
   const { db, close } = await books();
   const { cash } = await fin09(db);
-  const before = await L.reviewCounts(db, DEC[0], DEC[1]);
+  const before = await L.reviewCounts(db, await master(db), DEC[0], DEC[1]);
   const e = await L.addManualEntry(db, { entry_key: key(), account_id: cash, date: '2026-11-20', amount_cents: 700, direction: 'out', description: 'Parking', category_id: null, use: 'business' });
-  const nov = await L.reviewCounts(db, '2026-11-01', '2026-11-30');
+  const nov = await L.reviewCounts(db, await master(db), '2026-11-01', '2026-11-30');
   assert.equal(nov.uncategorized, 1, 'an uncategorized manual entry waits in Review');
   assert.equal(nov.total, 1);
-  assert.deepEqual(await L.reviewCounts(db, DEC[0], DEC[1]), before, 'other months unchanged');
-  assert.ok((await L.ledgerMonths(db)).includes('2026-11'), 'its month is listed');
-  assert.equal(await L.duplicateCount(db), 0);
-  const p = await L.profitAndLoss(db, '2026-11-01', '2026-11-30', NOW);
+  assert.deepEqual(await L.reviewCounts(db, await master(db), DEC[0], DEC[1]), before, 'other months unchanged');
+  assert.ok((await L.ledgerMonths(db, await master(db))).includes('2026-11'), 'its month is listed');
+  assert.equal(await L.duplicateCount(db, await master(db)), 0);
+  const p = await L.profitAndLoss(db, await master(db), '2026-11-01', '2026-11-30', NOW);
   assert.equal(p.uncategorized.count, 1);
-  assert.equal((await L.transactions(db, { from: '2026-11-01', to: '2026-11-30' })).filter((r) => r.transaction_id === e).length, 1);
+  assert.equal((await L.transactions(db, await master(db), { from: '2026-11-01', to: '2026-11-30' })).filter((r) => r.transaction_id === e).length, 1);
   close();
 });
 

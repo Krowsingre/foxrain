@@ -11,6 +11,7 @@ import * as L from '../../shared/ledger';
 import { openLedgerSafely } from '../src/main/safe-upgrade';
 import { MIGRATIONS } from '../src/main/migrations';
 import { KEY, makeLedger } from './upgrade-fixtures';
+import { master, accountsCtx } from './profile-ctx';
 
 function wrap(s: Database.Database): L.LedgerDb {
   return {
@@ -58,7 +59,7 @@ const ACCOUNTS = {
 const NOW = new Date();
 const DEC = ['2026-12-01', '2026-12-31'] as const;
 const catId = async (db: L.LedgerDb, name: string) => (await L.categories(db)).find((c) => c.name === name)!.id;
-const row = async (db: L.LedgerDb, id: string) => (await L.transactions(db, { from: '2000-01-01', to: '2100-01-01', showDuplicates: true })).find((r) => r.transaction_id === id)!;
+const row = async (db: L.LedgerDb, id: string) => (await L.transactions(db, await master(db), { from: '2000-01-01', to: '2100-01-01', showDuplicates: true })).find((r) => r.transaction_id === id)!;
 
 /** Checking, savings (both Business) and a card (Business), with these rows synced. */
 async function withRows(db: L.LedgerDb, added: Record<string, L.PlaidTransaction[]>) {
@@ -70,7 +71,7 @@ async function withRows(db: L.LedgerDb, added: Record<string, L.PlaidTransaction
 }
 /** Confirms the one suggested pair between these two rows. */
 async function pair(db: L.LedgerDb, out_id: string, in_id: string) {
-  const l = (await L.transferLinks(db)).find((x) => x.out.transaction_id === out_id && x.in?.transaction_id === in_id);
+  const l = (await L.transferLinks(db, await master(db))).find((x) => x.out.transaction_id === out_id && x.in?.transaction_id === in_id);
   assert.ok(l, `a suggested pair ${out_id}–${in_id}`);
   await L.decideTransfer(db, l.id, 'confirm');
 }
@@ -85,19 +86,19 @@ test('F1: a $500 transfer is internal with both ends in the set, Moved out and M
   await pair(db, 'T-out', 'T-in');
   assert.equal((await row(db, 'T-out')).flow_type, 'transfer');
   assert.equal((await row(db, 'T-out')).flow_type_source, 'pairing');
-  const both = await L.cashFlow(db, ...DEC, ['chk', 'sav']);
+  const both = await L.cashFlow(db, await accountsCtx(db, ['chk', 'sav']), ...DEC);
   assert.equal(both.moved_in_cents, 0);
   assert.equal(both.moved_out_cents, 0);
   assert.equal(both.earned_income_cents, 100000);
   assert.equal(both.spending_cents, 0);
   assert.equal(both.operating_surplus_cents, 100000);
   assert.equal(both.cash_change_cents, 100000, 'the $500 left checking and arrived in savings');
-  const chk = await L.cashFlow(db, ...DEC, ['chk']);
+  const chk = await L.cashFlow(db, await accountsCtx(db, ['chk']), ...DEC);
   assert.deepEqual([chk.moved_out_cents, chk.moved_in_cents, chk.earned_income_cents, chk.spending_cents], [50000, 0, 100000, 0]);
   assert.equal(chk.cash_change_cents, 50000);
-  const sav = await L.cashFlow(db, ...DEC, ['sav']);
+  const sav = await L.cashFlow(db, await accountsCtx(db, ['sav']), ...DEC);
   assert.deepEqual([sav.moved_in_cents, sav.moved_out_cents, sav.earned_income_cents, sav.spending_cents], [50000, 0, 0, 0]);
-  const p = await L.profitAndLoss(db, ...DEC, NOW);
+  const p = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   assert.deepEqual([p.income_cents, p.expense_cents], [100000, 0]);
   assert.equal(p.provisional_reasons.undetermined, 0, 'a confirmed pair is known');
   close();
@@ -107,12 +108,12 @@ test('F1: a transfer whose two sides fall in different months moves out in one m
   const { db, close } = await books();
   await withRows(db, { i1: [MOVE({ date: '2026-12-30' }), ARRIVE({ date: '2027-01-02' })] });
   await pair(db, 'T-out', 'T-in');
-  const decChk = await L.cashFlow(db, ...DEC, ['chk']);
-  const janSav = await L.cashFlow(db, '2027-01-01', '2027-01-31', ['sav']);
+  const decChk = await L.cashFlow(db, await accountsCtx(db, ['chk']), ...DEC);
+  const janSav = await L.cashFlow(db, await accountsCtx(db, ['sav']), '2027-01-01', '2027-01-31');
   assert.equal(decChk.moved_out_cents, 50000);
   assert.equal(janSav.moved_in_cents, 50000);
-  const decAll = await L.cashFlow(db, ...DEC);
-  const janAll = await L.cashFlow(db, '2027-01-01', '2027-01-31');
+  const decAll = await L.cashFlow(db, await master(db), ...DEC);
+  const janAll = await L.cashFlow(db, await master(db), '2027-01-01', '2027-01-31');
   assert.deepEqual([decAll.moved_out_cents, janAll.moved_in_cents], [0, 0], 'internal for all accounts, in both months');
   assert.deepEqual([decAll.earned_income_cents, decAll.spending_cents, janAll.earned_income_cents, janAll.spending_cents], [0, 0, 0, 0]);
   close();
@@ -126,13 +127,13 @@ test('F1: an owner draw is left out of the P&L, moves out of the business side a
   await L.setFlowType(db, 'T-in', 'owner_draw');
   assert.equal((await row(db, 'T-out')).flow_type, 'owner_draw');
   assert.equal((await row(db, 'T-out')).flow_type_source, 'you');
-  const business = await L.cashFlow(db, ...DEC, ['chk']);
-  const personal = await L.cashFlow(db, ...DEC, ['sav']);
-  const all = await L.cashFlow(db, ...DEC);
+  const business = await L.cashFlow(db, await accountsCtx(db, ['chk']), ...DEC);
+  const personal = await L.cashFlow(db, await accountsCtx(db, ['sav']), ...DEC);
+  const all = await L.cashFlow(db, await master(db), ...DEC);
   assert.deepEqual([business.moved_out_cents, business.spending_cents, business.earned_income_cents], [50000, 0, 0]);
   assert.deepEqual([personal.moved_in_cents, personal.earned_income_cents], [50000, 0], 'a draw is never earned income');
   assert.deepEqual([all.moved_in_cents, all.moved_out_cents], [0, 0]);
-  const p = await L.profitAndLoss(db, ...DEC, NOW);
+  const p = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   assert.deepEqual([p.income_cents, p.expense_cents], [0, 0]);
   // A draw has to be a transfer.
   await withRows(db, { i1: [tx('Lunch', { amount: 20 })] });
@@ -150,12 +151,12 @@ test('F1: a card payment doesn’t count the purchase twice', async () => {
   });
   await L.setCategory(db, 'Paper', await catId(db, 'Supplies'));
   await pair(db, 'Pay', 'Paid');
-  const all = await L.cashFlow(db, ...DEC);
+  const all = await L.cashFlow(db, await master(db), ...DEC);
   assert.equal(all.spending_cents, 8000, 'the purchase, once');
   assert.equal(all.operating_surplus_cents, -8000);
   assert.equal(all.cash_change_cents, -8000, 'checking paid the card: the card itself holds no cash');
   assert.deepEqual([all.moved_in_cents, all.moved_out_cents], [0, 0]);
-  const p = await L.profitAndLoss(db, ...DEC, NOW);
+  const p = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   assert.deepEqual([p.income_cents, p.expense_cents], [0, 8000]);
   close();
 });
@@ -166,14 +167,14 @@ test('F1: a loan advance isn’t earned income anywhere once its type is set', a
   await L.setCategory(db, 'Loan', await catId(db, 'Other income'));
   let r = await row(db, 'Loan');
   assert.deepEqual([r.flow_type, r.flow_type_source, r.type_question], ['earned_income', 'rule', 1], 'Plaid only suggests: the type waits for you');
-  let cf = await L.cashFlow(db, ...DEC);
+  let cf = await L.cashFlow(db, await master(db), ...DEC);
   assert.deepEqual([cf.earned_income_cents, cf.operating_surplus_lower_cents], [50000, 0], 'uncertain income counts as $0 in the lower figure');
   await L.setFlowType(db, 'Loan', 'financing_in');
   r = await row(db, 'Loan');
   assert.deepEqual([r.flow_type, r.flow_type_source, r.type_question], ['financing_in', 'you', 0]);
-  const p = await L.profitAndLoss(db, ...DEC, NOW);
+  const p = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   assert.deepEqual([p.income_cents, p.expense_cents], [0, 0]);
-  cf = await L.cashFlow(db, ...DEC);
+  cf = await L.cashFlow(db, await master(db), ...DEC);
   assert.deepEqual([cf.earned_income_cents, cf.financing_in_cents, cf.operating_surplus_cents, cf.cash_change_cents], [0, 50000, 0, 50000]);
   close();
 });
@@ -184,17 +185,17 @@ test('F1: an undetermined row is at risk, never counted, and asks in Review', as
   let r = await row(db, 'Move');
   assert.equal(r.category_kind, 'transfer', 'Plaid put it in a transfer category');
   assert.deepEqual([r.flow_type, r.type_question], ['undetermined', 1]);
-  const p = await L.profitAndLoss(db, ...DEC, NOW);
+  const p = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   assert.deepEqual([p.income_cents, p.expense_cents], [0, 0]);
   assert.equal(p.provisional_reasons.undetermined, 1);
   assert.deepEqual(p.open.find((o) => o.kind === 'undetermined'), { kind: 'undetermined', count: 1, income_cents: 0, expense_cents: 30000, not_usd: 0 });
-  assert.equal((await L.reviewCounts(db, ...DEC)).type, 1);
-  const cf = await L.cashFlow(db, ...DEC);
+  assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).type, 1);
+  const cf = await L.cashFlow(db, await master(db), ...DEC);
   assert.deepEqual([cf.spending_cents, cf.moved_out_cents, cf.at_risk.money_out_cents, cf.at_risk.count], [0, 0, 30000, 1]);
   await L.setFlowType(db, 'Move', 'transfer');
   r = await row(db, 'Move');
   assert.deepEqual([r.flow_type, r.type_question], ['transfer', 0]);
-  assert.equal((await L.cashFlow(db, ...DEC)).moved_out_cents, 30000, 'a transfer you name with no pair left the accounts');
+  assert.equal((await L.cashFlow(db, await master(db), ...DEC)).moved_out_cents, 30000, 'a transfer you name with no pair left the accounts');
   close();
 });
 
@@ -203,15 +204,15 @@ test('F1: a refund in another month reduces spending in its own month, and is ne
   await withRows(db, { i1: [tx('Chair', { amount: 120, date: '2026-11-20', merchant_name: 'Desk Co' }), tx('Back', { amount: -120, date: '2026-12-03', merchant_name: 'Desk Co', name: 'DESK CO REFUND' })] });
   await L.setCategory(db, 'Chair', await catId(db, 'Supplies'));
   await L.findRefunds(db);
-  const link = (await L.refundLinks(db))[0];
+  const link = (await L.refundLinks(db, await master(db)))[0];
   assert.ok(link, 'a suggested refund');
   await L.decideRefund(db, link.id, 'confirm');
   assert.equal((await row(db, 'Back')).flow_type, 'refund');
-  const dec = await L.cashFlow(db, ...DEC);
+  const dec = await L.cashFlow(db, await master(db), ...DEC);
   assert.deepEqual([dec.earned_income_cents, dec.refunds_cents, dec.spending_cents, dec.operating_surplus_cents], [0, 12000, 0, 12000]);
-  const nov = await L.cashFlow(db, '2026-11-01', '2026-11-30');
+  const nov = await L.cashFlow(db, await master(db), '2026-11-01', '2026-11-30');
   assert.deepEqual([nov.spending_cents, nov.refunds_cents], [12000, 0]);
-  const p = await L.profitAndLoss(db, ...DEC, NOW);
+  const p = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   assert.equal(p.income_cents, 0, 'a refund isn’t income');
   close();
 });
@@ -260,19 +261,19 @@ test('F1 upgrade: legacy rows keep every P&L figure; a loan advance and loan pri
   assert.deepEqual(got('t2'), { flow_type: 'spending', flow_type_source: 'legacy', flow_type_confidence: 'consistent' });
   assert.deepEqual(got('adv'), { flow_type: 'earned_income', flow_type_source: 'legacy', flow_type_confidence: 'uncertain' });
   assert.deepEqual(got('loan'), { flow_type: 'spending', flow_type_source: 'legacy', flow_type_confidence: 'uncertain' });
-  const p = await L.profitAndLoss(db, ...DEC, NOW);
+  const p = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   // Hand computed, as before the upgrade: income t1 $1,000 + adv $500; expenses t2 $25 + loan $300 (t3 is a confirmed copy).
   assert.deepEqual([p.income_cents, p.expense_cents, p.net_cents], [150000, 32500, 117500], 'P&L unchanged');
   assert.deepEqual(p.type_unconfirmed, { count: 3, income_cents: 150000, expense_cents: 30000 });
-  assert.equal((await L.reviewCounts(db, ...DEC)).type, 3);
-  const cf = await L.cashFlow(db, ...DEC);
+  assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).type, 3);
+  const cf = await L.cashFlow(db, await master(db), ...DEC);
   assert.deepEqual([cf.earned_income_cents, cf.spending_cents], [150000, 32500], 'counted in full as money out');
   assert.equal(cf.operating_surplus_lower_cents, -32500, 'uncertain income is $0 in the lower figure');
   assert.deepEqual(cf.type_unconfirmed, { count: 3, income_cents: 150000, expense_cents: 30000 }, 'uncertain spending is listed apart, never a cut');
   await L.setFlowType(db, 'loan', 'debt_principal');
-  const after = await L.profitAndLoss(db, ...DEC, NOW);
+  const after = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
   assert.deepEqual([after.income_cents, after.expense_cents], [150000, 2500], 'once you confirm principal, it leaves the P&L');
-  const cf2 = await L.cashFlow(db, ...DEC);
+  const cf2 = await L.cashFlow(db, await master(db), ...DEC);
   assert.deepEqual([cf2.spending_cents, cf2.debt_principal_cents, cf2.operating_surplus_cents], [2500, 30000, 117500]);
   s.close();
   rmSync(dir, { recursive: true, force: true });
@@ -310,7 +311,7 @@ test('PR 27 review: a type you set on a pending row follows it to the posted row
   } as unknown as L.Api);
   const r = await row(db, 'post');
   assert.deepEqual([r.flow_type, r.flow_type_source], ['financing_in', 'you']);
-  assert.equal((await L.profitAndLoss(db, ...DEC, NOW)).income_cents, 0, 'the loan is never income');
+  assert.equal((await L.profitAndLoss(db, await master(db), ...DEC, NOW)).income_cents, 0, 'the loan is never income');
   close();
 });
 
@@ -322,8 +323,8 @@ test('PR 27 review: a counted type has to agree with the category, so the P&L an
   await assert.rejects(L.setFlowType(db, 'cr', 'refund'), /expense category/);
   await assert.rejects(L.setFlowType(db, 'ex', 'earned_income'), /income category/);
   await L.setFlowType(db, 'cr', 'financing_in');
-  const p = await L.profitAndLoss(db, ...DEC, NOW);
-  const cf = await L.cashFlow(db, ...DEC);
+  const p = await L.profitAndLoss(db, await master(db), ...DEC, NOW);
+  const cf = await L.cashFlow(db, await master(db), ...DEC);
   assert.deepEqual([p.income_cents, cf.earned_income_cents, cf.financing_in_cents], [0, 0, 50000]);
   close();
 });

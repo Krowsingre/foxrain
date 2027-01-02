@@ -43,15 +43,15 @@ test('C2: the survivor of a deleted transfer side waits in Review; Not a transfe
   const { db, close } = await books();
   const { entry } = await pair(db);
   await L.addManualEntry(db, entry);
-  const [p] = await L.transferLinks(db, ['confirmed']);
+  const [p] = await L.transferLinks(db, await master(db), ['confirmed']);
   await L.deleteManualEntry(db, p.out.transaction_id);
   assert.deepEqual(await balances(db), [['Cash', 10000], ['Jar', 2000]], 'the survivor keeps its amount');
-  const [open] = await L.transferLinks(db, ['needs_review']);
+  const [open] = await L.transferLinks(db, await master(db), ['needs_review']);
   assert.equal(open.in, null, 'shown with its missing side');
-  assert.equal((await L.profitAndLoss(db, ...DEC)).provisional, true);
+  assert.equal((await L.profitAndLoss(db, await master(db), ...DEC)).provisional, true);
   await assert.rejects(L.decideTransfer(db, open.id, 'confirm'), /no longer in your books/);
   await L.decideTransfer(db, open.id, 'reject');
-  assert.equal((await L.reviewCounts(db, ...DEC)).transfers, 0);
+  assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).transfers, 0);
   // Deleting the survivor too removes the pair.
   await L.deleteManualEntry(db, open.out.transaction_id);
   assert.equal(await db.get('SELECT 1 AS x FROM transfer_links'), null);
@@ -62,11 +62,11 @@ test('C2: deleting both sides one after the other leaves no transfer behind', as
   const { db, close } = await books();
   const { entry } = await pair(db);
   await L.addManualEntry(db, entry);
-  const [p] = await L.transferLinks(db, ['confirmed']);
+  const [p] = await L.transferLinks(db, await master(db), ['confirmed']);
   await L.deleteManualEntry(db, p.in!.transaction_id);
   await L.deleteManualEntry(db, p.out.transaction_id);
   assert.equal(await db.get('SELECT 1 AS x FROM transfer_links'), null);
-  assert.equal((await L.reviewCounts(db, ...DEC)).total, 0);
+  assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).total, 0);
   close();
 });
 
@@ -81,7 +81,7 @@ test('C3: a transfer that can’t be confirmed saves nothing; a save interrupted
   await db.run("UPDATE transfer_links SET status = 'suggested'");
   await db.run("UPDATE transactions SET category_id = NULL, category_source = NULL WHERE origin = 'manual'");
   assert.equal(await L.addManualEntry(db, entry), id);
-  assert.equal((await L.transferLinks(db, ['confirmed'])).length, 1);
+  assert.equal((await L.transferLinks(db, await master(db), ['confirmed'])).length, 1);
   assert.deepEqual((await balances(db)).sort(), [['Cash', 8000], ['Euro', null], ['Jar', 2000]]);
   void a;
   close();
@@ -123,6 +123,7 @@ test('C6: the default date is the local calendar day', () => {
 
 // 0.12.1 follow-up (PR 29): wording and unchecked currencies.
 import { moneyChecked, transferNote, balanceLine } from '../../shared/format';
+import { master, accountsCtx } from './profile-ctx';
 test('0.12.1 follow-up: a missing transfer side is said plainly, and a manual edit isn’t blamed on the bank', () => {
   const m = { origin: 'manual' }, k = { origin: 'bank' };
   assert.equal(transferNote({ status: 'needs_review', out: m, in: null, ambiguous: false }), 'The other side is no longer in your books. Only this side is left.');
@@ -139,11 +140,11 @@ test('0.12.1 follow-up: two manual entries matched by Foxrain and then edited ar
   const jar = await L.addManualAccount(db, { ...o, name: 'Jar', opening_balance_cents: 0 });
   const out = await L.addManualEntry(db, { account_id: cash, amount_cents: 2000, date: '2026-12-10', entry_key: 'a', direction: 'out', description: 'Move to Jar' });
   await L.addManualEntry(db, { account_id: jar, amount_cents: 2000, date: '2026-12-10', entry_key: 'b', direction: 'in', description: 'From Cash' });
-  const [s] = await L.transferLinks(db);
+  const [s] = await L.transferLinks(db, await master(db));
   assert.ok(s, 'Foxrain suggested the pair');
   await L.decideTransfer(db, s.id, 'confirm');
   await L.updateManualEntry(db, out, { amount_cents: 2500, direction: 'out', date: '2026-12-10', description: 'Move to Jar' });
-  const [l] = await L.transferLinks(db, ['needs_review']);
+  const [l] = await L.transferLinks(db, await master(db), ['needs_review']);
   assert.equal(l.status, 'needs_review');
   assert.equal(transferNote(l), 'Changed since you entered it');
   close();

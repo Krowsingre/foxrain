@@ -162,6 +162,21 @@ function api(): ledger.Api {
 
 // ---- IPC ------------------------------------------------------------------------
 
+/** What every profile-scoped request carries (P3): which profile, and the membership version the window last saw. */
+type ProfileRef = { profile_id: number; version: number };
+
+/**
+ * P3: resolves the profile's membership snapshot when the request starts and uses it until it
+ * ends. If the window's membership version is out of date the request is refused, and the
+ * window reloads with the new one instead of showing figures for an old membership.
+ */
+function scoped<A extends unknown[], R>(fn: (db: ledger.LedgerDb, ctx: ledger.ProfileContext, ...args: A) => Promise<R>, writable = false) {
+  return async (_e: Electron.IpcMainInvokeEvent, ref: ProfileRef, ...args: A): Promise<R> => {
+    const db = writable ? await getWritableDb() : await getDb();
+    return fn(db, await ledger.contextForRequest(db, ref), ...args);
+  };
+}
+
 function handlers() {
   ipcMain.handle('ledger:status', () => ledgerStatus);
 
@@ -183,33 +198,56 @@ function handlers() {
     const d = await getWritableDb();
     const { item_id } = await a.exchange(publicToken, institution);
     await ledger.saveLinkedItem(d, item_id, institution, institutionId);
-    return ledger.syncItem(d, a, item_id);
+    const changes = await ledger.syncItem(d, a, item_id);
+    // P1: the window then asks which profiles these accounts join, with none preselected.
+    return { changes, item_id, accounts: await ledger.itemLedgerAccounts(d, item_id) };
   });
 
   ipcMain.handle('bank:syncAll', async () => ledger.syncAll(await getWritableDb(), api()));
   ipcMain.handle('bank:sync', async (_e, itemId: string) => ledger.syncBank(await getWritableDb(), api(), itemId));
   ipcMain.handle('bank:lastSynced', async () => ledger.lastSynced(await getDb()));
-  ipcMain.handle('ledger:autoSort', async () => ledger.autoSort(await getWritableDb(), serverReady() ? api() : null));
+  ipcMain.handle('ledger:autoSort', scoped((db, ctx) => ledger.autoSort(db, ctx, serverReady() ? api() : null), true));
   ipcMain.handle('bank:list', async () => ledger.banks(await getDb()));
-  ipcMain.handle('bank:freshness', async () => ledger.freshness(await getDb()));
+  ipcMain.handle('bank:freshness', scoped((db, ctx) => ledger.freshness(db, ctx)));
   ipcMain.handle('bank:accountSuggestions', async () => ledger.accountSuggestions(await getDb()));
-  ipcMain.handle('bank:decideAccounts', async (_e, a: string, b: string, d: 'same' | 'different') =>
-    ledger.decideAccounts(await getWritableDb(), a, b, d));
-  ipcMain.handle('bank:remove', async (_e, itemId: string) => ledger.removeBank(await getWritableDb(), api(), itemId));
+  ipcMain.handle('bank:decideAccounts', async (_e, a: string, b: string, d: 'same' | 'different', choices?: Record<number, ledger.SplitChoice>) =>
+    ledger.decideAccounts(await getWritableDb(), a, b, d, choices));
+  ipcMain.handle('bank:splitPreview', async (_e, a: string, b: string) => ledger.accountSplitPreview(await getDb(), a, b));
+  // P1 (P01): refused here too, before the ledger is even opened, not only hidden in the window.
+  ipcMain.handle('bank:remove', async () => {
+    throw new Error(ledger.REMOVE_BANK_UNAVAILABLE);
+  });
 
-  ipcMain.handle('ledger:transactions', async (_e, filter: ledger.TxnFilter) => ledger.transactions(await getDb(), filter));
-  ipcMain.handle('ledger:count', async (_e, filter: ledger.TxnFilter) => ledger.transactionCount(await getDb(), filter));
+  ipcMain.handle('profile:list', async () => ledger.profiles(await getDb()));
+  ipcMain.handle('profile:context', async (_e, id: number) => ledger.profileContext(await getDb(), id));
+  ipcMain.handle('profile:add', async (_e, name: string, template: 'business' | 'personal' | null) => ledger.addProfile(await getWritableDb(), name, template));
+  ipcMain.handle('profile:rename', async (_e, id: number, name: string) => ledger.renameProfile(await getWritableDb(), id, name));
+  ipcMain.handle('profile:move', async (_e, id: number, step: -1 | 1) => ledger.moveProfile(await getWritableDb(), id, step));
+  ipcMain.handle('profile:archive', async (_e, id: number, archived: boolean) => ledger.setProfileArchived(await getWritableDb(), id, archived));
+  ipcMain.handle('profile:delete', async (_e, id: number) => ledger.deleteProfile(await getWritableDb(), id));
+  ipcMain.handle('profile:accounts', async (_e, id: number) => ledger.profileAccounts(await getDb(), id));
+  ipcMain.handle('profile:setAccount', async (_e, id: number, ledgerAccountId: number, f: ledger.UseFilter | null) =>
+    ledger.setProfileAccount(await getWritableDb(), id, ledgerAccountId, f));
+  ipcMain.handle('profile:askPrompts', async () => ledger.askPrompts(await getDb()));
+  ipcMain.handle('profile:answerAsk', async (_e, ledgerAccountId: number, a: 'ask' | 'keep') => ledger.answerAskPrompt(await getWritableDb(), ledgerAccountId, a));
+  ipcMain.handle('profile:prefs', async (_e, id: number) => ledger.profilePrefs(await getDb(), id));
+  ipcMain.handle('profile:setPref', async (_e, id: number, key: (typeof ledger.PROFILE_PREF_KEYS)[number], value: string | null) =>
+    ledger.setProfilePref(await getWritableDb(), id, key, value));
+  ipcMain.handle('profile:balance', scoped((db, ctx) => ledger.profileBalance(db, ctx)));
+
+  ipcMain.handle('ledger:transactions', scoped((db, ctx, filter: ledger.TxnFilter) => ledger.transactions(db, ctx, filter)));
+  ipcMain.handle('ledger:count', scoped((db, ctx, filter: ledger.TxnFilter) => ledger.transactionCount(db, ctx, filter)));
   ipcMain.handle('ledger:transaction', async (_e, id: string) => ledger.transactionById(await getDb(), id));
-  ipcMain.handle('ledger:months', async () => ledger.ledgerMonths(await getDb()));
-  ipcMain.handle('ledger:reviewCounts', async (_e, from: string, to: string) => ledger.reviewCounts(await getDb(), from, to));
+  ipcMain.handle('ledger:months', scoped((db, ctx) => ledger.ledgerMonths(db, ctx)));
+  ipcMain.handle('ledger:reviewCounts', scoped((db, ctx, from: string, to: string) => ledger.reviewCounts(db, ctx, from, to)));
   ipcMain.handle('ledger:decideDuplicate', async (_e, id: string, d: ledger.DuplicateAction) =>
     ledger.decideDuplicate(await getWritableDb(), id, d));
-  ipcMain.handle('ledger:legacyDecisions', async () => ledger.legacyDecisions(await getDb()));
+  ipcMain.handle('ledger:legacyDecisions', scoped((db, ctx) => ledger.legacyDecisions(db, ctx)));
   ipcMain.handle('ledger:duplicateCandidates', async (_e, id: string) => ledger.duplicateCandidates(await getDb(), id));
   ipcMain.handle('ledger:confirmLegacyDecision', async (_e, id: string, other: string | null) =>
     ledger.confirmLegacyDecision(await getWritableDb(), id, other));
   ipcMain.handle('ledger:releaseCategory', async (_e, id: string) => ledger.releaseCategory(await getWritableDb(), id));
-  ipcMain.handle('ledger:confirmedDuplicates', async () => ledger.confirmedDuplicates(await getDb()));
+  ipcMain.handle('ledger:confirmedDuplicates', scoped((db, ctx) => ledger.confirmedDuplicates(db, ctx)));
   ipcMain.handle('ledger:setNote', async (_e, id: string, note: string) =>
     ledger.setNote(await getWritableDb(), id, note));
   ipcMain.handle('ledger:categories', async () => ledger.categories(await getDb()));
@@ -226,7 +264,7 @@ function handlers() {
   ipcMain.handle('ledger:setCategory', async (_e, txnId: string, categoryId: number | null) =>
     ledger.setCategory(await getWritableDb(), txnId, categoryId),
   );
-  ipcMain.handle('ledger:duplicateCount', async () => ledger.duplicateCount(await getDb()));
+  ipcMain.handle('ledger:duplicateCount', scoped((db, ctx) => ledger.duplicateCount(db, ctx)));
   ipcMain.handle('ledger:setNotDuplicate', async (_e, txnId: string, notDuplicate: boolean) =>
     ledger.setNotDuplicate(await getWritableDb(), txnId, notDuplicate));
   ipcMain.handle('ledger:setBusiness', async (_e, txnId: string, isBusiness: boolean) =>
@@ -248,9 +286,9 @@ function handlers() {
   ipcMain.handle('bank:applyUseReview', async (_e, r: ledger.UseReviewApply) => ledger.applyUseReview(await getWritableDb(), r));
   ipcMain.handle('bank:useReviews', async (_e, accountId?: string) => ledger.useReviews(await getDb(), accountId));
   ipcMain.handle('bank:undoUseReview', async (_e, id: number) => ledger.undoUseReview(await getWritableDb(), id));
-  ipcMain.handle('ledger:transferLinks', async (_e, period?: { from: string; to: string }) => ledger.transferLinks(await getDb(), undefined, period));
+  ipcMain.handle('ledger:transferLinks', scoped((db, ctx, period?: { from: string; to: string }) => ledger.transferLinks(db, ctx, undefined, period)));
   ipcMain.handle('ledger:decideTransfer', async (_e, id: number, a: 'confirm' | 'reject') => ledger.decideTransfer(await getWritableDb(), id, a));
-  ipcMain.handle('ledger:refundLinks', async (_e, period?: { from: string; to: string }) => ledger.refundLinks(await getDb(), undefined, period));
+  ipcMain.handle('ledger:refundLinks', scoped((db, ctx, period?: { from: string; to: string }) => ledger.refundLinks(db, ctx, undefined, period)));
   ipcMain.handle('ledger:decideRefund', async (_e, id: number, a: 'confirm' | 'reject') => ledger.decideRefund(await getWritableDb(), id, a));
   ipcMain.handle('ledger:allAccounts', async () => ledger.allAccounts(await getDb()));
   ipcMain.handle('ledger:currencyPreview', async (_e, r: ledger.CurrencyRequest) => ledger.currencyPreview(await getDb(), r));
@@ -271,19 +309,23 @@ function handlers() {
   ipcMain.handle('rules:list', async () => ledger.rules(await getDb()));
   ipcMain.handle('rules:add', async (_e, text: string, categoryId: number) => ledger.addRule(await getWritableDb(), text, categoryId));
   ipcMain.handle('rules:delete', async (_e, id: number) => ledger.deleteRule(await getWritableDb(), id));
-  ipcMain.handle('rules:preview', async (_e, text: string, categoryId: number | null) => ledger.rulePreview(await getDb(), text, categoryId));
+  ipcMain.handle('rules:preview', scoped((db, ctx, text: string, categoryId: number | null) => ledger.rulePreview(db, ctx, text, categoryId)));
 
-  ipcMain.handle('report:pnl', async (_e, from: string, to: string) => ledger.profitAndLoss(await getDb(), from, to));
-  ipcMain.handle('report:daily', async (_e, from: string, to: string) => ledger.dailyTotals(await getDb(), from, to));
+  ipcMain.handle('report:pnl', scoped((db, ctx, from: string, to: string) => ledger.profitAndLoss(db, ctx, from, to)));
+  ipcMain.handle('report:daily', scoped((db, ctx, from: string, to: string) => ledger.dailyTotals(db, ctx, from, to)));
+  ipcMain.handle('report:cashFlow', scoped((db, ctx, from: string, to: string) => ledger.cashFlow(db, ctx, from, to)));
 
   // kind 'report': exactly the profit and loss rows. kind 'list': the rows the current filter shows.
-  ipcMain.handle('export:csv', async (e, kind: 'report' | 'list', filter: ledger.TxnFilter, label: string) => {
-    const d = await getDb();
-    const out = kind === 'report'
-      ? await ledger.reportCsv(d, filter.from ?? '1900-01-01', filter.to ?? '2999-12-31')
-      : await ledger.filteredCsv(d, filter);
+  ipcMain.handle('export:csv', async (e, ref: ProfileRef, kind: 'report' | 'list', filter: ledger.TxnFilter, label: string) => {
+    // The profile snapshot is taken now, when the export starts, and named in the file (P3).
+    const { out, name } = await scoped(async (d, ctx) => ({
+      name: ctx.name,
+      out: kind === 'report'
+        ? await ledger.reportCsv(d, ctx, filter.from ?? '1900-01-01', filter.to ?? '2999-12-31')
+        : await ledger.filteredCsv(d, ctx, filter),
+    }))(e, ref);
     const win = BrowserWindow.fromWebContents(e.sender);
-    const safe = label.replace(/[\\/:*?"<>|]/g, '-');
+    const safe = `${name} ${label}`.replace(/[\\/:*?"<>|]/g, '-');
     const options = {
       title: 'Export CSV',
       defaultPath: join(app.getPath('documents'), `Foxrain ${safe}.csv`),

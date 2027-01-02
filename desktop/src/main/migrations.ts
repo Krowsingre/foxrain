@@ -589,6 +589,63 @@ export const MIGRATIONS: Migration[] = [
         throw new Error('the upgrade invented evidence');
     },
   },
+  {
+    // Version 7 (profiles P1 to P5): new tables only, plus the built-in Master profile.
+    // No existing row changes, so Master's reports equal the whole ledger's to the cent.
+    to: 7,
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS profiles (
+          id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+          name                TEXT NOT NULL,
+          kind                TEXT NOT NULL CHECK (kind IN ('master', 'custom')),
+          status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+          template            TEXT CHECK (template IN ('business', 'personal')),
+          sort_order          INTEGER NOT NULL DEFAULT 0,
+          membership_version  INTEGER NOT NULL DEFAULT 0,
+          created_at          TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_one_master ON profiles(kind) WHERE kind = 'master';
+        CREATE TABLE IF NOT EXISTS profile_accounts (
+          profile_id         INTEGER NOT NULL REFERENCES profiles(id),
+          ledger_account_id  INTEGER NOT NULL REFERENCES ledger_accounts(id),
+          use_filter         TEXT NOT NULL DEFAULT 'all' CHECK (use_filter IN ('all', 'business', 'personal')),
+          added_at           TEXT NOT NULL DEFAULT (datetime('now')),
+          conflict_with      TEXT,
+          PRIMARY KEY (profile_id, ledger_account_id)
+        );
+        CREATE TABLE IF NOT EXISTS profile_account_history (
+          id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+          profile_id         INTEGER NOT NULL,
+          ledger_account_id  INTEGER NOT NULL,
+          use_filter         TEXT,
+          from_at            TEXT NOT NULL DEFAULT (datetime('now')),
+          to_at              TEXT
+        );
+        CREATE TABLE IF NOT EXISTS identity_merge_snapshots (
+          id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+          from_ledger_id     INTEGER NOT NULL,
+          to_ledger_id       INTEGER NOT NULL,
+          memberships_json   TEXT NOT NULL,
+          created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+          reversed_at        TEXT
+        );
+        CREATE TABLE IF NOT EXISTS profile_prefs (
+          profile_id  INTEGER NOT NULL REFERENCES profiles(id),
+          key         TEXT NOT NULL,
+          value       TEXT,
+          PRIMARY KEY (profile_id, key)
+        );
+        INSERT INTO profiles (name, kind, sort_order) SELECT 'Master', 'master', 0 WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE kind = 'master');
+      `);
+    },
+    check: (db) => {
+      const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+      if (n("SELECT COUNT(*) AS n FROM profiles WHERE kind = 'master'") !== 1) throw new Error('Master profile missing');
+      if (n("SELECT COUNT(*) AS n FROM profiles WHERE kind = 'custom'") + n('SELECT COUNT(*) AS n FROM profile_accounts') > 0)
+        throw new Error('the upgrade invented a profile');
+    },
+  },
 ];
 
 /** The personal categories ledger version 6 adds (frozen copy of PERSONAL_CATEGORIES in shared/ledger.ts). */

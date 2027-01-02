@@ -4,7 +4,7 @@
 
 1 January 2027 · Krowsingre Publishing · Written for another LLM picking up this project with no earlier context.
 
-Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A), 0.10.0 (Phase 1B), 0.11.0 (Phase 1C) 0.12.0 (profiles foundations F1 to F4) and 0.12.1 (fixes from the independent audit of 0.11.0), none released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
+Repository: `Krowsingre/foxrain`. Current release: **Windows desktop 0.8.2**. `main` also holds desktop 0.9.0 (Phase 1A), 0.10.0 (Phase 1B), 0.11.0 (Phase 1C) 0.12.0 (profiles foundations F1 to F4), 0.12.1 and 0.12.2 (fixes from the independent audits of 0.11.0 and 0.12.1) and 0.13.0 (profiles P1 to P5), none released. iPhone app 0.2.0 exists in the repository but is **not distributed** (TestFlight is not set up).
 
 This document has two parts that must not be confused:
 
@@ -95,7 +95,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 
 ### Money types, history and balances (F1 to F3, desktop 0.12.0)
 - **Type (F1):** each transaction has a money type: earned income, refund, loan or credit received, spending, interest and fees, loan principal, transfer between your accounts, owner draw, or not known. Foxrain works it out from your choice, a confirmed transfer or refund pair, or the category; Plaid's code can only mark it **Type not confirmed**. You can set the type in the transaction dialog. Setting Loan principal, Loan or credit received, or a transfer type takes the row out of profit and loss. Rows from before 0.12 keep their profit and loss figures; where Plaid's code disagrees (for example a loan advance filed as income) or a bank row has no saved code, the row is listed in Review's **Type** tab. A row filed under a transfer category with no confirmed pair has type not known: it's listed in Review and the report is provisional.
-- A cash-flow calculation (earned income, refunds, spending, fees, loan principal, financing, moved in and out) exists in the ledger code for the planned profiles and goals. No screen shows it yet.
+- **Cash flow:** earned income, refunds, spending, interest and fees, loan principal, loans and credit received, moved in, moved out and cash change, for the current profile. Shown on the Cash flow report (see Profiles).
 - **History (F2):** each sync records its cursors and Plaid's history download status. From these Foxrain keeps, per account, which dates its history is complete for, and why not where it isn't: before the first transaction received, the bank's history download not finished, a sync missed, or entered by hand. Review's **History** tab lists those intervals (it isn't counted in Review's total). **Check against my statement** takes the statement's dates, opening and closing balances, total money in and total money out (and optionally the count); it confirms the interval only when all of them match Foxrain to the cent, and a later change to those rows undoes the confirmation. The report names any month whose history isn't complete. Needs the updated server (the Worker must be redeployed to pass Plaid's history status on).
 - **Balances (F3):** each sync keeps each account's balance, available balance, currency and the bank's own "as of" time, and never turns a missing figure into $0. Banks shows them per account.
 
@@ -156,16 +156,32 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
 - Every field is quoted, and text starting with `=`, `+`, `-` or `@` is neutralised against spreadsheet formulas.
 
 ### Removing a bank
-- **Remove** disconnects the bank at Plaid through the server and **deletes its accounts and transactions** from the device, after a confirmation. This is destructive. There is no archive or undo.
+- From desktop 0.13.0, **Remove** is refused in the ledger itself (not only hidden): the dialog says "Remove bank isn’t available yet. It will come back as Disconnect, which keeps your history." It stays refused until Phase 2A's Disconnect. Released 0.8.2 still deletes the bank's accounts and transactions after a confirmation.
+
+### Profiles (P1 to P5, desktop 0.13.0)
+- **One ledger, seen through profiles.** A profile is a name and a list of accounts; it never copies or moves transactions. The built-in **Master** has every account, can't be renamed, archived or deleted, and is what you start with.
+- **Add profile** (Profiles page) takes a name and an optional template, Business or Personal. The template only fills in the name and the headline report; you pick the accounts.
+- **Accounts in a profile:** a checkbox per account, and for each one a filter: All transactions, Business only, or Personal only. An account can be in any number of profiles ("Also in" names the others). Adding or removing an account, or changing its filter, changes nothing in the ledger.
+- **Shared cards:** when an account is Business only in one active profile and Personal only in another, and its New transactions setting isn't Ask, the Profiles page offers **Set to Ask** or **Keep**. Foxrain never changes the setting itself. Rows with no use decided are shown in every profile that has the account, counted as at risk, and listed in Review.
+- **Switching:** a profile menu at the top of the left menu (the profile's initial in its colour when the menu is folded). Every list, count, report, Review tab, rule preview, Auto sort and CSV export uses the profile chosen when the request started; an answer that arrives after a switch is dropped. The last profile is remembered on that device.
+- **Per-profile preferences:** headline report (Cash flow, or Business P&L), default period, which summary tiles show, and a colour. They're stored in the ledger, per profile.
+- **Reports:** two tabs, **Business P&L** and **Cash flow**. Cash flow has Operating surplus (earned income, refunds, spending, interest and fees, loan principal) and Other money movements (loans and credit received, moved in, moved out, cash change, balance), plus income and spending at risk. A profile with a Business only, Personal only or provisional account shows no cash change ("Includes a shared account"), as with its balance. The "Before the currency check" reference totals show only in Master. Money moved between two accounts in the same profile isn't counted; money crossing the profile's edge is Moved in or Moved out, never income or spending.
+- **Balance:** only checking and savings (depository) accounts with a balance in dollars are added. A profile holding a Business only or Personal only account shows "Includes a shared account. No combined balance." rather than an invented figure. Any other profile shows a figure only when every account in it can be added; otherwise "No balance from the bank". Master adds the accounts it can and leaves out the others.
+- **Rules apply in every profile.** The rule preview says how many of the rows it would fill are outside the current profile.
+- **Linking:** after a link, if custom profiles exist, a dialog offers to add the new accounts to them.
+- **Same account found twice:** merging two account records keeps both profile memberships. If their filters differ the membership is marked provisional and the Profiles page asks you to choose. **Different accounts** (undoing a merge) shows a preview of what goes back where first.
+- **Archive** hides a profile from the menu and keeps it. **Delete** removes the profile, its account list and its preferences; transactions and accounts stay in Master.
+- **CSV exports** start with the profile's name, id, account list and membership version.
+- Both apps. The iPhone has the same through a profile button in its header; not run on a phone.
 
 ### Tables that exist but have no interface
-- `transaction_splits` and `receipts` exist in the schema, and sync and Remove maintain them. No screen creates or shows splits or receipts.
+- `transaction_splits` and `receipts` exist in the schema, and sync maintains them. No screen creates or shows splits or receipts.
 
 ## 3. Windows app (`desktop/`)
 
 ### First run
 - The books open straight away, with no server set (desktop 0.8.2 and later).
-- The **Connect to your server** dialog (Worker address and app token) appears only when a bank action needs it: Link bank, Sync, Retry, Remove, or **Set up server** in Preferences. After Save, the action continues. Closing the dialog cancels the action.
+- The **Connect to your server** dialog (Worker address and app token) appears only when a bank action needs it: Link bank, Sync, Retry, or **Set up server** in Preferences. After Save, the action continues. Closing the dialog cancels the action.
 - An install that already has a server keeps it.
 - The token and the database key are encrypted with Windows DPAPI (Electron `safeStorage`).
 
@@ -177,7 +193,7 @@ Same logic on Windows and iPhone. Money is stored in integer cents, with Plaid's
   - the `snapshots` folder holds upgrade copies.
 
 ### Screens
-The left menu holds Ledger, Review (with a count), Reports, Rules, Banks and Preferences. Clicking the logo or pressing Ctrl+\ folds the menu, and the app remembers that choice. The footer reads "Krowsingre Publishing".
+The left menu starts with the profile menu and a Profiles link, then holds Ledger, Review (with a count), Reports, Rules, Banks and Preferences. Clicking the logo or pressing Ctrl+\ folds the menu, and the app remembers that choice. The footer reads "Krowsingre Publishing".
 
 - **Ledger:**
   - Tabs: All, Business, Personal. Search box.
@@ -187,7 +203,7 @@ The left menu holds Ledger, Review (with a count), Reports, Rules, Banks and Pre
 - **Add entry** opens the manual entry form (or offers **Add manual account** when there is none).
 - **Transaction dialog:** category, Use (Business, Personal or Needs a decision), Type (with where it came from, and a Confirm link when it isn't confirmed), note, the currency when it isn't confirmed USD, and the duplicate actions. Then **Save changes**.
 - **Review:** tabs for All, Uncategorized, Duplicates, Needs a decision, Transfers, Refunds, Currency, Type, Category use and History, with search and Auto sort. Transfers and Refunds list the suggested pairs for the chosen period with their two buttons, and their tab counts count pairs. Currency has **Confirm currency**.
-- **Reports:** profit and loss summary and lines, the Provisional box with open items, the Type not confirmed and History incomplete lines, Export CSV, and a link to unresolved Review items.
+- **Reports:** tabs Business P&L and Cash flow (see Profiles). Business P&L has the summary and lines, the Provisional box with open items, the Type not confirmed and History incomplete lines, Export CSV, and a link to unresolved Review items.
 - **Rules:** your rules, and categories grouped as Business income, Business expenses, Personal income, Personal expenses and Not income or expense. Clicking a category opens Rename, Archive (or Restore), Delete when unused, and for personal expenses Flexibility and Protected each month. **New rule** (with its preview count) and **New category** (with Business or Personal).
 - **Banks:**
   - **Link bank** opens Plaid's web Link; bank logins open in a pop-up.
@@ -256,10 +272,10 @@ These aren't in the code. Some of them are planned (Part 2).
 - There's no CSV or OFX import.
 - There's no bank reconciliation against statements.
 - There's no transaction splitting and no receipts in the interface.
-- There are no profiles, savings goals or budgets.
+- There are no savings goals or budgets.
 - There's no currency conversion. Other currencies are left out of totals, not converted.
 - There are no Plaid webhooks, so nothing updates in the background.
-- Nothing can be disconnected or archived without deleting its data.
+- Nothing can be disconnected or archived. Removing a bank is refused from 0.13.0 until Disconnect exists.
 
 ---
 
@@ -270,7 +286,7 @@ These plans are written and audited by a separate reviewer LLM. The owner, embre
 | Plan | File | Status |
 | --- | --- | --- |
 | Next-phase plan, revision 5 | [`docs/plans/2026-12-25-next-phase-plan.md`](plans/2026-12-25-next-phase-plan.md) on `main` | Merged. Phase 0, R1, 1A, 1B and 1C built. The rest isn't built. |
-| Profiles plan | [`docs/plans/2026-12-29-profiles-plan.md`](plans/2026-12-29-profiles-plan.md) on `main` | Merged. F1 to F4 built. P1 to P5 not built. |
+| Profiles plan | [`docs/plans/2026-12-29-profiles-plan.md`](plans/2026-12-29-profiles-plan.md) on `main` | Merged. F1 to F4 and P1 to P5 built. |
 | Savings goals plan | [`docs/plans/2026-12-28-savings-goals-plan.md`](plans/2026-12-28-savings-goals-plan.md) on `main` | Merged. Not built. |
 
 The plans are the authority. What follows is a summary. Where it differs from a plan, the plan wins.
@@ -281,7 +297,7 @@ The plans are the authority. What follows is a summary. Where it differs from a 
 2. Phase 1A, fix wrong totals. **Built in desktop 0.9.0.**
 3. Phase 1B, classification you can trust. **Built in desktop 0.10.0** (described in Part 1).
 3a. Phase 1C, manual accounts and entries. **Built in desktop 0.11.0** (described in Part 1).
-4. Profiles foundations F1 to F4. **Built in desktop 0.12.0** (described in Part 1). Then profiles P1 to P5.
+4. Profiles foundations F1 to F4. **Built in desktop 0.12.0** (described in Part 1). Profiles P1 to P5. **Built in desktop 0.13.0** (described in Part 1).
 5. Savings goals G2 to G4.
 6. Alongside or after those: Phase 2B backup, then 2A disconnect, then the Phase 3 bookkeeping releases. 2C cross-device sync is research only.
 

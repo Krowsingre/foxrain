@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import * as L from '../../shared/ledger';
 import { historyItemText } from '../../shared/format';
+import { master, accountsCtx } from './profile-ctx';
 
 function wrap(s: Database.Database): L.LedgerDb {
   return {
@@ -206,7 +207,7 @@ test('F2: intervals are superseded, never deleted; the report names months with 
   assert.ok(all!.n > first!.n && all!.live < all!.n, 'old set kept, superseded');
   await L.refreshCoverage(db, NOW);
   assert.equal((await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM coverage_intervals'))!.n, all!.n, 'no change, nothing new');
-  const p = await L.profitAndLoss(db, '2026-09-01', '2026-12-31', NOW);
+  const p = await L.profitAndLoss(db, await master(db), '2026-09-01', '2026-12-31', NOW);
   // Savings' first row is 10 October, so September and October are incomplete; December's 31st isn't synced.
   assert.deepEqual(p.incomplete_months, ['2026-09', '2026-10', '2026-12']);
   void chk;

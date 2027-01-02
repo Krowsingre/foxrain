@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
+import { master, accountsCtx } from './profile-ctx';
 
 function wrap(s: Database.Database): L.LedgerDb {
   return {
@@ -58,7 +59,7 @@ function bank(pages: Record<string, Page>) {
 const catId = async (db: L.LedgerDb, name: string) => (await L.categories(db)).find((c) => c.name === name)!.id;
 const DEC = ['2026-12-01', '2026-12-31'] as const;
 const NOW = new Date();
-const pnl = (db: L.LedgerDb, from: string = DEC[0], to: string = DEC[1]) => L.profitAndLoss(db, from, to, NOW);
+const pnl = async (db: L.LedgerDb, from: string = DEC[0], to: string = DEC[1]) => L.profitAndLoss(db, await master(db), from, to, NOW);
 /** Links checking (Business), savings (Business) and a card (left on Ask, as a new link is). */
 async function threeAccounts(db: L.LedgerDb) {
   await L.saveLinkedItem(db, 'i1', 'Blue Bank', 'ins_blue');
@@ -96,10 +97,10 @@ async function confirmed(db: L.LedgerDb, kind: Pair) {
     await L.setCategory(db, 'other', await catId(db, 'Travel'));
     await L.decideDuplicate(db, 'other', 'confirm');
   } else if (kind === 'transfer') {
-    await L.decideTransfer(db, (await L.transferLinks(db))[0].id, 'confirm');
+    await L.decideTransfer(db, (await L.transferLinks(db, await master(db)))[0].id, 'confirm');
   } else {
     await L.findRefunds(db);
-    await L.decideRefund(db, (await L.refundLinks(db))[0].id, 'confirm');
+    await L.decideRefund(db, (await L.refundLinks(db, await master(db)))[0].id, 'confirm');
   }
   return {out,other,sync};
 }
@@ -111,20 +112,20 @@ for (const kind of ['duplicate','transfer','refund'] as const) {
       const pair = await confirmed(db, kind);
       const original = pair[side];
       await pair.sync({ modified: [{ ...original, iso_currency_code:'EUR' }] });
-      const counts = await L.reviewCounts(db,...DEC);
+      const counts = await L.reviewCounts(db, await master(db), ...DEC);
       assert.equal(counts[kind === 'duplicate' ? 'duplicates' : kind === 'refund' ? 'refunds' : 'transfers'],1);
       const report = await pnl(db);
       assert.equal(report.provisional,true);
       assert.ok(report.expense_cents >= 0);
       if (kind === 'duplicate' && side === 'out') assert.equal(report.at_risk.expense_cents,1000);
-      if (kind === 'transfer') await assert.rejects(L.decideTransfer(db,(await L.transferLinks(db))[0].id,'confirm'));
-      if (kind === 'refund') await assert.rejects(L.decideRefund(db,(await L.refundLinks(db))[0].id,'confirm'));
+      if (kind === 'transfer') await assert.rejects(L.decideTransfer(db,(await L.transferLinks(db, await master(db)))[0].id,'confirm'));
+      if (kind === 'refund') await assert.rejects(L.decideRefund(db,(await L.refundLinks(db, await master(db)))[0].id,'confirm'));
       await pair.sync({ modified:[original] });
       if (kind === 'duplicate') await L.decideDuplicate(db,'other','confirm');
-      if (kind === 'transfer') await L.decideTransfer(db,(await L.transferLinks(db))[0].id,'confirm');
-      if (kind === 'refund') await L.decideRefund(db,(await L.refundLinks(db))[0].id,'confirm');
+      if (kind === 'transfer') await L.decideTransfer(db,(await L.transferLinks(db, await master(db)))[0].id,'confirm');
+      if (kind === 'refund') await L.decideRefund(db,(await L.refundLinks(db, await master(db)))[0].id,'confirm');
       assert.equal((await pnl(db)).expense_cents,kind === 'duplicate' ? 1000 : 0);
-      assert.equal((await L.reviewCounts(db,...DEC)).total,0);
+      assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).total,0);
     });
   }
 }
@@ -145,7 +146,7 @@ test('B1: no false success when confirming a reopened USD/EUR duplicate', async 
   const after = await history();
   const next = (await L.transactionById(db,'other'))!;
   console.log('B1 duplicate retry', {succeeded, feedback:action.done, state:next.decision_state,
-    decisions:[prior.length,after.length], open:(await L.reviewCounts(db,...DEC)).duplicates});
+    decisions:[prior.length,after.length], open:(await L.reviewCounts(db, await master(db), ...DEC)).duplicates});
   assert.ok(!succeeded || next.decision_state !== 'needs_review', 'success returned with the same unresolved pair');
   if (!succeeded) assert.deepEqual(after,prior);
 });
@@ -176,16 +177,16 @@ test('C2: either manual deletion retains exactly one survivor across preparation
     t.after(close);
     const {entry} = await personalPair(db);
     await L.addManualEntry(db,entry);
-    const [pair] = await L.transferLinks(db,['confirmed']);
+    const [pair] = await L.transferLinks(db, await master(db), ['confirmed']);
     await L.deleteManualEntry(db,pair[side]!.transaction_id);
     await L.prepareLedger(db);
-    const [link] = await L.transferLinks(db);
+    const [link] = await L.transferLinks(db, await master(db));
     assert.equal(link.evidence,'entered');
     assert.equal(link.in,null);
     assert.equal(link.out.amount_cents,side === 'out' ? -2000 : 2000);
     await assert.rejects(L.decideTransfer(db,link.id,'confirm'));
     await L.decideTransfer(db,link.id,'reject');
-    assert.equal((await L.reviewCounts(db,...DEC)).transfers,0);
+    assert.equal((await L.reviewCounts(db, await master(db), ...DEC)).transfers,0);
   }
 });
 test('C3: a database error during confirmation rolls back all rows and allows a clean retry', async t => {
@@ -198,7 +199,7 @@ test('C3: a database error during confirmation rolls back all rows and allows a 
   assert.equal(await db.get('SELECT 1 FROM transactions'),null);
   await db.exec('DROP TRIGGER stop_confirm');
   await L.addManualEntry(db,entry);
-  assert.equal((await L.transferLinks(db,['confirmed'])).length,1);
+  assert.equal((await L.transferLinks(db, await master(db), ['confirmed'])).length,1);
 });
 test('C4: concurrent save and remove in each queue order', async t => {
   for (const saveFirst of [true,false]) {
@@ -210,7 +211,7 @@ test('C4: concurrent save and remove in each queue order', async t => {
     const results = await Promise.allSettled(saveFirst ? [save(),remove()] : [remove(),save()]);
     assert.deepEqual(results.map(r=>r.status),['fulfilled','rejected']);
     assert.equal((await L.manualAccounts(db)).reduce((n,x)=>n+x.transactions,0),saveFirst?2:0);
-    assert.equal((await L.transferLinks(db,['confirmed'])).length,saveFirst?1:0);
+    assert.equal((await L.transferLinks(db, await master(db), ['confirmed'])).length,saveFirst?1:0);
   }
 });
 test('C5: identity guard works in both argument orders without writing a decision', async t => {

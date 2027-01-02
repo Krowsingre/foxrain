@@ -10,10 +10,12 @@ import type { AssessmentRow, Category, TxnRow } from '../shared/ledger';
 import { errorText, isoDate, monthLabel, periodFor } from '../shared/format';
 import type { IconName } from '../shared/format';
 import { getAppToken, setAppToken } from './src/api';
-import { books, linkBank } from './src/bank';
+import * as SecureStore from 'expo-secure-store';
+import type { Profile, ProfileContext } from '../shared/ledger';
+import { books, lastLinked, linkBank, onProfileChanged, loadProfile } from './src/bank';
 import { Btn, C, Icon, Logo, P, s } from './src/ui';
 import {
-  AssessmentSheet, BanksPage, LedgerPage, PrefsSheet, ReportsPage, ReviewPage, RulesPage, TxnSheet, type Ctx, type LedgerScope, type Page,
+  AssessmentSheet, BanksPage, JoinProfilesSheet, LedgerPage, PrefsSheet, ProfilesSheet, ReportsPage, ReviewPage, RulesPage, TxnSheet, type Ctx, type LedgerScope, type Page,
 } from './src/screens';
 
 export default function App() {
@@ -54,7 +56,27 @@ function Gate() {
   }
   if (hasToken === null) return <View style={s.fill} />;
   if (!hasToken) return <Setup onDone={() => setHasToken(true)} />;
-  return <Shell />;
+  return <ProfileGate />;
+}
+
+const PROFILE_KEY = 'foxrain.profile';
+
+/** P4: the profile this phone last used, or Master, loaded before anything asks the books. */
+function ProfileGate() {
+  const [state, setState] = useState<{ profile: ProfileContext; profiles: Profile[]; prefs: Record<string, string> } | null>(null);
+  const load = useCallback(async (wanted?: number) => {
+    const saved = wanted ?? Number(await SecureStore.getItemAsync(PROFILE_KEY));
+    const profile = await loadProfile(Number.isFinite(saved) ? saved : null);
+    await SecureStore.setItemAsync(PROFILE_KEY, String(profile.profile_id));
+    const [profiles, prefs] = await Promise.all([books.profiles(), books.profilePrefs(profile.profile_id)]);
+    setState({ profile, profiles, prefs });
+  }, []);
+  useEffect(() => {
+    load().catch((e) => Alert.alert('Something went wrong', errorText(e)));
+    return onProfileChanged(() => { load().catch(() => undefined); });
+  }, [load]);
+  if (!state) return <View style={s.fill} />;
+  return <Shell key={`${state.profile.profile_id}:${state.profile.version}`} {...state} reload={load} />;
 }
 
 function Setup({ onDone }: { onDone: () => void }) {
@@ -82,11 +104,15 @@ const NAV: { id: Page; label: string; icon: IconName }[] = [
 
 type Toast = { text: string; undo?: () => Promise<void> };
 
-function Shell() {
+function Shell({ profile, profiles, prefs: profilePrefs, reload }: {
+  profile: ProfileContext; profiles: Profile[]; prefs: Record<string, string>; reload: (id?: number) => Promise<void>;
+}) {
   const insets = useSafeAreaInsets();
+  const [switching, setSwitching] = useState(false);
+  const [joining, setJoining] = useState<typeof lastLinked | null>(null);
   const [page, setPage] = useState<Page>('ledger');
   const [scope, setScope] = useState<LedgerScope>({});
-  const [periodId, setPeriodId] = useState(isoDate(new Date()).slice(0, 7));
+  const [periodId, setPeriodId] = useState(() => (profilePrefs.period && profilePrefs.period !== 'latest' ? profilePrefs.period : isoDate(new Date()).slice(0, 7)));
   const [months, setMonths] = useState<string[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [review, setReview] = useState<Ctx['review']>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 0, scope: 0, total: 0 });
@@ -138,8 +164,11 @@ function Shell() {
   }), [run, showToast]);
 
   const link = useCallback(() => run('Linking', async () => {
-    if (await linkBank()) showToast('Bank linked');
-  }), [run, showToast]);
+    if (await linkBank()) {
+      showToast('Bank linked');
+      if (profiles.some((p) => p.kind === 'custom' && p.status === 'active') && lastLinked.length) setJoining(lastLinked);
+    }
+  }), [run, showToast, profiles]);
 
   const periodIds = useMemo(() => {
     const ids = months.includes(periodId) || !/^\d{4}-\d{2}$/.test(periodId) ? months : [periodId, ...months];
@@ -152,6 +181,7 @@ function Shell() {
   }, [months, periodId]);
 
   const ctx: Ctx = {
+    profile, profiles, prefs: profilePrefs, reloadProfile: () => reload(profile.profile_id), switchProfile: (id: number) => { reload(id); },
     period, periodIds, setPeriod: setPeriodId, categories, version, review, lastSync, refresh,
     toast: showToast, open: setOpenRow, scope, setScope,
     go: (p, sc) => { if (sc) setScope(sc); setPage(p); },
@@ -165,6 +195,10 @@ function Shell() {
     <View style={[s.fill, { paddingTop: insets.top }]}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 19, paddingTop: 8 }}>
         <Logo />
+        <Pressable accessibilityRole="button" accessibilityLabel={`Profile: ${profile.name}. Change profile`} onPress={() => setSwitching(true)}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: profilePrefs.color ?? C.line }}>
+          <Text style={{ fontSize: 14, fontWeight: '600', color: C.ink }} numberOfLines={1}>{profile.name}</Text>
+        </Pressable>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           {busy ? <ActivityIndicator style={{ width: 44 }} accessibilityLabel={busy} /> : <Btn kind="icon" icon="sync" a11y="Sync all banks" onPress={sync} style={{ borderWidth: 0 }} />}
           <Btn kind="icon" icon="settings" a11y="Preferences" onPress={() => setPrefs(true)} style={{ borderWidth: 0 }} />
@@ -213,6 +247,8 @@ function Shell() {
 
       <TxnSheet ctx={ctx} row={openRow} onClose={() => setOpenRow(null)} />
       <PrefsSheet ctx={ctx} open={prefs} onClose={() => setPrefs(false)} version={appVersion} />
+      <ProfilesSheet ctx={ctx} open={switching} onClose={() => setSwitching(false)} />
+      {joining && <JoinProfilesSheet ctx={ctx} accounts={joining} onClose={() => setJoining(null)} />}
       <AssessmentSheet rows={assessment} onClose={() => { setAssessment([]); books.markAssessmentSeen().catch(() => undefined); }} />
     </View>
   );
