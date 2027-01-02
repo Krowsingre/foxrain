@@ -1974,8 +1974,9 @@ export async function planRules(
   const extraText = opts.extraRule?.match_text.trim();
   if (extraText) {
     const ec = opts.extraRule!.category_id;
-    const cat = ec == null || ec < 0 ? null : await db.get<{ scope: CategoryScope; kind: CategoryKind }>('SELECT scope, kind FROM categories WHERE id = ?', ec);
-    const extra: R = { id: null, text: asciiLower(extraText), category_id: ec, priority: 0, cat, archived: false };
+    const cat = ec == null || ec < 0 ? null : await db.get<{ scope: CategoryScope; kind: CategoryKind; archived: number }>('SELECT scope, kind, archived FROM categories WHERE id = ?', ec);
+    // An archived category fills nothing, for a proposed rule as for a saved one.
+    const extra: R = { id: null, text: asciiLower(extraText), category_id: ec, priority: 0, cat, archived: cat?.archived === 1 };
     // Newest at its priority: before every saved rule of the same or lower priority.
     const at = list.findIndex((x) => x.priority <= 0);
     list.splice(at < 0 ? list.length : at, 0, extra);
@@ -2039,18 +2040,62 @@ export type RulePreview = {
   outsideProfile: number;
   /** Exactly what adding it would write (for the parity test). */
   plan: RulePlanEntry[];
+  /**
+   * What this preview showed: the profile and its membership version, the rule, and each row
+   * it fills with its category. saveRule writes only if the books still give the same token.
+   */
+  token: string;
 };
 
+const EMPTY_PREVIEW: RulePreview = { wins: 0, lostToOtherRules: 0, outsideProfile: 0, plan: [], token: '' };
+
 /** What adding a rule would do, computed by the same engine that applies it. */
-export async function rulePreview(db: LedgerDb, ctx: ProfileContext, match_text: string, category_id: number | null = null): Promise<RulePreview> {
-  if (!match_text.trim()) return { wins: 0, lostToOtherRules: 0, outsideProfile: 0, plan: [] };
+export async function rulePreview(
+  db: LedgerDb, ctx: ProfileContext, match_text: string, category_id: number | null = null, except_id: string | null = null,
+): Promise<RulePreview> {
+  if (!match_text.trim()) return EMPTY_PREVIEW;
   const r = await planRules(db, { extraRule: { match_text, category_id: category_id ?? -1 } });
-  const mine = r.plan.filter((e) => e.winning_rule_id === null);
+  // except_id: the row being edited in the transaction dialog, which gets its category from the dialog.
+  const mine = r.plan.filter((e) => e.winning_rule_id === null && e.transaction_id !== except_id);
   // P3: rules apply in every profile; the preview says how many of its rows are outside this one.
   const inside = ctx.kind === 'master' ? null : new Set((await db.all<{ id: string }>(
     `SELECT t.transaction_id AS id ${TXN_FROM} WHERE ${profileScope(ctx, 'review')} AND t.transaction_id IN (SELECT value FROM json_each(?))`,
     JSON.stringify(mine.map((e) => e.transaction_id)))).map((x) => x.id));
-  return { wins: mine.length, lostToOtherRules: r.extraLost.length, outsideProfile: inside ? mine.filter((e) => !inside.has(e.transaction_id)).length : 0, plan: r.plan };
+  // Each row with its category and whether it is outside this profile: a change to any of them needs a new confirmation.
+  const token = JSON.stringify({
+    p: ctx.profile_id, v: ctx.version, t: match_text.trim(), c: category_id ?? null, x: except_id,
+    e: mine.map((e) => [e.transaction_id, e.category_id, inside && !inside.has(e.transaction_id) ? 1 : 0]),
+  });
+  return { wins: mine.length, lostToOtherRules: r.extraLost.length, outsideProfile: inside ? mine.filter((e) => !inside.has(e.transaction_id)).length : 0, plan: r.plan, token };
+}
+
+export type RuleSave = { saved: true; changed: number } | { saved: false; preview: RulePreview };
+
+/**
+ * Adds a rule from a preview the user saw (P3). The rule itself applies everywhere from now
+ * on, but the change made now is exactly the previewed rows. Inside one write transaction the
+ * preview is computed again for the same profile; if the profile's accounts, the matching rows
+ * or their categories changed, nothing is written and the new preview comes back instead.
+ */
+export async function saveRule(
+  db: LedgerDb, ctx: ProfileContext, match_text: string, category_id: number, token: string, except_id: string | null = null,
+): Promise<RuleSave> {
+  const text = match_text.trim();
+  if (!text) throw new Error('Rule text is empty.');
+  let out: RuleSave = { saved: false, preview: EMPTY_PREVIEW };
+  await db.transaction(async () => {
+    const now = await rulePreview(db, await profileContext(db, ctx.profile_id), text, category_id, except_id);
+    const target = await db.get<{ archived: number }>('SELECT archived FROM categories WHERE id = ?', category_id);
+    if (!target || target.archived === 1) throw new Error('That category is archived. Pick another one.');
+    if (!token || now.token !== token) {
+      out = { saved: false, preview: now };
+      return;
+    }
+    await db.run("INSERT INTO rules (match_field, match_text, category_id) VALUES ('merchant', ?, ?)", text, category_id);
+    const shown = new Set((JSON.parse(token).e as [string, number][]).map(([id]) => id));
+    out = { saved: true, changed: await writeRulePlan(db, { plan: now.plan.filter((e) => e.winning_rule_id === null && shown.has(e.transaction_id)) }) };
+  });
+  return out;
 }
 
 // ---- duplicates ----------------------------------------------------------------
@@ -2443,6 +2488,11 @@ export type Pnl = {
   net_cents: number;
   /** Possible and orphaned duplicates that would count if real, kept apart for income and expenses. */
   at_risk: { income_cents: number; expense_cents: number; count: number };
+  /**
+   * The part of at_risk that is not a duplicate question: rows on an account whose filter in
+   * this profile you haven't chosen since a merge (P1). Labelled apart from duplicates.
+   */
+  membership_risk: { income_cents: number; expense_cents: number; count: number };
   /** The headline plus the at-risk amounts. */
   including_at_risk: { income_cents: number; expense_cents: number; net_cents: number };
   /** True while anything in the period could make the headline wrong. */
@@ -2595,6 +2645,9 @@ export async function profitAndLoss(db: LedgerDb, ctx: ProfileContext, from: str
     `SELECT SUM(CASE WHEN ${AT_RISK} OR (${INCLUDED} AND NOT ${counted}) THEN ${INCOME_OF} ELSE 0 END) AS risk_income,
             SUM(CASE WHEN ${AT_RISK} OR (${INCLUDED} AND NOT ${counted}) THEN ${EXPENSE_OF} ELSE 0 END) AS risk_expense,
             SUM(CASE WHEN ${AT_RISK} OR (${INCLUDED} AND NOT ${counted}) THEN 1 ELSE 0 END) AS risk_count,
+            SUM(CASE WHEN ${INCLUDED} AND NOT ${counted} AND NOT (${AT_RISK}) THEN ${INCOME_OF} ELSE 0 END) AS m_income,
+            SUM(CASE WHEN ${INCLUDED} AND NOT ${counted} AND NOT (${AT_RISK}) THEN ${EXPENSE_OF} ELSE 0 END) AS m_expense,
+            SUM(CASE WHEN ${INCLUDED} AND NOT ${counted} AND NOT (${AT_RISK}) THEN 1 ELSE 0 END) AS m_count,
             SUM(CASE WHEN ${POSSIBLE} THEN 1 ELSE 0 END) AS possible,
             SUM(CASE WHEN ${ORPHANED} THEN 1 ELSE 0 END) AS orphaned,
             SUM(CASE WHEN COALESCE(d.state, '') = 'needs_review' THEN 1 ELSE 0 END) AS changed,
@@ -2654,6 +2707,7 @@ export async function profitAndLoss(db: LedgerDb, ctx: ProfileContext, from: str
     expense_cents,
     net_cents: income_cents - expense_cents,
     at_risk: { income_cents: v('risk_income'), expense_cents: v('risk_expense'), count: v('risk_count') },
+    membership_risk: { income_cents: v('m_income'), expense_cents: v('m_expense'), count: v('m_count') },
     including_at_risk: {
       income_cents: income_cents + v('risk_income'),
       expense_cents: expense_cents + v('risk_expense'),
@@ -2771,8 +2825,8 @@ export async function reportCsv(db: LedgerDb, ctx: ProfileContext, from: string,
             ${DUP_STATUS} AS dup,
             t.currency_code AS currency_code, t.currency_state AS currency_state, t.use AS use,
             CASE WHEN ${ANY_QUESTION} THEN 1 ELSE 0 END AS review,
-            CASE WHEN ${AT_RISK} THEN ${INCOME_OF} ELSE 0 END AS risk_income,
-            CASE WHEN ${AT_RISK} THEN ${EXPENSE_OF} ELSE 0 END AS risk_expense
+            CASE WHEN ${AT_RISK} OR (${INCLUDED} AND NOT ${counted}) THEN ${INCOME_OF} ELSE 0 END AS risk_income,
+            CASE WHEN ${AT_RISK} OR (${INCLUDED} AND NOT ${counted}) THEN ${EXPENSE_OF} ELSE 0 END AS risk_expense
        ${TXN_FROM}
       WHERE ${profileScope(ctx, 'review')} AND t.date >= ? AND t.date <= ?
       ORDER BY t.date, t.transaction_id`,
@@ -2784,10 +2838,12 @@ export async function reportCsv(db: LedgerDb, ctx: ProfileContext, from: string,
     ['Headline income', csvMoney(p.income_cents)],
     ['Headline expenses', csvMoney(p.expense_cents)],
     ['Headline net', csvMoney(p.net_cents)],
-    ['Possible duplicate income', csvMoney(p.at_risk.income_cents)],
-    ['Possible duplicate expenses', csvMoney(p.at_risk.expense_cents)],
-    ['Income including possible duplicates', csvMoney(p.including_at_risk.income_cents)],
-    ['Expenses including possible duplicates', csvMoney(p.including_at_risk.expense_cents)],
+    ['Possible duplicate income', csvMoney(p.at_risk.income_cents - p.membership_risk.income_cents)],
+    ['Possible duplicate expenses', csvMoney(p.at_risk.expense_cents - p.membership_risk.expense_cents)],
+    ['Income waiting for an account choice', csvMoney(p.membership_risk.income_cents)],
+    ['Expenses waiting for an account choice', csvMoney(p.membership_risk.expense_cents)],
+    ['Income including at-risk amounts', csvMoney(p.including_at_risk.income_cents)],
+    ['Expenses including at-risk amounts', csvMoney(p.including_at_risk.expense_cents)],
     ['Provisional', p.provisional ? 'yes' : 'no'],
     ...p.open.flatMap((o) => [
       [`Open: ${OPEN_LABELS[o.kind]} (${o.count}) income, USD only`, csvMoney(o.income_cents)],
@@ -3212,8 +3268,9 @@ export async function transferLinks(db: LedgerDb, ctx: ProfileContext, statuses:
             (SELECT COUNT(*) FROM transfer_links k WHERE k.id <> l.id AND k.status IN ('suggested', 'needs_review')
                AND (k.out_id IN (l.out_id, l.in_id) OR k.in_id IN (l.out_id, l.in_id))) AS shared
        FROM transfer_links l WHERE l.status IN (SELECT value FROM json_each(?))
-        AND (? IS NULL OR EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id IN (l.out_id, l.in_id) AND t.date >= ? AND t.date <= ?))
-        AND (${inProfile === '1' ? '1' : `EXISTS (SELECT 1 ${TXN_FROM} WHERE t.transaction_id IN (l.out_id, l.in_id) AND ${inProfile})`})
+        -- P3: one side must be both in this profile and in the period, as Review's count asks.
+        AND EXISTS (SELECT 1 ${TXN_FROM} WHERE t.transaction_id IN (l.out_id, l.in_id) AND ${inProfile}
+                      AND (? IS NULL OR (t.date >= ? AND t.date <= ?)))
       ORDER BY l.out_id, l.id`, JSON.stringify(statuses), period?.from ?? null, period?.from ?? null, period?.to ?? null);
   const out: TransferLink[] = [];
   for (const l of links) {
@@ -4388,4 +4445,25 @@ async function restoreSplit(db: LedgerDb, survivor: number, split: number, choic
   }
   for (const p of touched) await bumpMembership(db, p);
   if (snap) await db.run("UPDATE identity_merge_snapshots SET reversed_at = datetime('now') WHERE id = ?", snap.id);
+}
+
+// ---- P4 migration check --------------------------------------------------------------
+
+/** The whole ledger with no profile: the shape Master has. Used before the profiles upgrade, when no profile exists yet. */
+export const WHOLE_LEDGER: ProfileContext = { profile_id: 0, kind: 'master', name: 'Master', version: 0, members: [] };
+
+/**
+ * P4: every report figure Master must keep through the profiles upgrade, as one string: the
+ * business P&L and cash flow of each month with transactions and of all of them together.
+ * Computed with WHOLE_LEDGER just before the upgrade and with Master after it; the two must match.
+ */
+export async function masterFigures(db: LedgerDb, ctx: ProfileContext, now: Date): Promise<string> {
+  const months = [...await ledgerMonths(db, ctx)].sort();
+  const periods: [string, string][] = months.map((m) => [`${m}-01`, `${m}-31`]);
+  if (months.length) periods.push([`${months[0]}-01`, `${months[months.length - 1]}-31`]);
+  const out: unknown[] = [];
+  for (const [from, to] of periods) {
+    out.push([from, to, await profitAndLoss(db, ctx, from, to, now), await cashFlow(db, ctx, from, to)]);
+  }
+  return JSON.stringify(out);
 }

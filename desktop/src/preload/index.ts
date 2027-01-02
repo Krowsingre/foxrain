@@ -4,7 +4,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { UpdateState } from '../main';
 import type {
   AccountSuggestion, AccountUse, AssessmentRow, AutoSortResult, BankRow, Category, CategoryScope, Flexibility, FlowType, HistoryItem, StatementCheck, StatementResult, CategoryKind, CurrencyGroup, CurrencyRequest,
-  DayTotals, DuplicateAction, Freshness, ManualAccount, ManualAccountInput, ManualEntryInput, Pnl, RefundLink, Rule, RulePreview, SyncSummary, TransferLink, TxnFilter, TxnRow, Use,
+  DayTotals, DuplicateAction, Freshness, ManualAccount, ManualAccountInput, ManualEntryInput, Pnl, RefundLink, Rule, RulePreview, RuleSave, SyncSummary, TransferLink, TxnFilter, TxnRow, Use,
   UseReview, UseReviewPreview, UseReviewRequest, CashFlow, Profile, ProfileContext, ProfileAccountRow, UseFilter, AskPrompt, ProfileBalance, SplitChoice, SplitPreview,
 } from '../../../shared/ledger';
 
@@ -106,9 +106,9 @@ const foxrain = {
   deleteManualEntry: (id: string) => call<void>('manual:deleteEntry', id),
 
   rules: () => call<Rule[]>('rules:list'),
-  addRule: (text: string, categoryId: number) => call<number>('rules:add', text, categoryId),
   deleteRule: (id: number) => call<void>('rules:delete', id),
-  rulePreview: (text: string, categoryId: number | null) => scoped<RulePreview>('rules:preview', text, categoryId),
+  rulePreview: (text: string, categoryId: number | null, exceptId: string | null = null) => scoped<RulePreview>('rules:preview', text, categoryId, exceptId),
+  saveRule: (text: string, categoryId: number, token: string, exceptId: string | null = null) => scoped<RuleSave>('rules:save', text, categoryId, token, exceptId),
 
   pnl: (from: string, to: string) => scoped<Pnl>('report:pnl', from, to),
   cashFlow: (from: string, to: string) => scoped<CashFlow>('report:cashFlow', from, to),

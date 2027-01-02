@@ -1,6 +1,6 @@
 // Foxrain on iPhone: Ledger, Review, Reports, Rules and Banks, the transaction sheet
 // and Preferences. Layout and behavior follow design/approved (Krowsingre Publishing).
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator, Alert, FlatList, Pressable, ScrollView, Share, Switch, Text, TextInput, View,
 } from 'react-native';
@@ -16,6 +16,7 @@ import {
   provisionalLines, shortDate, signed, syncedAt, type Period,
   ACCOUNT_USE_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, openLines, referenceLine,
   MANUAL_KIND_LABEL, entryKey, AMOUNT_HELP, isoDate, moneyChecked, transferNote, parseCents, FLOW_SOURCE_LABEL, FLOW_TYPE_CHOICES, typeFits, typeUnconfirmedLine, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned, cashChangeText,
+  RULE_CHANGED, RULE_CHANGED_AFTER_SAVE, ruleAlsoText,
 } from '../../shared/format';
 import { books } from './bank';
 import { getAppToken, setAppToken } from './api';
@@ -850,19 +851,37 @@ export function RulesPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
+/** P3: the preview Save is bound to. pending while a newer preview is on its way; older answers are dropped. */
+function useRulePreview(text: string, category: number | null, exceptId: string | null, on = true) {
+  const [preview, setPreview] = useState<RulePreview | null>(null);
+  const [pending, setPending] = useState(false);
+  const seq = useRef(0);
+  useEffect(() => {
+    const n = ++seq.current;
+    const t = text.trim();
+    if (!on || !t) {
+      setPreview(null);
+      setPending(false);
+      return;
+    }
+    setPending(true);
+    const h = setTimeout(() => books.rulePreview(t, category, exceptId)
+      .then((p) => { if (n === seq.current) { setPreview(p); setPending(false); } })
+      .catch(() => { if (n === seq.current) { setPreview(null); setPending(false); } }), 250);
+    return () => clearTimeout(h);
+  }, [text, category, exceptId, on]);
+  return { preview, pending, setPreview };
+}
+
 function NewRuleSheet({ ctx, open, onClose, onSaved }: { ctx: Ctx; open: boolean; onClose: () => void; onSaved: () => void }) {
   const [text, setText] = useState('');
   const [cat, setCat] = useState<number | null>(null);
-  const [preview, setPreview] = useState<RulePreview | null>(null);
+  const [error, setError] = useState('');
   useEffect(() => {
-    if (!open) { setText(''); setCat(null); setPreview(null); }
+    if (!open) { setText(''); setCat(null); setError(''); }
   }, [open]);
-  useEffect(() => {
-    const t = text.trim();
-    if (!t) return setPreview(null);
-    const h = setTimeout(() => books.rulePreview(t, cat).then(setPreview).catch(() => setPreview(null)), 250);
-    return () => clearTimeout(h);
-  }, [text, cat]);
+  useEffect(() => setError(''), [text, cat]);
+  const { preview, pending, setPreview } = useRulePreview(text, cat, null, open);
   return (
     <Sheet visible={open} title="New rule" onClose={onClose}>
       <Text style={s.label}>Description contains</Text>
@@ -871,13 +890,20 @@ function NewRuleSheet({ ctx, open, onClose, onSaved }: { ctx: Ctx; open: boolean
       {preview != null && preview.lostToOtherRules > 0 && <P small>{preview.lostToOtherRules} more match but another rule fills them</P>}
       {preview != null && preview.outsideProfile > 0 && <P small>{preview.outsideProfile} of them {preview.outsideProfile === 1 ? 'is' : 'are'} outside this profile</P>}
       <P small>Rules apply in every profile</P>
+      {!!error && <Text style={s.warn}>{error}</Text>}
       <Choice label="Category" value={cat} options={[{ value: null, label: 'Choose a category' }, ...categoryOptions(ctx.categories, undefined, null)]} onChange={setCat} />
-      <Btn kind="primary" label="Save rule" disabled={!text.trim() || cat == null} style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
-        const n = await books.addRule(text.trim(), cat!);
+      <Btn kind="primary" label="Save rule" disabled={!text.trim() || cat == null || pending || preview == null} style={{ marginTop: 20 }} onPress={() => ctx.run('', async () => {
+        const r = await books.saveRule(text.trim(), cat!, preview?.token ?? '');
+        if (!r.saved) {
+          // Shown in the sheet, next to the new count, rather than as a toast behind it.
+          setPreview(r.preview);
+          setError(RULE_CHANGED);
+          return;
+        }
         onClose();
         onSaved();
         await ctx.refresh();
-        ctx.toast(`Rule added · ${n} categorized`);
+        ctx.toast(`Rule added · ${r.changed} categorized`);
       })} />
     </Sheet>
   );
@@ -1315,8 +1341,16 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
   const [makeRule, setMakeRule] = useState(false);
   const [kept, setKept] = useState<TxnRow | null>(null);
   const [editing, setEditing] = useState(false);
+  // What is already in the books: the row as opened, then whatever a save that stopped at a stale rule wrote.
+  const [saved, setSaved] = useState<{ category: number | null; use: Use; flow: FlowType | ''; note: string } | null>(null);
+  const ruleText = row ? row.merchant || row.description || merchantName(row) : '';
+  const ruleOn = !!row && makeRule && category !== row.category_id && category != null;
+  const rule = useRulePreview(ruleText, category, row?.transaction_id ?? null, ruleOn);
+  const [ruleError, setRuleError] = useState('');
   useEffect(() => {
     if (!row) return;
+    setSaved({ category: row.category_id, use: row.use, flow: row.flow_type_source === 'you' ? row.flow_type : '', note: row.note ?? '' });
+    setRuleError('');
     setEditing(false);
     setCategory(row.category_id);
     setUse(row.use);
@@ -1337,22 +1371,34 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
   const suggested = row.scope_question ? scopeSuggestion(row, ctx.categories) : null;
 
   const saveFields = async () => {
+    const was = saved ?? { category: row.category_id, use: row.use, flow: row.flow_type_source === 'you' ? row.flow_type : '', note: row.note ?? '' };
     // Use first: the category you pick is checked against the use you pick (F4).
-    if (use !== row.use) await books.setUse(row.transaction_id, use);
-    if (category !== row.category_id) await books.setCategory(row.transaction_id, category);
-    if (flow !== (row.flow_type_source === 'you' ? row.flow_type : '')) await books.setFlowType(row.transaction_id, flow || null);
-    if (note !== (row.note ?? '')) await books.setNote(row.transaction_id, note);
-    if (makeRule && changedCategory) return books.addRule(row.merchant || row.description || name, category!);
+    if (use !== was.use) await books.setUse(row.transaction_id, use);
+    if (category !== was.category) await books.setCategory(row.transaction_id, category);
+    if (flow !== was.flow) await books.setFlowType(row.transaction_id, flow || null);
+    if (note !== was.note) await books.setNote(row.transaction_id, note);
+    setSaved({ category, use, flow, note });
+    if (makeRule && changedCategory) {
+      const r = await books.saveRule(ruleText, category!, rule.preview?.token ?? '', row.transaction_id);
+      if (!r.saved) {
+        // The other changes are in; only the rule waits for a second Save with the new count.
+        rule.setPreview(r.preview);
+        setRuleError(RULE_CHANGED_AFTER_SAVE);
+        return 'stale' as const;
+      }
+      return r.changed;
+    }
     return null;
   };
   const save = () => ctx.run('', async () => {
     const n = await saveFields();
+    if (n === 'stale') return;
     onClose();
     await ctx.refresh();
     ctx.toast(n == null ? 'Changes saved' : `Changes saved · rule added, ${n} more categorized`);
   });
   const decide = (d: DuplicateAction, done: string) => ctx.run('', async () => {
-    await saveFields();
+    if ((await saveFields()) === 'stale') return;
     await books.decideDuplicate(row.transaction_id, d);
     onClose();
     await ctx.refresh();
@@ -1409,6 +1455,11 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
           <Switch value={makeRule} onValueChange={setMakeRule} accessibilityLabel="Make a rule" />
         </View>
       )}
+      {ruleOn && !rule.pending && rule.preview && <P small>{ruleAlsoText(rule.preview.wins)}</P>}
+      {ruleOn && !rule.pending && rule.preview && rule.preview.outsideProfile > 0 && (
+        <P small>{rule.preview.outsideProfile} of them {rule.preview.outsideProfile === 1 ? 'is' : 'are'} outside this profile</P>
+      )}
+      {!!ruleError && <Text style={s.warn}>{ruleError}</Text>}
       <Choice<Use> label="Use" value={use} options={(['business', 'personal', 'undecided'] as const).map((u) => ({ value: u, label: USE_LABEL[u] }))} onChange={setUse} />
       {row.currency_state !== 'confirmed_usd' && <P small style={{ marginTop: 6 }}>Currency: {currencyStateLabel(row.currency_state, row.currency_code)}</P>}
       <Choice<FlowType | ''> label="Type" value={flow}
@@ -1429,7 +1480,7 @@ export function TxnSheet({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow | null; 
         ))
       ) : (
         <>
-          <Btn kind="primary" label="Save" style={{ marginTop: 20 }} onPress={save} />
+          <Btn kind="primary" label="Save" disabled={ruleOn && rule.pending} style={{ marginTop: 20 }} onPress={save} />
           {dv?.actions.map((a) => <Btn key={a.action} label={a.label} style={{ marginTop: 10 }} onPress={() => decide(a.action, a.done)} />)}
           {row.origin === 'manual' && (
             <>

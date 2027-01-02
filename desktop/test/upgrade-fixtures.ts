@@ -26,6 +26,7 @@ export const SETS: Record<string, Migration[]> = {
   'v2-good': [...MIGRATIONS, addColumn],
   'v2-bad-check': [...MIGRATIONS, { ...addColumn, check: () => { throw new Error('check failed'); } }],
   'v2-bad-post': [...MIGRATIONS, { ...addColumn, verifyAfterCommit: () => { throw new Error('post-commit check failed'); } }],
+  'to-6': MIGRATIONS.filter((m) => m.to <= 6),
   'v2-deletes': [...MIGRATIONS, { to: NEXT, up: (db) => db.exec("DELETE FROM transactions WHERE transaction_id = 't2'") }],
 };
 
