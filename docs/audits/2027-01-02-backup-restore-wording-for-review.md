@@ -57,7 +57,7 @@ You pick a backup file and type its password. Foxrain shows the backup beside th
 | 22 | Row labels (`App.tsx:2755–2760` and the Made row) | Made, Dates, Banks, Accounts, Transactions, Rules, Last Change | Made = when and by which Foxrain version the backup was made. Dates = first to last transaction date. Banks = bank names. Last Change = the latest change in those books. |
 | 23 | Value when there's nothing (`App.tsx:2756, 2760`) | None | No banks, or no changes. |
 | 24 | Note (`format.ts:433`) | Your current books are replaced by the backup. Foxrain keeps a safety copy of them first. | Shown above the Restore button. |
-| 25 | Button (`App.tsx:2788`) | Restore | Replaces the books with the backup. |
+| 25 | Button (`App.tsx:2787`) | Restore | Replaces the books with the backup. |
 | 26 | Button while working (`App.tsx:2740`) | Restoring… | Replaces 25. |
 
 ## 4. Restore and backup error messages
