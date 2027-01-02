@@ -3,9 +3,10 @@ import type {
   AccountSuggestion, AccountUse, AssessmentRow, BankRow, Category, CategoryKind, CurrencyGroup, DayTotals, DuplicateAction, Freshness,
   FlowType, Flexibility, CategoryScope, HistoryItem, ManualAccount, ManualAccountKind, Pnl, RefundLink, Rule, RulePreview, TransferLink, TxnFilter, TxnRow, TxnSort, Use, UseReview, UseReviewPreview,
   CashFlow, Profile, ProfileContext, ProfileAccountRow, UseFilter, AskPrompt, ProfileBalance, SplitChoice, SplitPreview,
+  IncomingRow, IncomingChoice, NotReturnedRow,
 } from '../../../../shared/ledger';
 import { FLOW_LABELS, autoSortText, freshnessText, provisionalText, scopeSuggestion, USE_FILTER_LABEL, REMOVE_BANK_UNAVAILABLE } from '../../../../shared/ledger';
-import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned, cashChangeText, RULE_CHANGED, RULE_CHANGED_AFTER_SAVE, ruleAlsoText } from '../../../../shared/format';
+import { ACCOUNT_USE_LABEL, FLOW_SOURCE_LABEL, MANUAL_KIND_LABEL, USE_LABEL, USE_SOURCE_LABEL, currencyStateLabel, duplicateView, entryKey, AMOUNT_HELP, openLines, parseCents, provisionalLines, referenceLine, typeFits, typeUnconfirmedLine, FLOW_TYPE_CHOICES, historyItemText, incompleteHistoryLine, balanceLine, categoryChoices, categoryGroup, CATEGORY_GROUPS, FLEXIBILITY_LABEL, scopeQuestionText, moneyChecked, transferNote, headlineFor, pickTiles, balanceText, CASH_TILES, PNL_TILES, historyTileText, flowSigned, cashChangeText, RULE_CHANGED, RULE_CHANGED_AFTER_SAVE, ruleAlsoText, INCOMING_QUESTION, NOT_RETURNED_NOTE, LOST_PASSWORD_NOTE, RESTORE_NOTE } from '../../../../shared/format';
 import type { FoxrainBridge } from '../../preload';
 import type { UpdateState } from '../../main';
 import { openPlaidLink } from './plaid';
@@ -185,7 +186,7 @@ function Shell({ profile, profiles, reload }: { profile: ProfileContext; profile
   });
   const [categories, setCategories] = useState<Category[]>([]);
   const [version, setVersion] = useState(0);
-  const [review, setReview] = useState<ReviewCounts>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 0, scope: 0, total: 0 });
+  const [review, setReview] = useState<ReviewCounts>({ uncategorized: 0, duplicates: 0, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 0, scope: 0, incoming: 0, total: 0 });
   const [assessment, setAssessment] = useState<AssessmentRow[]>([]);
   useEffect(() => {
     fx.currencyAssessment().then(setAssessment).catch(() => setAssessment([]));
@@ -1013,13 +1014,14 @@ function TxnDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: () =
 // ---- review ------------------------------------------------------------------------------
 
 function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
-  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | 'scope' | 'history'>('all');
+  const [view, setView] = useState<'all' | 'uncategorized' | 'duplicates' | 'decision' | 'transfers' | 'refunds' | 'currency' | 'type' | 'scope' | 'history' | 'restored'>('all');
+  const [notReturned, setNotReturned] = useState<NotReturnedRow[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [checking, setChecking] = useState<HistoryItem | null>(null);
   const [confirmingCurrency, setConfirmingCurrency] = useState(false);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<{ by: TxnSort; descending: boolean }>({ by: 'date', descending: true });
-  const filter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, review: view === 'history' ? 'all' : view, search, sort: sort.by, descending: sort.descending };
+  const filter: TxnFilter = { from: ctx.period.from, to: ctx.period.to, review: view === 'history' || view === 'restored' ? 'all' : view, search, sort: sort.by, descending: sort.descending };
   const { rows, total, more } = useRows(filter, [ctx.version]);
   const n = ctx.review.total;
   const [legacy, setLegacy] = useState<TxnRow[]>([]);
@@ -1027,7 +1029,9 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
   useEffect(() => {
     fx.legacyDecisions().then(setLegacy);
     fx.historyItems().then(setHistory).catch(() => setHistory([]));
+    fx.notReturned().then(setNotReturned).catch(() => setNotReturned([]));
   }, [ctx.version]);
+  const showRestored = ctx.review.incoming > 0 || notReturned.length > 0 || view === 'restored';
   return (
     <>
       {ctx.header(
@@ -1054,6 +1058,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
                 ['all', 'All', n], ['uncategorized', 'Uncategorized', ctx.review.uncategorized], ['duplicates', 'Duplicates', ctx.review.duplicates],
                 ['decision', 'Needs a decision', ctx.review.decision], ['transfers', 'Transfers', ctx.review.transfers],
                 ['refunds', 'Refunds', ctx.review.refunds], ['currency', 'Currency', ctx.review.currency], ['type', 'Type', ctx.review.type], ['scope', 'Category use', ctx.review.scope], ['history', 'History', history.length],
+                ...(showRestored ? [['restored', 'After restoring', ctx.review.incoming]] as const : []),
               ] as const).map(([v, label, count]) => (
                 <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>
                   {label}
@@ -1066,6 +1071,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
               <input type="search" aria-label="Search review" placeholder="Search transactions" value={search} onChange={(e) => setSearch(e.target.value)} />
             </label>
           </div>
+          {view === 'restored' && <RestoredList ctx={ctx} notReturned={notReturned} />}
           {view === 'transfers' && <TransferList ctx={ctx} />}
           {view === 'refunds' && <RefundList ctx={ctx} />}
           {view === 'currency' && (
@@ -1089,7 +1095,7 @@ function ReviewPage({ ctx, picker }: { ctx: Ctx; picker: React.ReactNode }) {
             )
           )}
           {checking && <StatementDialog ctx={ctx} item={checking} onClose={() => setChecking(null)} />}
-          {view !== 'transfers' && view !== 'refunds' && view !== 'history' && (
+          {view !== 'transfers' && view !== 'refunds' && view !== 'history' && view !== 'restored' && (
             <TxnTable ctx={ctx} rows={rows} total={total} more={more} sort={sort} setSort={setSort} emptyText="Nothing to review" />
           )}
           {confirmingCurrency && <CurrencyDialog ctx={ctx} onClose={() => setConfirmingCurrency(false)} />}
@@ -1149,6 +1155,66 @@ function LegacyDialog({ ctx, row, onClose }: { ctx: Ctx; row: TxnRow; onClose: (
 }
 
 /** Open transfer suggestions (1B.2). Nothing is paired until you confirm. */
+/** 2A.1: rows the bank sent again after a restore that weren't matched, and rows it didn't send again. */
+function RestoredList({ ctx, notReturned }: { ctx: Ctx; notReturned: NotReturnedRow[] }) {
+  const [rows, setRows] = useState<IncomingRow[] | null>(null);
+  const load = useCallback(() => fx.incoming().then(setRows).catch(() => setRows([])), []);
+  useEffect(() => {
+    load();
+  }, [load, ctx.version]);
+  const shown = (rows ?? []).filter((r) => r.date >= ctx.period.from && r.date <= ctx.period.to);
+  const decide = async (r: IncomingRow, c: IncomingChoice) => {
+    try {
+      await fx.decideIncoming(r.transaction_id, c);
+      await ctx.refresh();
+      load();
+      ctx.toast(c.kind === 'new' ? 'Added to your books' : 'Matched');
+    } catch (e) {
+      ctx.toast(errorText(e));
+    }
+  };
+  return (
+    <>
+      {rows && shown.length === 0 && <p className="quiet">Nothing to decide in this period</p>}
+      {shown.length > 0 && (
+        <div className="box">
+          {shown.map((r) => (
+            <div key={r.transaction_id} className="line">
+              <div>
+                {r.merchant ?? r.description ?? 'Transaction'} {signed(r.amount_cents, r.currency_code)}
+                <small>{shortDate(r.date)} · {r.account_name ?? 'Account'}{r.pending ? ' · Pending' : ''}</small>
+                <small className="warn">{INCOMING_QUESTION}</small>
+              </div>
+              <div className="actions">
+                {r.candidates.map((c) => (
+                  <button key={c.transaction_id} className="btn" onClick={() => decide(r, { kind: 'same', transaction_id: c.transaction_id })}>
+                    Yes: {c.merchant ?? c.description ?? 'Transaction'} · {shortDate(c.date)}
+                  </button>
+                ))}
+                <button className="btn" onClick={() => decide(r, { kind: 'new' })}>No, it’s new</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {notReturned.length > 0 && (
+        <>
+          <h3 className="sub">Not sent again by the bank</h3>
+          <p className="quiet">{NOT_RETURNED_NOTE}</p>
+          <div className="box">
+            {notReturned.map((r) => (
+              <div key={r.transaction_id} className="line">
+                <span>{r.description ?? 'Transaction'} {signed(r.amount_cents, 'USD')}<small>{shortDate(r.date)} · {r.account_name ?? 'Account'}</small></span>
+              </div>
+            ))}
+          </div>
+          <button className="btn" onClick={async () => { await fx.hideNotReturned(); await ctx.refresh(); }}>Hide this list</button>
+        </>
+      )}
+    </>
+  );
+}
+
 function TransferList({ ctx }: { ctx: Ctx }) {
   const [links, setLinks] = useState<TransferLink[] | null>(null);
   useEffect(() => {
@@ -2516,6 +2582,8 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
   const [confirmed, setConfirmed] = useState<TxnRow[]>([]);
   const [server, setServer] = useState<{ configured: boolean; serverUrl: string }>({ configured: true, serverUrl: '' });
   const [changingServer, setChangingServer] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const load = useCallback(() => fx.confirmedDuplicates().then(setConfirmed), []);
   useEffect(() => {
     fx.prefs().then(setPrefs);
@@ -2583,8 +2651,143 @@ function PrefsDialog({ ctx, update, onClose }: { ctx: Ctx; update: UpdateState; 
           <small>Not set up</small>
         </div>
       )}
+      <h3 className="sub">Backup</h3>
+      <div className="flex">
+        <button className="btn" onClick={() => setBackingUp(true)}>Back up books</button>
+        <button className="btn" onClick={() => setRestoring(true)}>Restore from backup</button>
+      </div>
+      {backingUp && <BackupDialog ctx={ctx} onClose={() => setBackingUp(false)} />}
+      {restoring && <RestoreDialog onClose={() => setRestoring(false)} />}
       <h3 className="sub">About</h3>
       <small>Foxrain {version} · Krowsingre Publishing</small>
+    </Dialog>
+  );
+}
+
+/** 2B.1: a backup file that only its password opens. */
+function BackupDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
+  const [password, setPassword] = useState('');
+  const [again, setAgain] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (password !== again) return setError('The passwords don’t match.');
+    setBusy(true);
+    try {
+      const path = await fx.saveBackup(password);
+      if (path) {
+        onClose();
+        ctx.toast('Backup saved');
+      }
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title="Back up books" onClose={onClose}>
+      <form className="setup-form" onSubmit={save}>
+        <label>
+          Backup password
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />
+        </label>
+        <label>
+          Confirm password
+          <input type="password" value={again} onChange={(e) => setAgain(e.target.value)} required />
+        </label>
+        <small>{LOST_PASSWORD_NOTE}</small>
+        {error && <p className="error">{error}</p>}
+        <button className="btn primary wide" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Choose where to save'}</button>
+      </form>
+    </Dialog>
+  );
+}
+
+/** 2B.1: pick the file, enter its password, compare, then restore. */
+function RestoreDialog({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState<string | null>(null);
+  const [password, setPassword] = useState('');
+  const [preview, setPreview] = useState<Awaited<ReturnType<FoxrainBridge['backupPreview']>> | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const close = () => {
+    fx.cancelBackup();
+    onClose();
+  };
+  const choose = async () => {
+    setError('');
+    setPreview(null);
+    const n = await fx.chooseBackup();
+    if (n) setName(n);
+  };
+  const open = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setBusy('Opening…');
+    try {
+      setPreview(await fx.backupPreview(password));
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const restore = async () => {
+    setError('');
+    setBusy('Restoring…');
+    try {
+      const r = await fx.restoreBackup();
+      if (r.state === 'ready') window.location.reload();
+      else setError(r.message ?? 'Your books couldn’t be opened after the restore.');
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const range = (a: string | null, b: string | null) => (a && b ? `${shortDate(a)} to ${shortDate(b)}` : 'None');
+  // Backups record ISO times; the books record SQLite's UTC text. Both show the same way.
+  const when = (v: string) => syncedAt(v.includes('T') ? v.replace('T', ' ').replace(/(\.\d+)?Z$/, '') : v) ?? v;
+  const rows: [string, (x: NonNullable<typeof preview>['current']) => string][] = [
+    ['Dates', (x) => range(x.first_date, x.last_date)],
+    ['Banks', (x) => (x.banks.length ? x.banks.join(', ') : 'None')],
+    ['Accounts', (x) => String(x.accounts)],
+    ['Transactions', (x) => String(x.transactions)],
+    ['Rules', (x) => String(x.rules)],
+    ['Last change', (x) => (x.last_change ? when(x.last_change) : 'None')],
+  ];
+  return (
+    <Dialog title="Restore from backup" onClose={close} wide={!!preview}>
+      <div className="flex">
+        <button className="btn" onClick={choose} disabled={!!busy}>{name ? 'Choose another file' : 'Choose backup file'}</button>
+        {name && <small>{name}</small>}
+      </div>
+      {name && !preview && (
+        <form className="setup-form" onSubmit={open}>
+          <label>
+            Backup password
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />
+          </label>
+          <button className="btn primary wide" type="submit" disabled={!!busy}>{busy ?? 'Open backup'}</button>
+        </form>
+      )}
+      {preview && (
+        <>
+          <table className="restore-compare">
+            <thead><tr><th /><th>Backup</th><th>These books</th></tr></thead>
+            <tbody>
+              <tr><td>Made</td><td>{when(preview.backup.created_at)} · Foxrain {preview.backup.app_version}</td><td /></tr>
+              {rows.map(([label, f]) => <tr key={label}><td>{label}</td><td>{f(preview.backup)}</td><td>{f(preview.current)}</td></tr>)}
+            </tbody>
+          </table>
+          <small>{RESTORE_NOTE}</small>
+          <button className="btn primary wide" onClick={restore} disabled={!!busy}>{busy ?? 'Restore'}</button>
+        </>
+      )}
+      {error && <p className="error">{error}</p>}
     </Dialog>
   );
 }

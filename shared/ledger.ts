@@ -833,9 +833,12 @@ export async function reviewCounts(db: LedgerDb, ctx: ProfileContext, from: stri
                AND EXISTS (SELECT 1 ${TXN_FROM} WHERE t.transaction_id = l.refund_id AND ${scope} AND t.date >= ? AND t.date <= ?)) AS refunds`,
     from, to, from, to);
   const v = (k: string) => r?.[k] ?? 0;
+  // 2A.1: rows sent again after a restore that wait for you (pending ones too: they still need an answer).
+  const incoming = (await incomingRows(db, ctx)).filter((i) => i.date >= from && i.date <= to).length;
   return {
     uncategorized: v('uncategorized'), duplicates: v('duplicates'), decision: v('decision'),
-    transfers: pairs?.transfers ?? 0, refunds: pairs?.refunds ?? 0, currency: v('currency'), type: v('type'), scope: v('scope'), total: v('total'),
+    transfers: pairs?.transfers ?? 0, refunds: pairs?.refunds ?? 0, currency: v('currency'), type: v('type'), scope: v('scope'),
+    incoming, total: v('total') + incoming,
   };
 }
 

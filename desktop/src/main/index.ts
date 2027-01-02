@@ -13,6 +13,8 @@ import * as ledger from '../../../shared/ledger';
 import { MIGRATIONS } from './migrations';
 import { MESSAGES, WriteGate } from './safe-upgrade';
 import { failedMessage, openBooksChecked, type Books, type BooksState } from './ledger-startup';
+import { openBackup, recoverRestore, restorePreview, stageRestore, finishSwap, writeBackup, type RestorePreview } from './backup-restore';
+import { BackupError } from '../../../shared/backup';
 import { checkSetup, readSettings as readServerSettings, serverConfigured as serverSaved } from './server-settings';
 
 const dataDir = () => app.getPath('userData');
@@ -52,6 +54,8 @@ function writePrefs(p: Partial<Prefs>): Prefs {
 // ---- encrypted database ------------------------------------------------------
 
 let db: ledger.LedgerDb | null = null;
+/** The open books' own handle, so a restore can take its safety copy and close them (2B.1). */
+let raw: InstanceType<typeof Database> | null = null;
 let ready: Promise<ledger.LedgerDb> | null = null;
 
 /** Foxrain's own writes wait behind this until the books are open and upgraded (Phase 0). */
@@ -77,11 +81,14 @@ function startLedger() {
   ready = (async () => {
     let books: Books;
     try {
+      // A restore that stopped part way is finished or undone before anything opens the books.
+      recoverRestore(dataDir());
       books = await openBooksChecked({ dir: dataDir(), key: dbKey(), migrations: MIGRATIONS });
     } catch {
       books = { state: 'failed', db: null, message: failedMessage(dataDir()) };
     }
     ledgerStatus = { state: books.state, message: books.message };
+    raw = books.db;
     if (books.state === 'ready' && books.db) {
       db = wrap(books.db);
       gate.open();
@@ -177,7 +184,76 @@ function scoped<A extends unknown[], R>(fn: (db: ledger.LedgerDb, ctx: ledger.Pr
   };
 }
 
+// ---- 2B.1: backup and restore ---------------------------------------------------------------
+
+/** A backup opened for restoring: kept in memory only, never written anywhere. */
+let opened: { bytes: Uint8Array; name: string; parsed: Awaited<ReturnType<typeof openBackup>> | null } | null = null;
+
+/** Backup errors become their plain message; anything else is passed on. */
+function plain<T>(p: Promise<T>): Promise<T> {
+  return p.catch((e) => {
+    throw new Error(e instanceof BackupError ? e.message : e instanceof Error ? e.message : String(e));
+  });
+}
+
+function backupHandlers() {
+  ipcMain.handle('backup:save', async (e, password: string) => {
+    const d = await getDb();
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const name = `Foxrain backup ${new Date().toISOString().slice(0, 10)}.foxrain-backup`;
+    const r = win ? await dialog.showSaveDialog(win, { defaultPath: join(app.getPath('documents'), name), filters: [{ name: 'Foxrain backup', extensions: ['foxrain-backup'] }] })
+      : await dialog.showSaveDialog({ defaultPath: name });
+    if (r.canceled || !r.filePath) return null;
+    await plain(writeBackup(d, r.filePath, password, app.getVersion()));
+    return r.filePath;
+  });
+  ipcMain.handle('backup:choose', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const opts = { properties: ['openFile' as const], filters: [{ name: 'Foxrain backup', extensions: ['foxrain-backup'] }] };
+    const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (r.canceled || !r.filePaths[0]) return null;
+    opened = { bytes: new Uint8Array(readFileSync(r.filePaths[0])), name: r.filePaths[0].split(/[\\/]/).pop() ?? 'backup', parsed: null };
+    return opened.name;
+  });
+  ipcMain.handle('backup:preview', async (_e, password: string): Promise<RestorePreview> => {
+    if (!opened) throw new Error('Choose a backup file first.');
+    opened.parsed = await plain(openBackup(opened.bytes, password));
+    return restorePreview(opened.parsed, await getDb());
+  });
+  ipcMain.handle('backup:restore', async () => {
+    if (!opened?.parsed) throw new Error('Choose a backup file and enter its password first.');
+    const parsed = opened.parsed;
+    await getDb();
+    if (!raw) throw new Error(ledgerStatus.message ?? 'Your books aren’t open.');
+    const live = raw;
+    // Hold every write for the whole restore: nothing else changes the books while they're copied and replaced.
+    await ledger.serialized(async () => {
+      const wasOpen = !gate.blocked;
+      gate.close('Restoring your books.');
+      let m: Awaited<ReturnType<typeof stageRestore>>;
+      try {
+        m = await plain(stageRestore({ dir: dataDir(), key: dbKey(), live, parsed }));
+      } catch (e) {
+        if (wasOpen) gate.open();
+        throw e;
+      }
+      live.close();
+      raw = null;
+      db = null;
+      finishSwap(dataDir(), m);
+    });
+    opened = null;
+    startLedger();
+    await ready!.catch(() => undefined);
+    return ledgerStatus;
+  });
+  ipcMain.handle('backup:cancel', () => {
+    opened = null;
+  });
+}
+
 function handlers() {
+  backupHandlers();
   ipcMain.handle('ledger:status', () => ledgerStatus);
 
   ipcMain.handle('setup:status', () => ({
@@ -239,6 +315,10 @@ function handlers() {
   ipcMain.handle('ledger:count', scoped((db, ctx, filter: ledger.TxnFilter) => ledger.transactionCount(db, ctx, filter)));
   ipcMain.handle('ledger:transaction', async (_e, id: string) => ledger.transactionById(await getDb(), id));
   ipcMain.handle('ledger:months', scoped((db, ctx) => ledger.ledgerMonths(db, ctx)));
+  ipcMain.handle('ledger:incoming', scoped((db, ctx) => ledger.incomingRows(db, ctx)));
+  ipcMain.handle('ledger:decideIncoming', async (_e, id: string, c: ledger.IncomingChoice) => ledger.decideIncoming(await getWritableDb(), id, c));
+  ipcMain.handle('ledger:notReturned', scoped((db, ctx) => ledger.notReturned(db, ctx)));
+  ipcMain.handle('ledger:hideNotReturned', async () => ledger.hideNotReturned(await getWritableDb()));
   ipcMain.handle('ledger:reviewCounts', scoped((db, ctx, from: string, to: string) => ledger.reviewCounts(db, ctx, from, to)));
   ipcMain.handle('ledger:decideDuplicate', async (_e, id: string, d: ledger.DuplicateAction) =>
     ledger.decideDuplicate(await getWritableDb(), id, d));

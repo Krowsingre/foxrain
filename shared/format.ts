@@ -422,3 +422,12 @@ export const RULE_CHANGED = 'The matches changed. Check the new count and save a
 export const RULE_CHANGED_AFTER_SAVE = 'Changes saved. The rule’s matches changed, so it was not added. Check the new count and save again.';
 /** The rule shortcut's count line. */
 export const ruleAlsoText = (n: number) => `Also fills ${n} other uncategorized ${n === 1 ? 'entry' : 'entries'}`;
+
+// ---- 2A.1 and 2B.1 labels, shared by both apps ----------------------------------------------
+
+/** The question on a row the bank sent again after a restore that isn't matched (2A.1). */
+export const INCOMING_QUESTION = 'New after restoring. Is this already in your books?';
+export const NOT_RETURNED_NOTE = 'The bank didn’t send these again after the restore. They stay counted.';
+/** Shown where the backup password is set (2B.1). */
+export const LOST_PASSWORD_NOTE = 'There’s no way to recover a lost backup password. Keep it in a password manager. Your books on this device aren’t affected.';
+export const RESTORE_NOTE = 'Your current books are replaced by the backup. Foxrain keeps a safety copy of them first.';

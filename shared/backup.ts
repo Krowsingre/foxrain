@@ -115,6 +115,8 @@ export type BackupSummary = {
   accounts: number;
   first_date: string | null;
   last_date: string | null;
+  /** The latest sync or decision in the books, for the restore preview. Missing in older backups. */
+  last_change?: string | null;
 };
 
 // UTF-8 by hand: the iPhone's JavaScript engine may not have TextDecoder.
@@ -206,18 +208,32 @@ export async function exportStream(db: LedgerDb, app_version: string, c: Pick<Ba
       tables.push({ name, columns: cols, rows: rows.length, sha256: hex(c.sha256(enc.encode(body))) });
       bodies.push(body);
     }
-    const d = await db.get<{ a: string | null; b: string | null; n: number }>('SELECT MIN(date) AS a, MAX(date) AS b, COUNT(*) AS n FROM transactions');
-    summary = {
-      transactions: d?.n ?? 0,
-      rules: (await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM rules'))?.n ?? 0,
-      banks: (await db.all<{ n: string | null }>("SELECT institution_name AS n FROM bank_items ORDER BY linked_at")).map((r) => r.n ?? 'Bank'),
-      accounts: (await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM accounts'))?.n ?? 0,
-      first_date: d?.a ?? null,
-      last_date: d?.b ?? null,
-    };
+    summary = await summarize(db);
   });
   const header: BackupHeader = { format: BACKUP_FORMAT, ledger_version: version, app_version, created_at: now.toISOString(), tables, summary };
   return { header, text: `${JSON.stringify(header)}\n${bodies.join('')}` };
+}
+
+/** The restore preview's figures for a set of books: the same for a backup's header and the current books. */
+export async function summarize(db: LedgerDb): Promise<BackupSummary> {
+  const d = await db.get<{ a: string | null; b: string | null; n: number }>('SELECT MIN(date) AS a, MAX(date) AS b, COUNT(*) AS n FROM transactions');
+  const latest = await db.get<{ t: string | null }>(
+    `SELECT MAX(t) AS t FROM (
+       SELECT MAX(last_success_at) AS t FROM bank_items
+       UNION ALL SELECT MAX(decided_at) FROM duplicate_decisions
+       UNION ALL SELECT MAX(decided_at) FROM transfer_links
+       UNION ALL SELECT MAX(decided_at) FROM refund_links
+       UNION ALL SELECT MAX(use_decided_at) FROM transactions
+       UNION ALL SELECT MAX(applied_at) FROM use_reviews)`);
+  return {
+    transactions: d?.n ?? 0,
+    rules: (await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM rules'))?.n ?? 0,
+    banks: (await db.all<{ n: string | null }>("SELECT institution_name AS n FROM bank_items WHERE item_id <> 'manual' ORDER BY linked_at")).map((r) => r.n ?? 'Bank'),
+    accounts: (await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM accounts'))?.n ?? 0,
+    first_date: d?.a ?? null,
+    last_date: d?.b ?? null,
+    last_change: latest?.t ?? null,
+  };
 }
 
 /** Seals a stream under the password: magic, a parameter line (also the AAD), then ciphertext. */

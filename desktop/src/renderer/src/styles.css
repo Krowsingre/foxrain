@@ -227,3 +227,9 @@ dialog .flex { margin: 10px 0 6px; }
 .box .label { display: block; margin-top: 10px; font-size: 13px; color: var(--mut); }
 fieldset.box { border: 1px solid #dedfd5; }
 .line.hot { border-radius: 8px; }
+
+/* 2B.1: the restore preview, backup against these books. */
+.restore-compare { width: 100%; border-collapse: collapse; margin: 14px 0 10px; font-size: 13px; }
+.restore-compare th, .restore-compare td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.restore-compare th { font-weight: 600; color: var(--mut); }
+.restore-compare td:first-child { color: var(--mut); white-space: nowrap; }

@@ -256,7 +256,7 @@ test('1A.2: every report path agrees with the hand-computed totals', async () =>
     assert.equal(rows.reduce((a, r) => a + kind * r.amount_cents, 0), line.total_cents, line.name);
   }
   // Review counts: the uncategorized row, the possible duplicate, the unpaired transfer (F1) and the personal row in a business category (F4).
-  assert.deepEqual(await L.reviewCounts(db, await master(db), ...DEC), { uncategorized: 1, duplicates: 1, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 1, scope: 1, total: 4 });
+  assert.deepEqual(await L.reviewCounts(db, await master(db), ...DEC), { uncategorized: 1, duplicates: 1, decision: 0, transfers: 0, refunds: 0, currency: 0, type: 1, scope: 1, incoming: 0, total: 4 });
   close();
 });
 
